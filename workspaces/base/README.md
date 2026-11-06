@@ -74,10 +74,10 @@ export class TelemetrySubscriber {
 
 @MqttPublisher({ mqtt: 'devices' })
 export class CommandPublisher {
-  @Publish('devices/{deviceId}/commands', { qos: 1 })
+  @PublishTopic('devices/{deviceId}/commands', { qos: 1 })
   @Input(CommandDto)
-  send(data: CommandDto, options: PublishOptions): Promise<void> {
-    return published(data, options); // options.params = { deviceId }
+  send(data: CommandDto, options: PublishTopicOptions): Promise<void> {
+    return publishedTopic(data, options); // options.params = { deviceId }
   }
 }
 ```

@@ -58,7 +58,7 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - A received QoS 1 or 2 message is acknowledged once every subscriber of it handled it, also when
   one failed (the failure is logged); the broker sends it again only when the process stopped
   before.
-- `@MqttSubscriber` / `@OnTopic` and `@MqttPublisher` / `@Publish` are stereotypes
+- `@MqttSubscriber` / `@OnTopic` and `@MqttPublisher` / `@PublishTopic` are stereotypes
   (`mqtt-subscriber`, `mqtt-publisher`), the MQTT side of the pub/sub's `@Subscriber` and
   `@Publisher`.
 - When the application has imported `@leyyo/app-infra`, `MqttHost` registers a non-critical

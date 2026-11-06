@@ -30,11 +30,11 @@ export { MqttFormatItems, type MqttFormat } from './mqtt-format.ts';
 export { mqtts, type MqttPool } from './pool.ts';
 export {
   MqttPublisher,
-  Publish,
-  published,
+  PublishTopic,
+  publishedTopic,
   type MqttPublisherOptions,
-  type PublishOptions,
-  type PublishSpecOptions,
+  type PublishTopicOptions,
+  type PublishTopicSpecOptions,
 } from './publisher.ts';
 export { MqttSetup, type MqttFactory, type MqttSetupOptions } from './setup.ts';
 export {

@@ -19,10 +19,10 @@ import {
   MqttSubscriber,
   mqttSubscribers,
   OnTopic,
-  Publish,
-  published,
+  PublishTopic,
+  publishedTopic,
   type MqttMessage,
-  type PublishOptions,
+  type PublishTopicOptions,
 } from '@leyyo/mqtt';
 import { MemoryMqtt } from '@leyyo/mqtt/testing';
 
@@ -84,10 +84,10 @@ class TwiceSubscriber {
 
 @MqttPublisher()
 class CommandPublisher {
-  @Publish('devices/{deviceId}/commands', { qos: 2, dataVersion: 2 })
+  @PublishTopic('devices/{deviceId}/commands', { qos: 2, dataVersion: 2 })
   @Input(Command)
-  send(data: Command, options: PublishOptions): Promise<void> {
-    return published(data, options);
+  send(data: Command, options: PublishTopicOptions): Promise<void> {
+    return publishedTopic(data, options);
   }
 }
 
@@ -223,7 +223,7 @@ describe('[7.2] publisher', () => {
     expect(stereotypes.of(CommandPublisher)?.kind).toBe('mqtt-publisher');
   });
 
-  it('[7.2.5] a @Publish method outside a publisher throws', () => {
-    expect(() => published()).toThrow(DeveloperError);
+  it('[7.2.5] a @PublishTopic method outside a publisher throws', () => {
+    expect(() => publishedTopic()).toThrow(DeveloperError);
   });
 });

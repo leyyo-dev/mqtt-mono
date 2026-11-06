@@ -22,8 +22,8 @@ export interface MqttPublisherOptions {
   readonly mqtt?: string;
 }
 
-/** Options of `@Publish`. */
-export interface PublishSpecOptions {
+/** Options of `@PublishTopic`. */
+export interface PublishTopicSpecOptions {
   /** 1 by default. */
   readonly qos?: MqttQos;
   /** Whether the broker keeps the last message for new subscribers; false by default. */
@@ -34,14 +34,14 @@ export interface PublishSpecOptions {
   readonly dataVersion?: number;
 }
 
-/** What `@Publish` keeps. */
-interface PublishSpec extends PublishSpecOptions {
+/** What `@PublishTopic` keeps. */
+interface PublishTopicSpec extends PublishTopicSpecOptions {
   /** The topic, with `{name}` segments filled from the params of the call. */
   readonly topic: string;
 }
 
 /** What a caller of a publisher method may add to a message. */
-export interface PublishOptions {
+export interface PublishTopicOptions {
   /** The values of the `{name}` segments of the topic: `{ deviceId: 'ab12' }`. */
   readonly params?: Readonly<Record<string, string | number>>;
   /** Own headers, as MQTT 5 user properties; the names of `RESERVED_HEADERS` are written by the connection. */
@@ -71,9 +71,9 @@ const publisherDef = builtin(FQN.of('MqttPublisher'), () =>
   }),
 );
 
-const publishDef = builtin(FQN.of('Publish'), () =>
-  defineEndpoint<PublishSpec>({
-    fqn: FQN.of('Publish'),
+const publishTopicDef = builtin(FQN.of('PublishTopic'), () =>
+  defineEndpoint<PublishTopicSpec>({
+    fqn: FQN.of('PublishTopic'),
     context: 'event-publisher',
     validate: ({ topic, dataVersion }) => {
       mqttTopic.assertTopic(topic);
@@ -89,15 +89,15 @@ const publishDef = builtin(FQN.of('Publish'), () =>
 );
 
 /**
- * Makes the `@Publish` methods of a class publish their data to MQTT topics: the data goes through
+ * Makes the `@PublishTopic` methods of a class publish their data to MQTT topics: the data goes through
  * `@Input` first. The class is injectable.
  * ```ts
  * @MqttPublisher()
  * export class CommandPublisher {
- *   @Publish('devices/{deviceId}/commands', { qos: 1 })
+ *   @PublishTopic('devices/{deviceId}/commands', { qos: 1 })
  *   @Input(CommandDto)
- *   send(data: CommandDto, options: PublishOptions): Promise<void> {
- *     return published(data, options);
+ *   send(data: CommandDto, options: PublishTopicOptions): Promise<void> {
+ *     return publishedTopic(data, options);
  *   }
  * }
  * ```
@@ -114,36 +114,37 @@ export const MqttPublisher = publisherDef.factory(
 
 /**
  * A method of an `@MqttPublisher` that publishes its first argument to the topic; the second
- * argument takes the params of the topic and the headers (`PublishOptions`). Its body is replaced;
- * write `return published(data, options)`.
+ * argument takes the params of the topic and the headers (`PublishTopicOptions`). Its body is replaced;
+ * write `return publishedTopic(data, options)`.
  */
-export const Publish = publishDef.factory((topic: string, options: PublishSpecOptions = {}) =>
-  publishDef.decorate({ ...options, topic }),
+export const PublishTopic = publishTopicDef.factory(
+  (topic: string, options: PublishTopicSpecOptions = {}) =>
+    publishTopicDef.decorate({ ...options, topic }),
 );
 
 /**
- * The body of a `@Publish` method, replaced by `@MqttPublisher`; it takes the method's arguments,
+ * The body of a `@PublishTopic` method, replaced by `@MqttPublisher`; it takes the method's arguments,
  * so none of them is unused.
  * @throws {DeveloperError} `leyyo.mqtt.not-a-publisher` when it runs: the class has no `@MqttPublisher`.
  */
-export function published(...call: unknown[]): Promise<void> {
+export function publishedTopic(...call: unknown[]): Promise<void> {
   throw new DeveloperError(
     'leyyo.mqtt.not-a-publisher',
-    'A @Publish method runs only in an @MqttPublisher class',
+    'A @PublishTopic method runs only in an @MqttPublisher class',
     { args: call.length },
   );
 }
 
 /**
- * Writes the publishing method of every `@Publish` member.
- * @throws {DeveloperError} `leyyo.mqtt.no-publish` when the class has none.
+ * Writes the publishing method of every `@PublishTopic` member.
+ * @throws {DeveloperError} `leyyo.mqtt.no-publish-topic` when the class has none.
  */
 function install(cls: AnyClass, options: MqttPublisherOptions): void {
-  const entries = registry.decoratorsOf(cls, { def: publishDef });
+  const entries = registry.decoratorsOf(cls, { def: publishTopicDef });
   if (entries.length === 0) {
     throw new DeveloperError(
-      'leyyo.mqtt.no-publish',
-      `@MqttPublisher ${cls.name} has no @Publish methods`,
+      'leyyo.mqtt.no-publish-topic',
+      `@MqttPublisher ${cls.name} has no @PublishTopic methods`,
       { target: cls.name },
     );
   }
@@ -151,12 +152,12 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
   const proto = cls.prototype as Record<string, unknown>;
   for (const entry of entries) {
     const member = entry.member ?? '';
-    const { topic, ...spec } = entry.options as PublishSpec;
+    const { topic, ...spec } = entry.options as PublishTopicSpec;
     const [input] =
       inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
     const type = (input?.options as IoOptions | undefined)?.type;
     Object.defineProperty(proto, member, {
-      value: async (data: unknown, call: PublishOptions = {}): Promise<void> => {
+      value: async (data: unknown, call: PublishTopicOptions = {}): Promise<void> => {
         await mqtts.get(options.mqtt).publish(mqttTopic.fill(topic, call.params), {
           ...spec,
           data: type === undefined ? data : parseInput(data, type),
