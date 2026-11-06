@@ -1,0 +1,13 @@
+{
+  "leyyo.mqtt.error": {
+    "MqttMessageTooLargeError": "A message of {{bytes}} bytes is over the limit of {{limitBytes}} bytes of {{mqtt}}",
+    "MqttPublishRefusedError": "MQTT {{mqtt}} refused a message",
+    "MqttSubscriptionRefusedError": "MQTT {{mqtt}} refused the subscription to {{filter}}",
+    "MqttUnavailableError": "MQTT {{mqtt}} is unavailable ({{op}})"
+  },
+  "leyyo.mqtt.MqttFormat": {
+    "json": "JSON",
+    "text": "Text",
+    "binary": "Binary"
+  }
+}

@@ -1,0 +1,78 @@
+import { Injectable, lazyRef, OnBootstrap, OnShutdown, packageGuard, provider } from '@leyyo/core';
+import { MqttBrokerProvider } from './broker.ts';
+import { mqtts, type MqttPoolImpl } from './pool.ts';
+import { mqttSubscribers } from './subscriber.ts';
+
+// The pool with the methods the package uses itself.
+const mqttPool = mqtts as MqttPoolImpl;
+
+// Names of the health checks registered so far; a check is registered once per process.
+const checked = new Set<string>();
+
+/**
+ * Puts the broker of the process, when one is attached, into the lifecycle: it listens at
+ * bootstrap, before the connections open, and closes at shutdown, after them. Joins the
+ * application when the package is imported; never call it yourself.
+ */
+@Injectable()
+export class MqttBrokerHost {
+  /** Starts listening. */
+  @OnBootstrap()
+  async start(): Promise<void> {
+    await provider.find(MqttBrokerProvider)?.listen();
+  }
+
+  /** Disconnects the clients and stops listening. */
+  @OnShutdown({ after: [lazyRef(() => MqttHost)] })
+  async stop(): Promise<void> {
+    await provider.find(MqttBrokerProvider)?.close();
+  }
+}
+
+/**
+ * Puts the MQTT connections into the lifecycle: they open at bootstrap, once the broker of the
+ * process listens, and close at shutdown. When the application has imported `@leyyo/app-infra`,
+ * every connection gets a non-critical health check, `mqtt-<name>`. Joins the application when
+ * the package is imported; never call it yourself.
+ */
+@Injectable()
+export class MqttHost {
+  /**
+   * Opens every attached connection, registers their health checks, then subscribes the
+   * subscribers.
+   * @throws {DeveloperError} `leyyo.mqtt.not-attached` when a setup was never attached, and the
+   * checks of `mqttSubscribers.mount`.
+   */
+  @OnBootstrap({ after: [MqttBrokerHost] })
+  async connect(): Promise<void> {
+    mqttPool.verify();
+    await Promise.all(mqttPool.list().map((c) => c.connect()));
+    await this._registerChecks();
+    await mqttSubscribers.mount();
+  }
+
+  /** Stops the subscribers, then closes every connection; one that fails to close keeps no other open. */
+  @OnShutdown()
+  async close(): Promise<void> {
+    await mqttSubscribers.stop();
+    await Promise.allSettled(mqttPool.list().map((c) => c.close()));
+  }
+
+  /**
+   * A check per connection, when the application has imported `@leyyo/app-infra`; it is never
+   * loaded from here, so an application without it gets no infra endpoints.
+   */
+  private async _registerChecks(): Promise<void> {
+    if (!packageGuard.has('@leyyo/app-infra')) {
+      return;
+    }
+    const infra = await import('@leyyo/app-infra');
+    for (const connection of mqttPool.list()) {
+      const name = `mqtt-${connection.name}`;
+      if (!checked.has(name)) {
+        infra.health.register({ name, critical: false, check: () => connection.ping() });
+        checked.add(name);
+      }
+    }
+  }
+}

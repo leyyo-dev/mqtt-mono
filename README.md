@@ -1,0 +1,54 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+                            ░██      ░██
+                            ░██      ░██
+░█████████████  ░████████░████████░████████
+░██   ░██   ░██░██    ░██   ░██      ░██
+░██   ░██   ░██░██    ░██   ░██      ░██
+░██   ░██   ░██░██   ░███   ░██      ░██
+░██   ░██   ░██ ░█████░██    ░████    ░████
+                      ░██
+                      ░██
+
+░█████████████  ░███████ ░████████  ░███████
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██ ░███████ ░██    ░██ ░███████
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+# @leyyo/mqtt-mono
+
+MQTT of the Leyyo platform for Node.js: the MQTT base, its client drivers and a broker inside the
+process. An MQTT connection is named, opens at bootstrap and closes at shutdown. Topics are MQTT
+topics (`devices/42/telemetry`), filters take `+` and `#`; QoS 0, 1 and 2, retained messages and
+shared subscriptions are part of the base. On MQTT 5 publishing writes the correlation id and the
+data version as user properties; every received message runs in a context of its own and is
+acknowledged once its handlers ran. All workspaces share one version.
+
+| Workspace | Folder              | Package              | What it is                                                        |
+| --------- | ------------------- | -------------------- | ----------------------------------------------------------------- |
+| base      | `workspaces/base`   | `@leyyo/mqtt`        | the MQTT base, the `mqtt-broker` area, a memory server, the suite |
+| aedes     | `workspaces/aedes`  | `@leyyo/mqtt-aedes`  | the broker inside the process, on Aedes (MQTT 3.1.1, over TCP)    |
+| mqttjs    | `workspaces/mqttjs` | `@leyyo/mqtt-mqttjs` | the MQTT.js driver: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket  |
+| aws       | `workspaces/aws`    | `@leyyo/mqtt-aws`    | the AWS IoT Core driver, on aws-crt (X.509, SigV4, authorizers)   |
+
+Planned packages are in `workspaces.md`, later phases in `docs/todo.md`.
+
+## Commands
+
+| Command                    | What it does                                                                |
+| -------------------------- | --------------------------------------------------------------------------- |
+| `npm run check`            | typecheck, lint, format check, knip and the tests                           |
+| `npm run build`            | builds every workspace into its `dist/`                                     |
+| `npm test`                 | runs the tests; the MQTT 5 suite runs only when its server is given (below) |
+| `npm run fix`              | formats and fixes lint problems                                             |
+| `leyyo commit "<message>"` | commits everything, raising the version of every workspace when needed      |
+| `leyyo publish`            | pushes, tests, builds and publishes every workspace the registry lacks      |
+
+The MQTT.js driver runs the shared suite against an Aedes broker in the test process every time;
+the MQTT.js and AWS drivers run it against a real server on MQTT 5 when `MQTT_URL` is set
+(`mqtt://localhost:1883`).

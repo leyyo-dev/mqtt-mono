@@ -1,0 +1,518 @@
+import { asl, BaseError, DeveloperError, logger, messaging } from '@leyyo/core';
+import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
+import { mqttCall } from './mqtt-call.ctx.ts';
+import type { MqttFormat } from './mqtt-format.ts';
+import { mqttTopic } from './topic.ts';
+
+/** Leyyo options of an MQTT connection (`.mqtt(...)`), the same for every driver. */
+export interface MqttOptions {
+  /**
+   * A first segment written before every topic on the wire (`prod` → `prod/devices/42/telemetry`),
+   * so several environments or applications can share one server. Kebab-case; none by default.
+   */
+  readonly prefix?: string;
+}
+
+/** The quality of service: 0 at most once, 1 at least once, 2 exactly once. */
+export type MqttQos = 0 | 1 | 2;
+
+/** A message to publish. */
+export interface MqttPublishInput<D = unknown> {
+  /** The payload: any value for `json`, a string for `text`, bytes for `binary`. */
+  readonly data: D;
+  /** How the payload is written; `json` by default. */
+  readonly format?: MqttFormat;
+  /** 1 by default. */
+  readonly qos?: MqttQos;
+  /** Whether the broker keeps the message and sends it to every new subscriber; false by default. */
+  readonly retain?: boolean;
+  /** The version of the payload's shape; 1 by default. Topics never carry a version. */
+  readonly dataVersion?: number;
+  /**
+   * Own headers, sent as MQTT 5 user properties; refused on a connection without them. The names
+   * of `RESERVED_HEADERS` are written by the connection.
+   */
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+/** A received message. */
+export interface MqttMessage<D = unknown> {
+  /** The topic it was published to, without the prefix of the connection. */
+  readonly topic: string;
+  /** The filter of the subscription that matched it, as given (`devices/+/telemetry`). */
+  readonly filter: string;
+  readonly data: D;
+  /** The version of the payload's shape; 1 when the message does not say. */
+  readonly dataVersion: number;
+  /** The user properties, names in lower case; empty without MQTT 5. */
+  readonly headers: Readonly<Record<string, string>>;
+  readonly qos: MqttQos;
+  /** Whether the broker kept it and sends it to every new subscriber. */
+  readonly isRetained: boolean;
+  /** Whether the broker sends it again, after a lost acknowledgement. */
+  readonly isDuplicate: boolean;
+}
+
+/** A subscriber: the filters and what it does with each message. */
+export interface MqttSubscribeOptions<D = unknown> {
+  /** Filters, where `+` stands for one segment and `#` for the last ones. */
+  readonly filters: string | readonly string[];
+  /** The highest QoS to receive with; 1 by default. */
+  readonly qos?: MqttQos;
+  /**
+   * A shared subscription: of the subscribers of the group, on any connection of the server, one
+   * gets each message (`$share/<group>/<filter>` on the wire). Kebab-case; none by default.
+   */
+  readonly group?: string;
+  /** How the payload is read; `json` by default. A payload it cannot read is logged and dropped. */
+  readonly format?: MqttFormat;
+  /**
+   * Runs for each message in a context of its own, with the message's correlation id. Messages of
+   * one subscription are handled one after the other, in the order they came; a failure is logged
+   * and the message is dropped.
+   */
+  readonly handler: (message: MqttMessage<D>) => Promise<void>;
+}
+
+/** A running subscriber. */
+export interface MqttSubscription {
+  /** The filters, as given. */
+  readonly filters: readonly string[];
+  /** The group of a shared subscription. */
+  readonly group: string | undefined;
+  /** Stops receiving, then waits for the messages already received. */
+  stop(): Promise<void>;
+}
+
+/** A message as the driver sends it. */
+export interface MqttWireOutgoing {
+  readonly payload: Buffer;
+  readonly qos: MqttQos;
+  readonly retain: boolean;
+  /** The MIME type of the payload; sent as a property on MQTT 5. */
+  readonly contentType: string;
+  /** User properties; empty without MQTT 5. */
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** A message as the driver receives it. */
+export interface MqttWireIncoming {
+  /** The topic, with the prefix. */
+  readonly topic: string;
+  readonly payload: Buffer;
+  readonly qos: MqttQos;
+  readonly isRetained: boolean;
+  readonly isDuplicate: boolean;
+  /** User properties, names in lower case; empty without MQTT 5. */
+  readonly headers: Readonly<Record<string, string>>;
+  /**
+   * The subscription identifiers the server gave the message (MQTT 5); it goes to those
+   * subscriptions only. Without them it goes to every subscription whose filter matches.
+   */
+  readonly subscriptionIds?: readonly number[];
+}
+
+/** A filter as the driver subscribes to it, with the prefix and the `$share` part. */
+export interface MqttWireFilter {
+  readonly filter: string;
+  readonly qos: MqttQos;
+}
+
+/** User properties the connection writes itself. */
+export const RESERVED_HEADERS: readonly string[] = Object.freeze([
+  'correlation-id',
+  'data-version',
+  'content-type',
+]);
+
+const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+
+const CONTENT_TYPES: Readonly<Record<MqttFormat, string>> = {
+  json: 'application/json',
+  text: 'text/plain',
+  binary: 'application/octet-stream',
+};
+
+const log = logger.named('leyyo.mqtt');
+
+interface Running {
+  /** The subscription identifier of MQTT 5, unique on the connection. */
+  readonly id: number;
+  readonly filters: readonly string[];
+  readonly wire: readonly MqttWireFilter[];
+  readonly group: string | undefined;
+  readonly format: MqttFormat;
+  readonly handler: (message: MqttMessage) => Promise<void>;
+  chain: Promise<void>;
+}
+
+/**
+ * A named connection to an MQTT server. Drivers extend it and implement the protected methods;
+ * the base checks topics and filters, writes the headers, hands every received message to the
+ * subscribers whose filters match it, each in a context of its own, and tells the driver when to
+ * acknowledge it.
+ */
+export abstract class Mqtt<N = unknown> {
+  /** The name of the connection, unique among the MQTT connections of the process. */
+  readonly name: string;
+  /** The driver, e.g. `mqttjs`. */
+  readonly tech: string;
+  private readonly _wirePrefix: string;
+  private readonly _running = new Set<Running>();
+  private _isClosing = false;
+  private _lastId = 0;
+
+  /**
+   * Takes the driver, the name and the Leyyo options.
+   * @throws {DeveloperError} `leyyo.mqtt.invalid-name`, `leyyo.mqtt.invalid-prefix`.
+   */
+  protected constructor(tech: string, name: string | undefined, options: MqttOptions = {}) {
+    const given = name ?? 'default';
+    if (!NAME.test(given)) {
+      throw new DeveloperError('leyyo.mqtt.invalid-name', 'An MQTT connection name is kebab-case', {
+        name: given,
+      });
+    }
+    if (options.prefix !== undefined && !NAME.test(options.prefix)) {
+      throw new DeveloperError('leyyo.mqtt.invalid-prefix', 'A topic prefix is kebab-case', {
+        prefix: options.prefix,
+      });
+    }
+    this.tech = tech;
+    this.name = given;
+    this._wirePrefix = options.prefix === undefined ? '' : `${options.prefix}/`;
+  }
+
+  /** The client of the driver's library, for what Leyyo does not offer. */
+  abstract get native(): N;
+
+  /** Whether the connection is open. */
+  abstract get isConnected(): boolean;
+
+  /**
+   * Whether the connection carries user properties (MQTT 5). Without them, no header is sent or
+   * received: the correlation id and the data version are lost, own headers are refused.
+   */
+  abstract get hasProperties(): boolean;
+
+  /** Opens the connection; the lifecycle calls it at bootstrap. */
+  abstract connect(): Promise<void>;
+
+  /**
+   * Stops the subscribers, waits for their messages, then closes the connection. The server keeps
+   * the subscriptions of a persistent session; a message that comes while closing is not
+   * acknowledged, so the server sends it again to the next session.
+   */
+  async close(): Promise<void> {
+    const running = [...this._running];
+    this._isClosing = true;
+    try {
+      await Promise.allSettled(running.map((r) => r.chain));
+      this._running.clear();
+      await this.disconnect();
+    } finally {
+      this._isClosing = false;
+    }
+  }
+
+  /**
+   * Checks that the connection is up; the health check of the connection.
+   * @throws {MqttUnavailableError} When it is not.
+   */
+  async ping(): Promise<void> {
+    await this._run('ping', () => this.sendPing());
+  }
+
+  /** Waits until every subscriber handled the messages it received so far. */
+  async drain(): Promise<void> {
+    await Promise.all([...this._running].map((r) => r.chain));
+  }
+
+  /**
+   * Publishes one message to a topic.
+   * @throws {DeveloperError} `leyyo.mqtt.invalid-topic`, `leyyo.mqtt.reserved-header`,
+   * `leyyo.mqtt.no-properties`, `leyyo.mqtt.invalid-data`, `leyyo.mqtt.invalid-data-version`.
+   * @throws {MqttMessageTooLargeError} When the message is over the limit of the server.
+   * @throws {MqttUnavailableError} When the server does not take it.
+   */
+  async publish<D>(topic: string, input: MqttPublishInput<D>): Promise<void> {
+    mqttTopic.assertTopic(topic);
+    const message = this._wire(input);
+    await this._run('publish', () => this.send(this._wirePrefix + topic, message));
+  }
+
+  /**
+   * Removes the retained message of a topic: an empty retained message, which the broker does not
+   * deliver.
+   * @throws {DeveloperError} `leyyo.mqtt.invalid-topic`.
+   * @throws {MqttUnavailableError} When the server does not take it.
+   */
+  async clearRetained(topic: string): Promise<void> {
+    mqttTopic.assertTopic(topic);
+    const message: MqttWireOutgoing = {
+      payload: Buffer.alloc(0),
+      qos: 1,
+      retain: true,
+      contentType: CONTENT_TYPES.binary,
+      headers: {},
+    };
+    await this._run('publish', () => this.send(this._wirePrefix + topic, message));
+  }
+
+  /**
+   * Starts a subscriber of filters.
+   * @throws {DeveloperError} `leyyo.mqtt.no-filters`, `leyyo.mqtt.invalid-filter`,
+   * `leyyo.mqtt.invalid-group`, `leyyo.mqtt.duplicate-filter` for a filter another subscriber of
+   * the connection has.
+   * @throws {MqttUnavailableError} When the server does not take it.
+   */
+  async subscribe<D>(options: MqttSubscribeOptions<D>): Promise<MqttSubscription> {
+    const filters = typeof options.filters === 'string' ? [options.filters] : [...options.filters];
+    if (filters.length === 0) {
+      throw new DeveloperError('leyyo.mqtt.no-filters', 'A subscriber takes at least a filter');
+    }
+    filters.forEach((f) => {
+      mqttTopic.assertFilter(f);
+    });
+    const { group } = options;
+    if (group !== undefined && !NAME.test(group)) {
+      throw new DeveloperError('leyyo.mqtt.invalid-group', 'A shared group is kebab-case', {
+        group,
+      });
+    }
+    const taken = new Set([...this._running].flatMap((r) => r.filters));
+    for (const filter of filters) {
+      if (taken.has(filter) || filters.indexOf(filter) !== filters.lastIndexOf(filter)) {
+        throw new DeveloperError(
+          'leyyo.mqtt.duplicate-filter',
+          'A filter is subscribed once per connection',
+          { mqtt: this.name, filter },
+        );
+      }
+    }
+    const qos = options.qos ?? 1;
+    const share = group === undefined ? '' : `$share/${group}/`;
+    const running: Running = {
+      id: this._nextId(),
+      filters,
+      wire: filters.map((f) => ({ filter: share + this._wirePrefix + f, qos })),
+      group,
+      format: options.format ?? 'json',
+      handler: options.handler as (message: MqttMessage) => Promise<void>,
+      chain: Promise.resolve(),
+    };
+    // Added before the server knows it: a retained message may come before the call returns.
+    this._running.add(running);
+    try {
+      await this._run('subscribe', () => this.subscribeWire(running.wire, running.id));
+    } catch (e) {
+      this._running.delete(running);
+      throw e;
+    }
+    return {
+      filters,
+      group,
+      stop: async () => {
+        if (this._running.delete(running)) {
+          try {
+            if (this.isConnected) {
+              await this.unsubscribeWire(running.wire);
+            }
+          } finally {
+            await running.chain;
+          }
+        }
+      },
+    };
+  }
+
+  /**
+   * Takes a message the driver received; resolves once every subscriber it matched handled it, so
+   * the driver acknowledges it then. Never rejects.
+   */
+  protected receive(wire: MqttWireIncoming): Promise<void> {
+    if (this._isClosing) {
+      // Never acknowledged: the server sends it again to the next session.
+      return new Promise(() => undefined);
+    }
+    if (!wire.topic.startsWith(this._wirePrefix)) {
+      return Promise.resolve();
+    }
+    const topic = wire.topic.slice(this._wirePrefix.length);
+    const handled: Promise<void>[] = [];
+    const { subscriptionIds: ids } = wire;
+    for (const running of this._running) {
+      // A server sends overlapping subscriptions a copy each, or one copy naming them all.
+      if (ids !== undefined && !ids.includes(running.id)) {
+        continue;
+      }
+      const filter = running.filters.find((f) => mqttTopic.matches(f, topic));
+      if (filter !== undefined) {
+        running.chain = running.chain.then(() => this._handle(running, topic, filter, wire));
+        handled.push(running.chain);
+      }
+    }
+    return Promise.all(handled).then(() => undefined);
+  }
+
+  /** Checks that the connection answers. */
+  protected abstract sendPing(): Promise<void>;
+  /** Sends a message; one over the server's limit is a `MqttMessageTooLargeError`. */
+  protected abstract send(topic: string, message: MqttWireOutgoing): Promise<void>;
+  /**
+   * Subscribes to filters, with the subscription identifier on MQTT 5 (the server names it in the
+   * messages it sends for them); messages come through `receive`.
+   */
+  protected abstract subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void>;
+  /** Unsubscribes from filters. */
+  protected abstract unsubscribeWire(filters: readonly MqttWireFilter[]): Promise<void>;
+  /** Closes the connection; subscribers are stopped already. */
+  protected abstract disconnect(): Promise<void>;
+
+  /** The next subscription identifier; MQTT 5 allows 1 to 268 435 455. */
+  private _nextId(): number {
+    this._lastId = this._lastId >= 268_435_455 ? 1 : this._lastId + 1;
+    return this._lastId;
+  }
+
+  private _wire<D>(input: MqttPublishInput<D>): MqttWireOutgoing {
+    const own = input.headers ?? {};
+    for (const name of Object.keys(own)) {
+      if (RESERVED_HEADERS.includes(name.toLowerCase())) {
+        throw new DeveloperError(
+          'leyyo.mqtt.reserved-header',
+          'The connection writes this header',
+          {
+            header: name,
+          },
+        );
+      }
+    }
+    if (!this.hasProperties && Object.keys(own).length > 0) {
+      throw new DeveloperError(
+        'leyyo.mqtt.no-properties',
+        `MQTT ${this.name} has no user properties (MQTT 5) for headers`,
+        { mqtt: this.name, headers: Object.keys(own) },
+      );
+    }
+    const { dataVersion = 1 } = input;
+    if (!Number.isSafeInteger(dataVersion) || dataVersion < 1) {
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-data-version',
+        'A data version is a positive integer',
+        { dataVersion },
+      );
+    }
+    const format = input.format ?? 'json';
+    const correlationId = asl.correlationId;
+    return {
+      payload: this._payload(input.data, format),
+      qos: input.qos ?? 1,
+      retain: input.retain ?? false,
+      contentType: CONTENT_TYPES[format],
+      headers: this.hasProperties
+        ? {
+            ...own,
+            'data-version': String(dataVersion),
+            ...(correlationId === undefined ? {} : { 'correlation-id': correlationId }),
+          }
+        : {},
+    };
+  }
+
+  private _payload(data: unknown, format: MqttFormat): Buffer {
+    switch (format) {
+      case 'json':
+        return Buffer.from(JSON.stringify(data));
+      case 'text':
+        if (typeof data === 'string') {
+          return Buffer.from(data);
+        }
+        break;
+      case 'binary':
+        if (data instanceof Uint8Array) {
+          return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+        }
+        break;
+    }
+    throw new DeveloperError(
+      'leyyo.mqtt.invalid-data',
+      'Text data is a string, binary data a Uint8Array',
+      { format, type: typeof data },
+    );
+  }
+
+  private _read(payload: Buffer, format: MqttFormat): unknown {
+    switch (format) {
+      case 'json':
+        return JSON.parse(payload.toString('utf8')) as unknown;
+      case 'text':
+        return payload.toString('utf8');
+      case 'binary':
+        return payload;
+    }
+  }
+
+  /** Runs the handler in an `event` context; a failure is logged and the message dropped. */
+  private async _handle(
+    running: Running,
+    topic: string,
+    filter: string,
+    wire: MqttWireIncoming,
+  ): Promise<void> {
+    let message: MqttMessage;
+    try {
+      message = {
+        topic,
+        filter,
+        data: this._read(wire.payload, running.format),
+        dataVersion: Number(wire.headers['data-version'] ?? 1),
+        headers: wire.headers,
+        qos: wire.qos,
+        isRetained: wire.isRetained,
+        isDuplicate: wire.isDuplicate,
+      };
+    } catch (e) {
+      log.error('an MQTT payload could not be read', e, { filter, format: running.format });
+      return;
+    }
+    const correlationId = wire.headers['correlation-id'];
+    const { group } = running;
+    try {
+      await asl.run(
+        'event',
+        () => {
+          messaging.setAll({
+            system: 'mqtt',
+            destination: filter,
+            ...(group === undefined ? {} : { group }),
+          });
+          mqttCall.setAll({
+            topic,
+            qos: wire.qos,
+            isRetained: wire.isRetained,
+            isDuplicate: wire.isDuplicate,
+          });
+          return running.handler(message);
+        },
+        correlationId === undefined ? {} : { correlationId },
+      );
+    } catch (e) {
+      log.error('an MQTT message could not be handled', e, { filter });
+    }
+  }
+
+  private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
+    if (!this.isConnected) {
+      throw new MqttUnavailableError({ mqtt: this.name, op });
+    }
+    try {
+      return await call();
+    } catch (e) {
+      if (e instanceof BaseError) {
+        throw e;
+      }
+      throw MqttUnavailableError.from(e, { mqtt: this.name, op });
+    }
+  }
+}

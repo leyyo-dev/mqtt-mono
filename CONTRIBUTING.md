@@ -1,0 +1,81 @@
+# Contributing
+
+Leyyo monorepo of MQTT (the leyyo `mon` rules). The base package `@leyyo/mqtt` lives in
+`workspaces/base`; every other package is `@leyyo/mqtt-{role}` in `workspaces/{role}`. The root
+`workspaces` field lists them in build order. The developer tools (version, commit, publish,
+banner) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`); nothing a CI runs needs it.
+`workspaces.md` lists the packages planned.
+
+## MQTT, pub/sub or broker
+
+MQTT connects services and devices through a broker: QoS 0, 1 and 2, retained messages, last
+wills, persistent sessions and shared subscriptions (`$share/<group>/...`). It sits between
+leyyo/pubsub-mono (at most once, nothing kept) and leyyo/broker-mono (consumer groups, retries,
+dead letters, history). Use it where devices or other MQTT clients take part; signals between our
+own services go through pub/sub, work that must not be lost through a broker.
+
+## Clients and the broker
+
+- MQTT connections are not providers (`prv.6.1`): a driver extends `Mqtt` and its setup
+  `MqttSetup`; `.attach()` adds the connection to the pool (`mqtts.get(name)`), and `MqttHost`
+  opens and closes them with the lifecycle. A driver is per client library, never per broker:
+  Mosquitto, EMQX, HiveMQ and the rest speak the same protocol.
+- A broker running inside the process is a provider of the `mqtt-broker` area
+  (`MqttBrokerProvider`, defined in the base). `MqttBrokerHost` starts it at bootstrap, before
+  the connections open, and closes it at shutdown, after them.
+
+## Dependencies
+
+- `@leyyo/core` comes from the registry (leyyo/common-mono publishes it). It is a peer dependency
+  of every package, and a dev dependency for its own tests.
+- `@leyyo/mqtt` is a peer dependency of every other package, linked with `"*"` as a dev
+  dependency.
+- The library of a package is installed by that package only and re-exported from it.
+- There is no `mqtt-contracts` and no `mqtt-types`.
+- Inside this repository packages resolve to their source through the `@leyyo/mqtt-mono`
+  condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.
+
+## Code
+
+The code rules of leyyo/common-mono's `CONTRIBUTING.md` apply here as they are: English, JSDoc on
+every export, `.ts` extensions in relative imports, `import type`, full strictness, no `any`,
+standard TC39 decorators, `@leyyo/core` imported first.
+
+- Topics are MQTT topics, separated by `/`, not by dots (the leyyo `nam.2` rules, an exception to `nam.9.1`): the first
+  segment is the domain in kebab-case (`devices/42/telemetry`), the others may hold ids. `+`
+  stands for one segment and `#` for the rest, only in filters. Topics never carry a version
+  (`dataVersion` travels as a user property).
+- The `prefix` of a connection is a first segment on the wire only; handlers never see it.
+- A shared subscription is a `group` option, never a `$share/...` filter written by hand.
+- On MQTT 5 every subscription has a subscription identifier, and a message goes only to the
+  subscriptions the server names in it (servers send overlapping subscriptions a copy each, or one
+  copy naming them all). On MQTT 3.1.1 it goes to every subscription whose filter matches.
+- `messaging.destination` is the filter that matched (`devices/+/telemetry`), like the route of
+  an HTTP call; the topic itself is in `mqttCall.topic`, marked `pii`, since it may name a device.
+  Metrics use the filter.
+- Headers (the correlation id, the data version, own ones) travel as MQTT 5 user properties. A
+  connection on MQTT 3.1.1 (`hasProperties` false) sends none; own headers are refused there.
+- A received QoS 1 or 2 message is acknowledged once every subscriber of it handled it, also when
+  one failed (the failure is logged); the broker sends it again only when the process stopped
+  before.
+- `@MqttSubscriber` / `@OnTopic` and `@MqttPublisher` / `@Publish` are stereotypes
+  (`mqtt-subscriber`, `mqtt-publisher`), the MQTT side of the pub/sub's `@Subscriber` and
+  `@Publisher`.
+- When the application has imported `@leyyo/app-infra`, `MqttHost` registers a non-critical
+  health check per connection (`mqtt-<name>`); the package never loads it itself.
+- Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
+  `index.ts`.
+
+## Tests
+
+- Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
+- Every driver runs the shared suite of `@leyyo/mqtt/testing` (`mqttSuite`). The MQTT.js driver
+  runs it against an Aedes broker in the test process (MQTT 3.1.1) always; the MQTT.js and AWS
+  drivers run it against a real server on MQTT 5 when `MQTT_URL` is set. The topics of a run
+  start with a prefix of its own, so a shared server is fine.
+
+## Before committing
+
+`npm run check` must pass. Every commit raises the version, the same in every workspace:
+`leyyo commit "<message>"` raises the build number when needed. The pre-commit hook
+(`leyyo guard`) refuses a commit whose version is not greater than the one in `HEAD`.

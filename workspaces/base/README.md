@@ -1,0 +1,105 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+                            ░██      ░██
+                            ░██      ░██
+░█████████████  ░████████░████████░████████
+░██   ░██   ░██░██    ░██   ░██      ░██
+░██   ░██   ░██░██    ░██   ░██      ░██
+░██   ░██   ░██░██   ░███   ░██      ░██
+░██   ░██   ░██ ░█████░██    ░████    ░████
+                      ░██
+                      ░██
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+# @leyyo/mqtt
+
+The MQTT base of the Leyyo platform for Node.js: named connections, topics and filters, QoS,
+retained messages and shared subscriptions, subscriber and publisher classes, the `mqtt-broker`
+area for a broker inside the process, a memory server and the shared driver tests.
+
+```bash
+npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-mqttjs
+```
+
+## Connections
+
+A driver package gives the connection (`MqttJs` of `@leyyo/mqtt-mqttjs`, `AwsIotMqtt` of
+`@leyyo/mqtt-aws`); `MqttHost` opens every attached connection at bootstrap and closes it at
+shutdown. The pool finds them by name: `mqtts.get('devices')`, `default` without a name.
+
+```ts
+MqttJs.create('devices').mqttjs({ url: 'mqtts://broker:8883', clientId }).mqtt({ prefix: 'prod' }).attach();
+
+const devices = mqtts.get('devices');
+await devices.publish('devices/AB12/commands', { data: { action: 'reboot' }, qos: 1 });
+await devices.subscribe({
+  filters: 'devices/+/telemetry',
+  group: 'telemetry-writer', // $share/telemetry-writer/... on the wire
+  handler: async (m) => { ... },
+});
+```
+
+- Topics are separated by `/`: the first segment is a kebab-case domain, the others may hold ids.
+  `+` stands for one segment and `#` for the rest, in filters only. A filter is subscribed once per
+  connection.
+- On MQTT 5 a message goes only to the subscriptions the server names in it (subscription
+  identifiers), so overlapping filters get it once each; on MQTT 3.1.1 it goes to every matching
+  subscription of the connection.
+- `prefix` is a first segment on the wire only (`prod/devices/AB12/commands`).
+- Payloads are JSON by default; `format: 'text'` reads and writes strings, `format: 'binary'`
+  bytes, for devices with payloads of their own.
+- QoS is 1 by default. A received message is acknowledged once its handlers ran, also when one
+  failed (logged); messages of one subscription are handled one after the other.
+- `retain: true` keeps the message for new subscribers; `clearRetained(topic)` removes it.
+- On MQTT 5 the correlation id, the data version and own headers travel as user properties. On
+  MQTT 3.1.1 (`hasProperties` false) nothing travels and own headers are refused.
+- Every message runs in an `event` context: `messaging.system` is `mqtt`, `messaging.destination`
+  the filter that matched, `messaging.group` the shared group; `mqttCall` holds the topic (marked
+  personal data), the QoS and the retained and duplicate flags.
+
+## Subscribers and publishers
+
+```ts
+@MqttSubscriber({ mqtt: 'devices' })
+export class TelemetrySubscriber {
+  @OnTopic('devices/+/telemetry', { group: 'telemetry-writer' })
+  @Input(TelemetryDto)
+  async received(data: TelemetryDto, ctx: HandlerContext): Promise<void> {
+    const { topic } = ctx.get(MQTT_MESSAGE);
+  }
+}
+
+@MqttPublisher({ mqtt: 'devices' })
+export class CommandPublisher {
+  @Publish('devices/{deviceId}/commands', { qos: 1 })
+  @Input(CommandDto)
+  send(data: CommandDto, options: PublishOptions): Promise<void> {
+    return published(data, options); // options.params = { deviceId }
+  }
+}
+```
+
+## A broker inside the process
+
+The `mqtt-broker` area holds one provider (`AedesProvider` of `@leyyo/mqtt-aedes`).
+`MqttBrokerHost` starts it at bootstrap, before the connections open, and closes it at shutdown,
+after them.
+
+## Errors
+
+| Error                          | Status | When                                           |
+| ------------------------------ | ------ | ---------------------------------------------- |
+| `MqttUnavailableError`         | 503    | the server cannot be reached or refused a call |
+| `MqttMessageTooLargeError`     | 413    | a message is over the server's packet limit    |
+| `MqttPublishRefusedError`      | 403    | the server refused a message                   |
+| `MqttSubscriptionRefusedError` | 403    | the server refused a filter                    |
+
+## Tests
+
+`MemoryMqtt` of `@leyyo/mqtt/testing` is a server in memory (`.memory({ hasProperties: false })`
+acts as MQTT 3.1.1); `mqttSuite(file, factory)` is the behaviour every driver must have. When the
+application has imported `@leyyo/app-infra`, every connection gets a non-critical health check,
+`mqtt-<name>`.
