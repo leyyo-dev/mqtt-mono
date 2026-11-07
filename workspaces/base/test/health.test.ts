@@ -7,6 +7,7 @@ import { MemoryMqtt } from '@leyyo/mqtt/testing';
 
 afterEach(() => {
   mqtts.$testReset();
+  health.$testReset();
   config.$testReset();
 });
 
