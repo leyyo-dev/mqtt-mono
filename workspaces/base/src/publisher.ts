@@ -160,6 +160,7 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
       value: async (data: unknown, call: PublishTopicOptions = {}): Promise<void> => {
         await mqtts.get(options.mqtt).publish(mqttTopic.fill(topic, call.params), {
           ...spec,
+          template: topic,
           data: type === undefined ? data : parseInput(data, type),
           ...(call.headers === undefined ? {} : { headers: call.headers }),
         });

@@ -1,5 +1,6 @@
 import { Injectable, lazyRef, OnBootstrap, OnShutdown, packageGuard, provider } from '@leyyo/core';
 import { MqttBrokerProvider } from './broker.ts';
+import { mqttMetrics } from './metrics.ts';
 import { mqtts, type MqttPoolImpl } from './pool.ts';
 import { mqttSubscribers } from './subscriber.ts';
 
@@ -32,7 +33,8 @@ export class MqttBrokerHost {
 /**
  * Puts the MQTT connections into the lifecycle: they open at bootstrap, once the broker of the
  * process listens, and close at shutdown. When the application has imported `@leyyo/app-infra`,
- * every connection gets a non-critical health check, `mqtt-<name>`. Joins the application when
+ * every connection gets a non-critical health check, `mqtt-<name>`, and `mqttMetrics` measures the
+ * messages. Joins the application when
  * the package is imported; never call it yourself.
  */
 @Injectable()
@@ -47,7 +49,7 @@ export class MqttHost {
   async connect(): Promise<void> {
     mqttPool.verify();
     await Promise.all(mqttPool.list().map((c) => c.connect()));
-    await this._registerChecks();
+    await this._attachInfra();
     await mqttSubscribers.mount();
   }
 
@@ -59,14 +61,15 @@ export class MqttHost {
   }
 
   /**
-   * A check per connection, when the application has imported `@leyyo/app-infra`; it is never
-   * loaded from here, so an application without it gets no infra endpoints.
+   * A check per connection and the metrics of `mqttMetrics`, when the application has imported
+   * `@leyyo/app-infra`; it is never loaded from here, so an application without it gets no infra endpoints.
    */
-  private async _registerChecks(): Promise<void> {
+  private async _attachInfra(): Promise<void> {
     if (!packageGuard.has('@leyyo/app-infra')) {
       return;
     }
     const infra = await import('@leyyo/app-infra');
+    mqttMetrics.attach(infra.metrics);
     for (const connection of mqttPool.list()) {
       const name = `mqtt-${connection.name}`;
       if (!checked.has(name)) {

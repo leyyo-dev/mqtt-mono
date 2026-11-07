@@ -100,6 +100,23 @@ after them.
 ## Tests
 
 `MemoryMqtt` of `@leyyo/mqtt/testing` is a server in memory (`.memory({ hasProperties: false })`
-acts as MQTT 3.1.1); `mqttSuite(file, factory)` is the behaviour every driver must have. When the
-application has imported `@leyyo/app-infra`, every connection gets a non-critical health check,
-`mqtt-<name>`.
+acts as MQTT 3.1.1); `mqttSuite(file, factory)` is the behaviour every driver must have.
+
+## Health and metrics
+
+When the application has imported `@leyyo/app-infra`, `MqttHost` gives every connection a
+non-critical health check, `mqtt-<name>` (`Mqtt.ping`), and `mqttMetrics` measures the messages on
+the metrics endpoint:
+
+| Metric                          | Labels                           |
+| ------------------------------- | -------------------------------- |
+| `mqtt_messages_published_total` | `connection`, `topic`            |
+| `mqtt_messages_received_total`  | `connection`, `filter`, `result` |
+| `mqtt_message_duration_seconds` | `connection`, `filter`           |
+
+Labels never carry a filled topic, which may hold ids without bound. `topic` is the template of
+`@PublishTopic` (`devices/{deviceId}/commands`), or the `template` given to `publish`; a plain
+`publish(topic, ...)` without one is labelled `(direct)` (`DIRECT_TOPIC`). `clearRetained` is not
+counted. `filter` is the filter of the subscription that matched (`devices/+/telemetry`). `result`
+is `ok`, `failed` (the handler threw, `@Input` included) or `invalid` (a payload the format cannot
+read, e.g. not JSON; it has no duration). Without `@leyyo/app-infra` nothing is measured.

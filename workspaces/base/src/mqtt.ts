@@ -1,5 +1,6 @@
 import { asl, BaseError, DeveloperError, logger, messaging } from '@leyyo/core';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
+import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqttTopic } from './topic.ts';
@@ -33,6 +34,11 @@ export interface MqttPublishInput<D = unknown> {
    * of `RESERVED_HEADERS` are written by the connection.
    */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The template the topic was filled from (`devices/{deviceId}/commands`); the metrics label the
+   * message with it, never with the filled topic. `@PublishTopic` gives it; `(direct)` when left out.
+   */
+  readonly template?: string;
 }
 
 /** A received message. */
@@ -237,8 +243,12 @@ export abstract class Mqtt<N = unknown> {
    */
   async publish<D>(topic: string, input: MqttPublishInput<D>): Promise<void> {
     mqttTopic.assertTopic(topic);
+    if (input.template !== undefined) {
+      mqttTopic.assertTopic(input.template);
+    }
     const message = this._wire(input);
     await this._run('publish', () => this.send(this._wirePrefix + topic, message));
+    mqttMetrics.published(this.name, input.template ?? DIRECT_TOPIC);
   }
 
   /**
@@ -474,8 +484,11 @@ export abstract class Mqtt<N = unknown> {
       };
     } catch (e) {
       log.error('an MQTT payload could not be read', e, { filter, format: running.format });
+      mqttMetrics.received(this.name, filter, 'invalid');
       return;
     }
+    const startedAt = performance.now();
+    let result: MqttReceiveResult = 'ok';
     const correlationId = wire.headers['correlation-id'];
     const { group } = running;
     try {
@@ -498,8 +511,10 @@ export abstract class Mqtt<N = unknown> {
         correlationId === undefined ? {} : { correlationId },
       );
     } catch (e) {
+      result = 'failed';
       log.error('an MQTT message could not be handled', e, { filter });
     }
+    mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
   }
 
   private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
