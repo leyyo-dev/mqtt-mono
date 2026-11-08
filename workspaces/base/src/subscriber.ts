@@ -11,7 +11,7 @@ import {
   type CompileOptions,
   type HandlerPlan,
 } from '@leyyo/core';
-import type { MqttMessage, MqttQos, MqttSubscription } from './mqtt.ts';
+import type { MqttMessage, MqttQos, MqttSubscription } from './base.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts } from './pool.ts';
 import { mqttTopic } from './topic.ts';
@@ -19,7 +19,7 @@ import { FQN } from './fqn.ts';
 
 /** Options of `@MqttSubscriber`; they hold for every topic of the class. */
 export interface MqttSubscriberOptions {
-  /** The MQTT connection it listens on; `default` when left out. */
+  /** The MQTT connection it listens on; `main` when left out. */
   readonly mqtt?: string;
 }
 

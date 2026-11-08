@@ -16,12 +16,20 @@ own services go through pub/sub, work that must not be lost through a broker.
 
 ## Clients and the broker
 
-- MQTT connections are not providers (`prv.6.1`): a driver extends `Mqtt` and its setup
-  `MqttSetup`; `.attach()` adds the connection to the pool (`mqtts.get(name)`), and `MqttHost`
-  opens and closes them with the lifecycle. A driver is per client library, never per broker:
-  Mosquitto, EMQX, HiveMQ and the rest speak the same protocol.
+- MQTT client connections are data sources (the leyyo `dsr` rule), not providers (`prv.6.1`): a
+  driver `Mqtt{Driver}` extends `MqttBase`, its setup `MqttSetup` (`.configure(...)` required,
+  `.native(...)` optional, `.attach()`, and `$leyyo.build()` for a package that owns its
+  connection); its config `Mqtt{Driver}Config` (`MQTT_{DRIVER}_*`, FQN token
+  `MQTT_{DRIVER}_CONFIG`) is on demand. `.attach()` adds the connection to the pool
+  (`mqtts.get(name)`, `main` by default), and `MqttHost` opens and closes them with the
+  lifecycle. Options are read only when the connection opens (`resolved()`), never in a
+  constructor; `connect()` resolves them before it maps errors, so a config error stays one. A
+  driver is per client library, never per broker: Mosquitto, EMQX, HiveMQ and the rest speak the
+  same protocol.
+- The options every driver shares (`MqttOptions`: `prefix`) are fields of every driver's options
+  and config. `MqttMemory` of `@leyyo/mqtt/testing` takes options only (`dsr.6.1`).
 - A broker running inside the process is a provider of the `mqtt-broker` area
-  (`MqttBrokerProvider`, defined in the base). `MqttBrokerHost` starts it at bootstrap, before
+  (`MqttBrokerProvider`, defined in the base), not a data source: it runs in the process. `MqttBrokerHost` starts it at bootstrap, before
   the connections open, and closes it at shutdown, after them.
 
 ## Dependencies
@@ -71,8 +79,16 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
 - Every driver runs the shared suite of `@leyyo/mqtt/testing` (`mqttSuite`). The MQTT.js driver
   runs it against an Aedes broker in the test process (MQTT 3.1.1) always; the MQTT.js and AWS
-  drivers run it against a real server on MQTT 5 when `MQTT_URL` is set. The topics of a run
-  start with a prefix of its own, so a shared server is fine.
+  drivers run it against a real server on MQTT 5 when their own keys are set (`dsr.7.1`) and skip
+  it otherwise. Their values are in the "Env" blocks of the Docker catalog:
+  | Keys                                                                     | Local container |
+  | ------------------------------------------------------------------------ | --------------- |
+  | `MQTT_JS_URL`, `MQTT_JS_USERNAME`, `MQTT_JS_PASSWORD`                    | `my-mosquitto`  |
+  | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD` | `my-mosquitto`  |
+- The topics of a run start with a prefix of its own, so a shared server is fine.
+- Every driver has a `config` describe: the main name reads `MQTT_{DRIVER}_*`, another name
+  `MQTT_{DRIVER}_<NAME>_*`, and the aliases (`vi.stubEnv`, `config.load({ sources: [envSource()] })`,
+  `$leyyo.options()`).
 
 ## Before committing
 

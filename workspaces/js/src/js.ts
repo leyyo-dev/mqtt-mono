@@ -1,12 +1,12 @@
-import { config, DeveloperError, logger } from '@leyyo/core';
+import { DeveloperError, logger } from '@leyyo/core';
 import {
-  Mqtt,
+  MqttBase,
   MqttMessageTooLargeError,
   MqttPublishRefusedError,
   MqttSetup,
   MqttSubscriptionRefusedError,
   MqttUnavailableError,
-  type MqttSetupOptions,
+  type MqttSettings,
   type MqttWireFilter,
   type MqttWireOutgoing,
 } from '@leyyo/mqtt';
@@ -18,31 +18,21 @@ import {
   type IPublishPacket,
   type MqttClient,
 } from 'mqtt';
-import { MqttJsConfig } from './config/mqtt-js.config.ts';
+import { MqttJsConfig, type MqttJsOptions } from './config/js.config.ts';
 
-/** Options of `.mqttjs(...)`: the client options of MQTT.js and the URL of the server. */
-export type MqttJsOptions = IClientOptions & {
-  /** `mqtt://host:1883`, `mqtts://`, `ws://` or `wss://`; `MQTT_URL` when left out. */
-  readonly url?: string;
-};
+/** The library's own options of `.native(...)`: TLS, the last will, reconnects, properties. */
+export type MqttJsNative = IClientOptions;
 
-/** Options an MQTT.js setup collects, by setup method. */
-export interface MqttJsSetupOptions extends MqttSetupOptions {
-  readonly mqttjs?: MqttJsOptions;
-}
+/**
+ * The setup of `MqttJs`: `.configure(...)`, `.native(...)` with the client options of MQTT.js (the
+ * server and the settings of the options win), `.attach()`.
+ */
+export class MqttJsSetup extends MqttSetup<MqttJs, MqttJsOptions, MqttJsOptions, MqttJsNative> {}
 
-/** The setup of `MqttJs`: `.mqttjs(...)`, `.mqtt(...)`, `.attach()`. */
-export class MqttJsSetup extends MqttSetup<MqttJs, MqttJsSetupOptions> {
-  /**
-   * The options of MQTT.js (`clientId`, `clean`, `keepalive`, `will`, `protocolVersion`, TLS,
-   * reconnects), passed through, and the URL of the server.
-   */
-  mqttjs(options: MqttJsOptions): this {
-    return this.set('mqttjs', options);
-  }
-}
+const log = logger.named('leyyo.mqtt.js');
 
-const log = logger.named('leyyo.mqtt.mqttjs');
+/** The options of MQTT.js that the URL gives; `.native(...)` cannot set them. */
+const URL_KEYS: readonly string[] = ['host', 'hostname', 'port', 'protocol', 'path', 'servers'];
 
 /** The reason code of a refused subscription in a SUBACK. */
 const REFUSED = 0x80;
@@ -59,29 +49,37 @@ function headersOf(packet: IPublishPacket): Record<string, string> {
 
 /**
  * An MQTT connection through MQTT.js, on MQTT 5 by default:
- * `MqttJs.create('devices').mqttjs({ url: 'mqtts://broker:8883', clientId }).attach()`. Without a
- * URL in code it reads `MQTT_URL` (and `MQTT_USERNAME`, `MQTT_PASSWORD`) when it connects. The
- * client reconnects and subscribes again on its own; a message is acknowledged once its handlers
- * ran, one message of the connection at a time.
+ * `MqttJs.create().configure(MQTT_JS_CONFIG).attach()` reads `MQTT_JS_*`,
+ * `.configure({ url: 'mqtts://broker:8883', clientId })` takes the options. The client reconnects
+ * and subscribes again on its own; a message is acknowledged once its handlers ran, one message of
+ * the connection at a time.
  */
-export class MqttJs extends Mqtt<MqttClient> {
-  private readonly _options: MqttJsOptions;
+export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
+  private readonly _library: MqttJsNative;
   private _client: MqttClient | undefined;
   private _limitBytes: number | undefined;
 
   /** The setup of an MQTT.js connection. */
   static create(name?: string): MqttJsSetup {
-    return new MqttJsSetup(name, (o, n) => new MqttJs(n, o));
+    return new MqttJsSetup(
+      name,
+      (settings, n, library) => new MqttJs(n, settings, library),
+      MqttJsConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<MqttJsSetupOptions>) {
-    super('mqttjs', name, options.mqtt);
-    this._options = options.mqttjs ?? {};
+  protected constructor(
+    name: string,
+    settings: MqttSettings<MqttJsOptions, MqttJsOptions>,
+    library: MqttJsNative | undefined,
+  ) {
+    super('js', name, settings, library);
+    this._library = library ?? {};
   }
 
   /**
    * The client of MQTT.js.
-   * @throws {DeveloperError} `leyyo.mqtt.mqttjs.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.mqtt.not-open` before `connect`.
    */
   get native(): MqttClient {
     return this._ready();
@@ -94,37 +92,51 @@ export class MqttJs extends Mqtt<MqttClient> {
 
   /** Whether the connection speaks MQTT 5. */
   get hasProperties(): boolean {
-    return (this._options.protocolVersion ?? 5) === 5;
+    return (this.resolved().protocolVersion ?? this._library.protocolVersion ?? 5) === 5;
   }
 
   /**
-   * Connects; fails when the first attempt fails, and reconnects on its own afterwards. Without a
-   * URL in code it reads `MQTT_URL`, `MQTT_USERNAME` and `MQTT_PASSWORD`.
-   * @throws {DeveloperError} `leyyo.mqtt.mqttjs.missing-url` when neither the code nor `MQTT_URL`
-   * gives the server.
+   * Connects; fails when the first attempt fails, and reconnects on its own afterwards. The URL and
+   * the settings of the options win over those of `.native(...)`.
+   * @throws {DeveloperError} `leyyo.mqtt.js.invalid-protocol-version` for a version other than 3, 4
+   * or 5.
+   * @throws {MqttUnavailableError} When the first attempt fails.
    */
-  async connect(): Promise<void> {
-    if (this.isConnected) {
-      return;
-    }
-    const { url: given, ...options } = this._options;
-    // The section is read only when the code gives no URL, so a connection set up in code needs no
-    // MQTT_* keys; its credentials then come from the code too.
-    const section = given === undefined ? config.get(MqttJsConfig) : undefined;
-    const url = given ?? section?.url;
-    if (url === undefined) {
+  protected async open(): Promise<void> {
+    const { url, ...rest } = this.resolved();
+    const version = rest.protocolVersion;
+    if (version !== undefined && ![3, 4, 5].includes(version)) {
       throw new DeveloperError(
-        'leyyo.mqtt.mqttjs.missing-url',
-        'Give the MQTT server in .mqttjs({ url }) or MQTT_URL',
-        { mqtt: this.name },
+        'leyyo.mqtt.js.invalid-protocol-version',
+        'The MQTT protocol version is 3, 4 or 5',
+        { mqtt: this.name, protocolVersion: version },
       );
     }
-    const client = connect(url, {
-      protocolVersion: 5,
-      ...(section?.username === undefined ? {} : { username: section.username }),
-      ...(section?.password === undefined ? {} : { password: section.password }),
-      ...options,
-    });
+    const own = {
+      username: rest.username,
+      password: rest.password,
+      clientId: rest.clientId,
+      protocolVersion: version,
+      keepalive: rest.keepaliveSeconds,
+      clean: rest.clean,
+      connectTimeout: rest.connectTimeoutMs,
+      reconnectPeriod: rest.reconnectPeriodMs,
+      socksProxy: rest.socksProxy,
+    };
+    const given = Object.fromEntries(
+      Object.entries(own).filter(([, value]) => value !== undefined),
+    ) as IClientOptions;
+    // MQTT.js lets its options win over the URL, so the server's parts of `.native(...)` are left out.
+    const library = Object.fromEntries(
+      Object.entries(this._library).filter(([key, value]) => {
+        const isOverridden = value !== undefined && (key in given || URL_KEYS.includes(key));
+        if (isOverridden) {
+          log.warn(`${key} of .native(...) is overridden by the options`, { mqtt: this.name });
+        }
+        return !isOverridden;
+      }),
+    ) as IClientOptions;
+    const client = connect(url, { protocolVersion: 5, ...library, ...given });
     client.handleMessage = (packet, done) => {
       void this.receive({
         topic: packet.topic,
@@ -254,7 +266,7 @@ export class MqttJs extends Mqtt<MqttClient> {
   private _ready(): MqttClient {
     if (this._client === undefined) {
       throw new DeveloperError(
-        'leyyo.mqtt.mqttjs.not-connected',
+        'leyyo.mqtt.not-open',
         'The MQTT.js client exists once it is connected',
         { mqtt: this.name },
       );

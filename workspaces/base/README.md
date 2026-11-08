@@ -21,17 +21,21 @@ retained messages and shared subscriptions, subscriber and publisher classes, th
 area for a broker inside the process, a memory server and the shared driver tests.
 
 ```bash
-npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-mqttjs
+npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-js
 ```
 
 ## Connections
 
-A driver package gives the connection (`MqttJs` of `@leyyo/mqtt-mqttjs`, `AwsIotMqtt` of
-`@leyyo/mqtt-aws`); `MqttHost` opens every attached connection at bootstrap and closes it at
-shutdown. The pool finds them by name: `mqtts.get('devices')`, `default` without a name.
+MQTT client connections are data sources (the leyyo `dsr` rule). A driver package gives the
+connection (`MqttJs` of `@leyyo/mqtt-js`, `MqttAws` of `@leyyo/mqtt-aws`), each extending
+`MqttBase`; `MqttHost` opens every attached connection at bootstrap and closes it at shutdown.
+The pool finds them by name: `mqtts.get('devices')`, `main` without a name (`MQTT_DEFAULT_NAME`).
 
 ```ts
-MqttJs.create('devices').mqttjs({ url: 'mqtts://broker:8883', clientId }).mqtt({ prefix: 'prod' }).attach();
+// MQTT_JS_DEVICES_URL, MQTT_JS_DEVICES_PREFIX, ... read at bootstrap
+MqttJs.create('devices').configure(MQTT_JS_CONFIG).attach();
+// or the options in code
+MqttJs.create('devices').configure({ url: 'mqtts://broker:8883', clientId, prefix: 'prod' }).attach();
 
 const devices = mqtts.get('devices');
 await devices.publish('devices/AB12/commands', { data: { action: 'reboot' }, qos: 1 });
@@ -48,7 +52,12 @@ await devices.subscribe({
 - On MQTT 5 a message goes only to the subscriptions the server names in it (subscription
   identifiers), so overlapping filters get it once each; on MQTT 3.1.1 it goes to every matching
   subscription of the connection.
-- `prefix` is a first segment on the wire only (`prod/devices/AB12/commands`).
+- The setup takes `.configure(...)` (required, once: the driver's options, or its config by the
+  FQN token, the config class or an arrow returning it), `.native(...)` (optional, once: the
+  library's own options; Leyyo's options win over them) and `.attach()`. Options are read when the
+  connection opens, never at `.attach()`.
+- `prefix` (`MqttOptions`, a field of every driver's options and config) is a first segment on the
+  wire only (`prod/devices/AB12/commands`).
 - Payloads are JSON by default; `format: 'text'` reads and writes strings, `format: 'binary'`
   bytes, for devices with payloads of their own.
 - QoS is 1 by default. A received message is acknowledged once its handlers ran, also when one
@@ -82,6 +91,8 @@ export class CommandPublisher {
 }
 ```
 
+Without `mqtt`, a subscriber or publisher uses the connection `main`.
+
 ## A broker inside the process
 
 The `mqtt-broker` area holds one provider (`AedesProvider` of `@leyyo/mqtt-aedes`).
@@ -99,13 +110,14 @@ after them.
 
 ## Tests
 
-`MemoryMqtt` of `@leyyo/mqtt/testing` is a server in memory (`.memory({ hasProperties: false })`
-acts as MQTT 3.1.1); `mqttSuite(file, factory)` is the behaviour every driver must have.
+`MqttMemory` of `@leyyo/mqtt/testing` is a server in memory: `MqttMemory.create().configure({})`;
+it has no config, so `.configure(...)` takes only options (`{ hasProperties: false }` acts as
+MQTT 3.1.1). `mqttSuite(file, factory)` is the behaviour every driver must have.
 
 ## Health and metrics
 
 When the application has imported `@leyyo/app-infra`, `MqttHost` gives every connection a
-non-critical health check, `mqtt-<name>` (`Mqtt.ping`), and `mqttMetrics` measures the messages on
+non-critical health check, `mqtt-<name>` (`MqttBase.ping`), and `mqttMetrics` measures the messages on
 the metrics endpoint:
 
 | Metric                          | Labels                           |

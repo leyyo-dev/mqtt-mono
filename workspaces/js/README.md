@@ -1,0 +1,73 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+                            ░██      ░██       ░██
+                            ░██      ░██
+░█████████████  ░████████░████████░████████    ░██ ░███████
+░██   ░██   ░██░██    ░██   ░██      ░██░██████░██░██
+░██   ░██   ░██░██    ░██   ░██      ░██       ░██ ░███████
+░██   ░██   ░██░██   ░███   ░██      ░██       ░██       ░██
+░██   ░██   ░██ ░█████░██    ░████    ░████    ░██ ░███████
+                      ░██                      ░██
+                      ░██                    ░███
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+# @leyyo/mqtt-js
+
+The MQTT.js driver of the Leyyo MQTT: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket, to any server
+(Mosquitto, EMQX, HiveMQ, AWS IoT, Azure Event Grid, Aedes). It was `@leyyo/mqtt-mqttjs`.
+
+```bash
+npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-js
+```
+
+```ts
+// MQTT_JS_URL=mqtts://broker:8883, MQTT_JS_USERNAME, MQTT_JS_PASSWORD
+MqttJs.create().configure(MQTT_JS_CONFIG).attach();
+// MQTT_JS_DEVICES_URL, MQTT_JS_DEVICES_CLIENT_ID, ...
+MqttJs.create('devices').configure(MQTT_JS_CONFIG).attach();
+// options in code, no environment variable; the last will and TLS through .native(...)
+MqttJs.create('devices')
+  .configure({ url: 'mqtts://broker:8883', clientId: 'gateway', clean: false })
+  .native({ will, ca })
+  .attach();
+```
+
+- `.configure(...)` is required, once: the options (`MqttJsOptions`), or the config
+  (`MQTT_JS_CONFIG`, `MqttJsConfig` or an arrow returning it), read at bootstrap. The default name
+  is `main` (`MQTT_JS_*`); another name adds itself to the prefix (`MQTT_JS_DEVICES_*`).
+- `.native(...)` is optional, once: the client options of MQTT.js (`IClientOptions`: TLS, the last
+  will, properties, ...). The URL and the options win over it, with a warning.
+- MQTT 5 by default; `protocolVersion: 4` for MQTT 3.1.1, without headers.
+- The first connect fails with `MqttUnavailableError` when the server cannot be reached; after
+  that the client reconnects and subscribes again on its own.
+- A message is acknowledged once its handlers ran; MQTT.js handles the messages of a connection
+  one at a time, so a slow handler holds the others. Busy subscribers get a connection of their
+  own.
+- A refused filter is a `MqttSubscriptionRefusedError`; a message over the server's maximum packet
+  size a `MqttMessageTooLargeError`.
+- `native` is the MQTT.js client (`leyyo.mqtt.not-open` before it is open); the library is
+  re-exported as `mqttjs`.
+
+## Keys
+
+| Key                           | Field               | Notes                                  |
+| ----------------------------- | ------------------- | -------------------------------------- |
+| `MQTT_JS_URL`                 | `url`               | required; `mqtt`, `mqtts`, `ws`, `wss` |
+| `MQTT_JS_USERNAME`            | `username`          |                                        |
+| `MQTT_JS_PASSWORD`            | `password`          | secret                                 |
+| `MQTT_JS_CLIENT_ID`           | `clientId`          | random by default                      |
+| `MQTT_JS_PROTOCOL_VERSION`    | `protocolVersion`   | 3, 4 or 5; 5 by default                |
+| `MQTT_JS_KEEPALIVE_SECONDS`   | `keepaliveSeconds`  | 60 by default                          |
+| `MQTT_JS_CLEAN`               | `clean`             | true by default                        |
+| `MQTT_JS_CONNECT_TIMEOUT_MS`  | `connectTimeoutMs`  | 30 000 by default                      |
+| `MQTT_JS_RECONNECT_PERIOD_MS` | `reconnectPeriodMs` | 1000 by default, 0 for none            |
+| `MQTT_JS_SOCKS_PROXY`         | `socksProxy`        | alias `MQTTJS_SOCKS_PROXY` of MQTT.js  |
+| `MQTT_JS_PREFIX`              | `prefix`            | a first topic segment on the wire      |
+
+## Tests
+
+Against Aedes (MQTT 3.1.1) in the test process always, and against `my-mosquitto` (Mosquitto 2,
+MQTT 5) when `MQTT_JS_URL` is set, with `MQTT_JS_USERNAME` and `MQTT_JS_PASSWORD`.

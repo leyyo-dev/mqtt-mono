@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { config, DeveloperError, stereotypes } from '@leyyo/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { config, ConfigLoadError, DeveloperError, envSource, stereotypes } from '@leyyo/core';
 import { MqttUnavailableError, mqtts } from '@leyyo/mqtt';
-import { AwsIotMqtt } from '@leyyo/mqtt-aws';
+import { MQTT_AWS_CONFIG, MqttAws } from '@leyyo/mqtt-aws';
+
+/** The endpoint of the tests; nothing connects to it. */
+const ENDPOINT = 'abc-ats.iot.eu-central-1.amazonaws.com';
 
 /** Loads the config from the given keys only. */
 function load(values: Readonly<Record<string, string>>): void {
@@ -10,51 +13,128 @@ function load(values: Readonly<Record<string, string>>): void {
   });
 }
 
+/** The key of a developer error, or `undefined` for anything else. */
+function codeOf(call: () => unknown): string | undefined {
+  try {
+    call();
+  } catch (e) {
+    return e instanceof DeveloperError ? e.code : undefined;
+  }
+  return undefined;
+}
+
 afterEach(() => {
   mqtts.$testReset();
   config.$testReset();
+  vi.unstubAllEnvs();
 });
 
 describe('[3.1] setup', () => {
   it('[3.1.1] the client does not exist before connecting; it always has properties', () => {
-    const mqtt = AwsIotMqtt.create('early').attach();
+    const mqtt = MqttAws.create('early').configure({ endpoint: ENDPOINT }).attach();
     expect(mqtt.isConnected).toBe(false);
     expect(mqtt.hasProperties).toBe(true);
-    expect(() => mqtt.native).toThrow(DeveloperError);
+    expect(codeOf(() => mqtt.native)).toBe('leyyo.mqtt.not-open');
   });
 
-  it('[3.1.2] connecting without an endpoint in code or MQTT_AWS_ENDPOINT is a developer error', async () => {
+  it('[3.1.2] connecting without MQTT_AWS_ENDPOINT in the config fails on the config', async () => {
     load({});
-    await expect(AwsIotMqtt.create('no-endpoint').attach().connect()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.mqtt.aws.missing-endpoint' }),
+    await expect(MqttAws.create().configure(MQTT_AWS_CONFIG).attach().connect()).rejects.toThrow(
+      ConfigLoadError,
     );
   });
 
   it('[3.1.3] a certificate without its key is a developer error', async () => {
-    load({
-      MQTT_AWS_ENDPOINT: 'abc-ats.iot.eu-central-1.amazonaws.com',
-      MQTT_AWS_CERT_PATH: 'c.pem',
-    });
-    await expect(AwsIotMqtt.create('half-x509').attach().connect()).rejects.toThrow(
+    load({ MQTT_AWS_ENDPOINT: ENDPOINT, MQTT_AWS_CERT_PATH: 'c.pem' });
+    await expect(MqttAws.create().configure(MQTT_AWS_CONFIG).attach().connect()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.mqtt.aws.missing-key' }),
     );
   });
 
   it('[3.1.4] fails when the first attempt fails', async () => {
-    const mqtt = AwsIotMqtt.create('refused')
-      .aws({ hostName: '127.0.0.1', port: 1, disableMetrics: true })
+    const mqtt = MqttAws.create('refused')
+      .configure({ endpoint: '127.0.0.1', port: 1, auth: 'none' })
+      .native({ disableMetrics: true })
       .attach();
     await expect(mqtt.connect()).rejects.toThrow(MqttUnavailableError);
     expect(mqtt.isConnected).toBe(false);
   });
 
   it('[3.1.5] closing a connection that never opened does nothing', async () => {
-    await expect(AwsIotMqtt.create('idle').attach().close()).resolves.toBeUndefined();
+    const mqtt = MqttAws.create('idle').configure({ endpoint: ENDPOINT }).attach();
+    await expect(mqtt.close()).resolves.toBeUndefined();
   });
 
-  it('[3.1.6] an attached AWS IoT connection is an `mqtt:aws-iot`', () => {
-    const mqtt = AwsIotMqtt.create('typed').attach();
+  it('[3.1.6] an attached AWS IoT connection is an `mqtt:aws`', () => {
+    const mqtt = MqttAws.create('typed').configure({ endpoint: ENDPOINT }).attach();
     expect(stereotypes.of(mqtt)?.kind).toBe('mqtt');
-    expect(stereotypes.of(mqtt)?.sub).toBe('aws-iot');
+    expect(stereotypes.of(mqtt)?.sub).toBe('aws');
+  });
+
+  it('[3.1.7] the auth x509 without a certificate is a developer error', async () => {
+    const mqtt = MqttAws.create('no-cert').configure({ endpoint: ENDPOINT, auth: 'x509' }).attach();
+    await expect(mqtt.connect()).rejects.toThrow(
+      expect.objectContaining({ code: 'leyyo.mqtt.aws.missing-key' }),
+    );
+  });
+});
+
+describe('[3.2] config', () => {
+  it('[3.2.1] the main connection reads MQTT_AWS_*, another name MQTT_AWS_<NAME>_*', () => {
+    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
+    vi.stubEnv('MQTT_AWS_CLIENT_ID', 'thing-1');
+    vi.stubEnv('MQTT_AWS_CERT_PATH', 'cert.pem');
+    vi.stubEnv('MQTT_AWS_KEY_PATH', 'key.pem');
+    vi.stubEnv('MQTT_AWS_THINGS_ENDPOINT', '127.0.0.1');
+    vi.stubEnv('MQTT_AWS_THINGS_PORT', '1883');
+    vi.stubEnv('MQTT_AWS_THINGS_AUTH', 'none');
+    vi.stubEnv('MQTT_AWS_THINGS_PASSWORD', 'secret');
+    const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
+    const things = MqttAws.create('things').configure(MQTT_AWS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    expect(main.$leyyo.options()).toMatchObject({
+      endpoint: ENDPOINT,
+      clientId: 'thing-1',
+      certPath: 'cert.pem',
+      keyPath: 'key.pem',
+    });
+    expect(things.$leyyo.options()).toMatchObject({
+      endpoint: '127.0.0.1',
+      port: 1883,
+      auth: 'none',
+      password: 'secret',
+    });
+    expect(things.$leyyo.options().clientId).toBeUndefined();
+  });
+
+  it('[3.2.2] AWS_REGION, the variable of the AWS SDK, is the alias of MQTT_AWS_REGION', () => {
+    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
+    vi.stubEnv('AWS_REGION', 'eu-west-1');
+    const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    expect(main.$leyyo.options().region).toBe('eu-west-1');
+  });
+
+  it('[3.2.3] an auth other than x509, sigv4 or none fails on the config', () => {
+    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
+    vi.stubEnv('MQTT_AWS_AUTH', 'basic');
+    const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    expect(() => main.$leyyo.options()).toThrow(ConfigLoadError);
+  });
+});
+
+describe('[3.3] setup methods', () => {
+  it('[3.3.1] .configure(...) is required and called once', () => {
+    expect(codeOf(() => MqttAws.create('bare').attach())).toBe('leyyo.mqtt.missing-options');
+    const setup = MqttAws.create('twice').configure({ endpoint: ENDPOINT });
+    expect(codeOf(() => setup.configure(MQTT_AWS_CONFIG))).toBe('leyyo.mqtt.repeated-option');
+  });
+
+  it('[3.3.2] .native(...) is optional and called once', () => {
+    const setup = MqttAws.create('lib').native({ disableMetrics: true });
+    expect(codeOf(() => setup.native({}))).toBe('leyyo.mqtt.repeated-option');
+    const mqtt = setup.configure({ endpoint: ENDPOINT }).attach();
+    expect(mqtt.$leyyo.library).toEqual({ disableMetrics: true });
   });
 });

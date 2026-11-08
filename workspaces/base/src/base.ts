@@ -1,17 +1,45 @@
-import { asl, BaseError, DeveloperError, logger, messaging } from '@leyyo/core';
+import {
+  asl,
+  BaseError,
+  DeveloperError,
+  logger,
+  messaging,
+  sourceSettings,
+  type SourceSettings,
+} from '@leyyo/core';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqttTopic } from './topic.ts';
 
-/** Leyyo options of an MQTT connection (`.mqtt(...)`), the same for every driver. */
+/** The name of an MQTT connection created without one. */
+export const MQTT_DEFAULT_NAME = 'main';
+
+/** The options every driver shares; a driver's options and config extend them. */
 export interface MqttOptions {
   /**
    * A first segment written before every topic on the wire (`prod` → `prod/devices/42/telemetry`),
    * so several environments or applications can share one server. Kebab-case; none by default.
    */
-  readonly prefix?: string;
+  readonly prefix?: string | undefined;
+}
+
+/**
+ * Where a connection takes its settings from, given by its setup: the options themselves, or the
+ * config section to read them from at bootstrap (`SourceSettings` of `@leyyo/core`).
+ */
+export type MqttSettings<O extends object, C extends object> = SourceSettings<O, C>;
+
+/**
+ * What only the packages of leyyo use of a connection (`nam.1.6`).
+ * @internal
+ */
+export interface MqttBaseLeyyo<O> {
+  /** The options of the connection, read from its config on the first call (after the load). */
+  options(): O;
+  /** What `.native(...)` gave the driver; `undefined` without it. */
+  readonly library: unknown;
 }
 
 /** The quality of service: 0 at most once, 1 at least once, 2 exactly once. */
@@ -156,40 +184,89 @@ interface Running {
  * A named connection to an MQTT server. Drivers extend it and implement the protected methods;
  * the base checks topics and filters, writes the headers, hands every received message to the
  * subscribers whose filters match it, each in a context of its own, and tells the driver when to
- * acknowledge it.
+ * acknowledge it. `N` is the type of `native`, `O` the options, `C` the config (`O` unless the
+ * driver says otherwise).
  */
-export abstract class Mqtt<N = unknown> {
+export abstract class MqttBase<
+  N = unknown,
+  O extends MqttOptions = MqttOptions,
+  C extends object = O,
+> {
   /** The name of the connection, unique among the MQTT connections of the process. */
   readonly name: string;
-  /** The driver, e.g. `mqttjs`. */
+  /** The driver, e.g. `js`. */
   readonly tech: string;
-  private readonly _wirePrefix: string;
+  private readonly _mqttSettings: MqttSettings<O, C>;
+  private readonly _mqttLibrary: unknown;
+  private _mqttResolved: O | undefined;
+  private _mqttLeyyo: MqttBaseLeyyo<O> | undefined;
   private readonly _running = new Set<Running>();
   private _isClosing = false;
   private _lastId = 0;
 
   /**
-   * Takes the driver, the name and the Leyyo options.
+   * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
+   * given in code are checked here; a config when it is read.
    * @throws {DeveloperError} `leyyo.mqtt.invalid-name`, `leyyo.mqtt.invalid-prefix`.
    */
-  protected constructor(tech: string, name: string | undefined, options: MqttOptions = {}) {
-    const given = name ?? 'default';
+  protected constructor(
+    tech: string,
+    name: string | undefined,
+    settings: MqttSettings<O, C>,
+    library?: unknown,
+  ) {
+    const given = name ?? MQTT_DEFAULT_NAME;
     if (!NAME.test(given)) {
       throw new DeveloperError('leyyo.mqtt.invalid-name', 'An MQTT connection name is kebab-case', {
         name: given,
       });
     }
-    if (options.prefix !== undefined && !NAME.test(options.prefix)) {
-      throw new DeveloperError('leyyo.mqtt.invalid-prefix', 'A topic prefix is kebab-case', {
-        prefix: options.prefix,
-      });
-    }
     this.tech = tech;
     this.name = given;
-    this._wirePrefix = options.prefix === undefined ? '' : `${options.prefix}/`;
+    this._mqttSettings = settings;
+    this._mqttLibrary = library;
+    if ('options' in settings) {
+      this._checkOptions(settings.options);
+    }
   }
 
-  /** The client of the driver's library, for what Leyyo does not offer. */
+  /**
+   * The view of the connection for the packages of leyyo.
+   * @internal
+   */
+  get $leyyo(): MqttBaseLeyyo<O> {
+    this._mqttLeyyo ??= { options: () => this.resolved(), library: this._mqttLibrary };
+    return this._mqttLeyyo;
+  }
+
+  /**
+   * The options, resolved once: those given in code, or the values of the config, read after the
+   * config is loaded. Drivers read them when they open, never in their constructor.
+   * @throws {ConfigLoadError}, {DeveloperError} `leyyo.mqtt.wrong-config`,
+   * `leyyo.mqtt.invalid-prefix`.
+   */
+  protected resolved(): O {
+    if (this._mqttResolved === undefined) {
+      const read = sourceSettings.read(this._mqttSettings, { area: 'mqtt', name: this.name });
+      const options = 'options' in read ? read.options : this.toOptions(read.config);
+      this._checkOptions(options);
+      this._mqttResolved = options;
+    }
+    return this._mqttResolved;
+  }
+
+  /**
+   * The options of a config: the config itself by default, since the config class implements the
+   * options interface (`C` = `O`). A driver whose config differs (`dsr.3.5`) turns it here.
+   */
+  protected toOptions(values: C): O {
+    return values as unknown as O;
+  }
+
+  /**
+   * The client of the driver's library, for what Leyyo does not offer.
+   * @throws {DeveloperError} `leyyo.mqtt.not-open` before the connection is open.
+   */
   abstract get native(): N;
 
   /** Whether the connection is open. */
@@ -201,8 +278,27 @@ export abstract class Mqtt<N = unknown> {
    */
   abstract get hasProperties(): boolean;
 
-  /** Opens the connection; the lifecycle calls it at bootstrap. */
-  abstract connect(): Promise<void>;
+  /**
+   * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. Does
+   * nothing when it is open.
+   * @throws {ConfigLoadError} when the config of the connection is missing or wrong (never mapped).
+   * @throws {MqttUnavailableError} When the first attempt fails, and the errors of the driver.
+   */
+  async connect(): Promise<void> {
+    if (this.isConnected) {
+      return;
+    }
+    // A missing or wrong config is the config's error, never one of the server.
+    this.resolved();
+    try {
+      await this.open();
+    } catch (e) {
+      if (e instanceof BaseError) {
+        throw e;
+      }
+      throw MqttUnavailableError.from(e, { mqtt: this.name, op: 'connect' });
+    }
+  }
 
   /**
    * Stops the subscribers, waits for their messages, then closes the connection. The server keeps
@@ -247,7 +343,7 @@ export abstract class Mqtt<N = unknown> {
       mqttTopic.assertTopic(input.template);
     }
     const message = this._wire(input);
-    await this._run('publish', () => this.send(this._wirePrefix + topic, message));
+    await this._run('publish', () => this.send(this._wirePrefix() + topic, message));
     mqttMetrics.published(this.name, input.template ?? DIRECT_TOPIC);
   }
 
@@ -266,7 +362,7 @@ export abstract class Mqtt<N = unknown> {
       contentType: CONTENT_TYPES.binary,
       headers: {},
     };
-    await this._run('publish', () => this.send(this._wirePrefix + topic, message));
+    await this._run('publish', () => this.send(this._wirePrefix() + topic, message));
   }
 
   /**
@@ -305,7 +401,7 @@ export abstract class Mqtt<N = unknown> {
     const running: Running = {
       id: this._nextId(),
       filters,
-      wire: filters.map((f) => ({ filter: share + this._wirePrefix + f, qos })),
+      wire: filters.map((f) => ({ filter: share + this._wirePrefix() + f, qos })),
       group,
       format: options.format ?? 'json',
       handler: options.handler as (message: MqttMessage) => Promise<void>,
@@ -345,10 +441,11 @@ export abstract class Mqtt<N = unknown> {
       // Never acknowledged: the server sends it again to the next session.
       return new Promise(() => undefined);
     }
-    if (!wire.topic.startsWith(this._wirePrefix)) {
+    const prefix = this._wirePrefix();
+    if (!wire.topic.startsWith(prefix)) {
       return Promise.resolve();
     }
-    const topic = wire.topic.slice(this._wirePrefix.length);
+    const topic = wire.topic.slice(prefix.length);
     const handled: Promise<void>[] = [];
     const { subscriptionIds: ids } = wire;
     for (const running of this._running) {
@@ -365,6 +462,8 @@ export abstract class Mqtt<N = unknown> {
     return Promise.all(handled).then(() => undefined);
   }
 
+  /** Opens the connection from the resolved options; fails when the first attempt fails. */
+  protected abstract open(): Promise<void>;
   /** Checks that the connection answers. */
   protected abstract sendPing(): Promise<void>;
   /** Sends a message; one over the server's limit is a `MqttMessageTooLargeError`. */
@@ -378,6 +477,22 @@ export abstract class Mqtt<N = unknown> {
   protected abstract unsubscribeWire(filters: readonly MqttWireFilter[]): Promise<void>;
   /** Closes the connection; subscribers are stopped already. */
   protected abstract disconnect(): Promise<void>;
+
+  /** The prefix of the topics on the wire, with its `/`; empty without one. */
+  private _wirePrefix(): string {
+    const { prefix } = this.resolved();
+    return prefix === undefined ? '' : `${prefix}/`;
+  }
+
+  private _checkOptions(options: O): void {
+    const { prefix } = options;
+    if (prefix !== undefined && !NAME.test(prefix)) {
+      throw new DeveloperError('leyyo.mqtt.invalid-prefix', 'A topic prefix is kebab-case', {
+        mqtt: this.name,
+        prefix,
+      });
+    }
+  }
 
   /** The next subscription identifier; MQTT 5 allows 1 to 268 435 455. */
   private _nextId(): number {

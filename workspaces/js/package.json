@@ -1,6 +1,6 @@
 {
-  "name": "@leyyo/mqtt-mqttjs",
-  "version": "0.1.4",
+  "name": "@leyyo/mqtt-js",
+  "version": "0.1.5",
   "description": "The MQTT.js driver of the Leyyo MQTT: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket",
   "keywords": [
     "leyyo",
@@ -17,7 +17,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/leyyonet/mqtt-mono.git",
-    "directory": "workspaces/mqttjs"
+    "directory": "workspaces/js"
   },
   "license": "ISC",
   "author": {
@@ -54,11 +54,11 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^4.1.63",
+    "@leyyo/core": "^4.1.78",
     "@leyyo/mqtt": "^0.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.63",
+    "@leyyo/core": "^4.1.78",
     "@leyyo/mqtt": "*",
     "@leyyo/mqtt-aedes": "*"
   },

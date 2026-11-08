@@ -29,14 +29,15 @@ shared subscriptions are part of the base. On MQTT 5 publishing writes the corre
 data version as user properties; every received message runs in a context of its own and is
 acknowledged once its handlers ran. All workspaces share one version.
 
-| Workspace | Folder              | Package              | What it is                                                        |
-| --------- | ------------------- | -------------------- | ----------------------------------------------------------------- |
-| base      | `workspaces/base`   | `@leyyo/mqtt`        | the MQTT base, the `mqtt-broker` area, a memory server, the suite |
-| aedes     | `workspaces/aedes`  | `@leyyo/mqtt-aedes`  | the broker inside the process, on Aedes (MQTT 3.1.1, over TCP)    |
-| mqttjs    | `workspaces/mqttjs` | `@leyyo/mqtt-mqttjs` | the MQTT.js driver: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket  |
-| aws       | `workspaces/aws`    | `@leyyo/mqtt-aws`    | the AWS IoT Core driver, on aws-crt (X.509, SigV4, authorizers)   |
+| Workspace | Folder             | Package             | What it is                                                        |
+| --------- | ------------------ | ------------------- | ----------------------------------------------------------------- |
+| base      | `workspaces/base`  | `@leyyo/mqtt`       | the MQTT base, the `mqtt-broker` area, a memory server, the suite |
+| aedes     | `workspaces/aedes` | `@leyyo/mqtt-aedes` | the broker inside the process, on Aedes (MQTT 3.1.1, over TCP)    |
+| js        | `workspaces/js`    | `@leyyo/mqtt-js`    | the MQTT.js driver: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket  |
+| aws       | `workspaces/aws`   | `@leyyo/mqtt-aws`   | the AWS IoT Core driver, on aws-crt (X.509, SigV4, authorizers)   |
 
-Planned packages are in `workspaces.md`, later phases in `docs/todo.md`.
+Planned packages are in `workspaces.md`, the decisions in `docs/decisions.md`, later phases in
+`docs/todo.md`.
 
 ## Commands
 
@@ -49,6 +50,11 @@ Planned packages are in `workspaces.md`, later phases in `docs/todo.md`.
 | `leyyo commit "<message>"` | commits everything, raising the version of every workspace when needed      |
 | `leyyo publish`            | pushes, tests, builds and publishes every workspace the registry lacks      |
 
+The client connections are data sources (the leyyo `dsr` rule):
+`MqttJs.create().configure(MQTT_JS_CONFIG).attach()` reads `MQTT_JS_*`, `.configure({ url })` takes
+the options; the default name is `main`. The broker inside the process stays a provider (the
+`mqtt-broker` area). `@leyyo/mqtt-js` was `@leyyo/mqtt-mqttjs`.
+
 The MQTT.js driver runs the shared suite against an Aedes broker in the test process every time;
-the MQTT.js and AWS drivers run it against a real server on MQTT 5 when `MQTT_URL` is set
-(`mqtt://localhost:1883`).
+the MQTT.js and AWS drivers run it against a real server on MQTT 5 when their keys are set
+(`MQTT_JS_URL`, `MQTT_AWS_ENDPOINT`; the test keys table is in `CONTRIBUTING.md`).

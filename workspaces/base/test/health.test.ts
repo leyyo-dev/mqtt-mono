@@ -3,7 +3,7 @@ import { config } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import { MqttHost, mqtts } from '@leyyo/mqtt';
-import { MemoryMqtt } from '@leyyo/mqtt/testing';
+import { MqttMemory } from '@leyyo/mqtt/testing';
 
 afterEach(() => {
   mqtts.$testReset();
@@ -14,7 +14,7 @@ afterEach(() => {
 describe('[8.1] health checks', () => {
   it('[8.1.1] every connection gets a non-critical check once @leyyo/app-infra is loaded', async () => {
     config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
-    const main = MemoryMqtt.create('main').attach();
+    const main = MqttMemory.create('main').configure({}).attach();
     const host = new MqttHost();
     await host.connect();
     const report = await health.check();

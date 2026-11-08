@@ -1,77 +1,150 @@
-import { attachGuard, DeveloperError } from '@leyyo/core';
-import type { Mqtt, MqttOptions } from './mqtt.ts';
+import {
+  attachGuard,
+  DeveloperError,
+  sourceSettings,
+  type ConfigClass,
+  type ConfigRef,
+} from '@leyyo/core';
+import { MQTT_DEFAULT_NAME, type MqttBase, type MqttSettings } from './base.ts';
 import { mqtts, type MqttPoolImpl } from './pool.ts';
 
 // The pool with the methods the package uses itself.
 const mqttPool = mqtts as MqttPoolImpl;
 
-/** Options an MQTT setup collects, by setup method. */
-export interface MqttSetupOptions {
-  readonly mqtt?: MqttOptions;
-}
-
-/** Creates the connection from the collected options; a driver passes a closure over its constructor. */
-export type MqttFactory<C extends Mqtt, O extends MqttSetupOptions> = (
-  options: Readonly<Partial<O>>,
-  name: string | undefined,
-) => C;
+/** Creates an MQTT connection from where its settings come from, its name and `.native(...)`. */
+export type MqttFactory<D extends MqttBase, O extends object, C extends object, L> = (
+  settings: MqttSettings<O, C>,
+  name: string,
+  native: L | undefined,
+) => D;
 
 /**
- * The setup of an MQTT connection: `.mqtt(...)`, the driver's own method, `.attach()`. Each
- * method is called at most once; a setup is attached once, and one never attached stops the start.
+ * What only the packages of leyyo use of a setup (`nam.1.6`).
+ * @internal
  */
-export class MqttSetup<C extends Mqtt, O extends MqttSetupOptions = MqttSetupOptions> {
-  private readonly _name: string | undefined;
-  private readonly _create: MqttFactory<C, O>;
-  private readonly _options: Partial<O> = {};
-  private _isUsed = false;
+export interface MqttSetupLeyyo<D extends MqttBase> {
+  /**
+   * Creates the connection without adding it to the pool, for a package that owns it: no
+   * `attachGuard`, no name in `mqtts`; the package opens and closes it.
+   * @throws {DeveloperError} `leyyo.mqtt.missing-options`, `leyyo.mqtt.no-config`,
+   * `leyyo.mqtt.attached`.
+   */
+  build(): D;
+}
 
-  /** Takes the name given to `create` and how the connection is made. */
-  constructor(name: string | undefined, create: MqttFactory<C, O>) {
-    this._name = name;
+/**
+ * The setup of an MQTT connection: `.configure(...)` (required), `.native(...)` (optional),
+ * `.attach()`. Each method is called at most once; a setup is attached once, and one never attached
+ * stops the start. `L` is the type of the library's own options.
+ */
+export class MqttSetup<D extends MqttBase, O extends object, C extends object = O, L = never> {
+  private readonly _name: string;
+  private readonly _create: MqttFactory<D, O, C, L>;
+  private readonly _own: ConfigClass<C> | undefined;
+  private _given: { readonly value: O | ConfigRef<C> } | undefined;
+  private _native: { readonly value: L } | undefined;
+  private _isUsed = false;
+  private _leyyo: MqttSetupLeyyo<D> | undefined;
+
+  /**
+   * Takes the name given to `create`, how the connection is made and the driver's own config class
+   * (none for a driver without one).
+   */
+  constructor(
+    name: string | undefined,
+    create: MqttFactory<D, O, C, L>,
+    own: ConfigClass<C> | undefined,
+  ) {
+    this._name = name ?? MQTT_DEFAULT_NAME;
     this._create = create;
+    this._own = own;
     mqttPool.track(this);
   }
 
-  /** The Leyyo options every MQTT connection takes. */
-  mqtt(options: MqttOptions): this {
-    return this.set('mqtt', options);
+  /**
+   * The settings of the connection: its options (`{ url: 'mqtt://broker:1883' }`), or its config,
+   * read at bootstrap from the environment and the config files: the FQN token (`MQTT_JS_CONFIG`),
+   * the config class, or an arrow returning it. A connection named other than `main` reads
+   * `<PREFIX>_<NAME>_*` (`MQTT_JS_DEVICES_URL`).
+   * @throws {DeveloperError} `leyyo.mqtt.repeated-option`, `leyyo.mqtt.attached`.
+   */
+  configure(value: O | ConfigRef<C>): this {
+    this._assertOpen();
+    this._assertOnce(this._given, 'configure');
+    this._given = { value };
+    return this;
+  }
+
+  /**
+   * The library's own options, which no environment variable carries (TLS objects, credentials,
+   * reconnects). Leyyo's own settings win over them, with a warning; the driver says which.
+   * @throws {DeveloperError} `leyyo.mqtt.repeated-option`, `leyyo.mqtt.attached`.
+   */
+  native(options: L): this {
+    this._assertOpen();
+    this._assertOnce(this._native, 'native');
+    this._native = { value: options };
+    return this;
   }
 
   /**
    * Creates the connection and adds it to the pool; it opens at bootstrap.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
-   * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.mqtt.attached`,
-   * `leyyo.mqtt.duplicate-name` and the checks of the connection.
+   * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.mqtt.missing-options` without
+   * `.configure(...)`, `leyyo.mqtt.no-config`, `leyyo.mqtt.attached`, `leyyo.mqtt.duplicate-name`
+   * and the checks of the connection.
    */
-  attach(): C {
+  attach(): D {
     this._assertOpen();
-    attachGuard.check({
-      kind: 'MQTT connection',
-      name: this._name ?? 'default',
-      owner: '@leyyo/mqtt',
-    });
-    this._isUsed = true;
-    const connection = this._create(this._options, this._name);
+    attachGuard.check({ kind: 'MQTT connection', name: this._name, owner: '@leyyo/mqtt' });
+    const connection = this._build();
     mqttPool.add(this, connection);
     return connection;
   }
 
   /**
-   * Stores the options of one setup method.
-   * @throws {DeveloperError} `leyyo.mqtt.repeated-option`, `leyyo.mqtt.attached`.
+   * The view of the setup for the packages of leyyo.
+   * @internal
    */
-  protected set<K extends keyof O>(key: K, value: O[K]): this {
-    this._assertOpen();
-    if (Object.hasOwn(this._options, key)) {
+  get $leyyo(): MqttSetupLeyyo<D> {
+    this._leyyo ??= {
+      build: () => {
+        this._assertOpen();
+        const connection = this._build();
+        mqttPool.untrack(this);
+        return connection;
+      },
+    };
+    return this._leyyo;
+  }
+
+  /** Creates the connection from what the setup was given. */
+  private _build(): D {
+    if (this._given === undefined) {
       throw new DeveloperError(
-        'leyyo.mqtt.repeated-option',
-        `.${String(key)}() can be called once on an MQTT setup`,
-        { method: String(key) },
+        'leyyo.mqtt.missing-options',
+        'An MQTT setup needs .configure(...) before .attach()',
+        { name: this._name, method: 'configure' },
       );
     }
-    this._options[key] = value;
-    return this;
+    this._isUsed = true;
+    const settings = sourceSettings.of(
+      this._given.value,
+      this._own,
+      { area: 'mqtt', name: this._name },
+      MQTT_DEFAULT_NAME,
+    );
+    return this._create(settings, this._name, this._native?.value);
+  }
+
+  private _assertOnce(value: unknown, method: string): void {
+    if (value !== undefined) {
+      throw new DeveloperError(
+        'leyyo.mqtt.repeated-option',
+        `.${method}() can be called once on an MQTT setup`,
+        { method },
+      );
+    }
   }
 
   private _assertOpen(): void {

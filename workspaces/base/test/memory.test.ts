@@ -1,7 +1,7 @@
-import { mqttSuite, MemoryMqtt } from '@leyyo/mqtt/testing';
+import { mqttSuite, MqttMemory } from '@leyyo/mqtt/testing';
 
 mqttSuite(2, async (prefix) => {
-  const mqtt = MemoryMqtt.create(prefix).attach();
+  const mqtt = MqttMemory.create(prefix).configure({}).attach();
   await mqtt.connect();
   return { mqtt };
 });

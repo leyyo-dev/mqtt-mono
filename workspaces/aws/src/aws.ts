@@ -1,35 +1,31 @@
-import { config, DeveloperError, logger } from '@leyyo/core';
+import { DeveloperError, logger } from '@leyyo/core';
 import {
-  Mqtt,
+  MqttBase,
   MqttMessageTooLargeError,
   MqttPublishRefusedError,
   MqttSetup,
   MqttSubscriptionRefusedError,
   MqttUnavailableError,
   type MqttQos,
-  type MqttSetupOptions,
+  type MqttSettings,
   type MqttWireFilter,
   type MqttWireOutgoing,
 } from '@leyyo/mqtt';
 import { iot, mqtt5 } from 'aws-crt';
-import { AwsIotMqttConfig } from './config/aws-iot-mqtt.config.ts';
+import { MqttAwsConfig, type MqttAwsConf, type MqttAwsOptions } from './config/aws.config.ts';
 
-/** Options an AWS IoT setup collects, by setup method. */
-export interface AwsIotMqttSetupOptions extends MqttSetupOptions {
-  readonly aws?: mqtt5.Mqtt5ClientConfig;
-}
+/**
+ * The library's own options of `.native(...)`: the client config of aws-crt, usually built with
+ * `awsCrt.iot.AwsIotMqtt5ClientConfigBuilder` (TLS from memory or PKCS#11, a custom authorizer, the
+ * session behaviour, timeouts). Its host, port and connect properties come from the options.
+ */
+export type MqttAwsNative = Partial<mqtt5.Mqtt5ClientConfig>;
 
-/** The setup of `AwsIotMqtt`: `.aws(...)`, `.mqtt(...)`, `.attach()`. */
-export class AwsIotMqttSetup extends MqttSetup<AwsIotMqtt, AwsIotMqttSetupOptions> {
-  /**
-   * The client config of aws-crt, passed through; usually built with
-   * `awsCrt.iot.AwsIotMqtt5ClientConfigBuilder` (X.509 from memory or PKCS#11, a custom authorizer,
-   * own credentials). Without it the config is built from `MQTT_AWS_*`.
-   */
-  aws(options: mqtt5.Mqtt5ClientConfig): this {
-    return this.set('aws', options);
-  }
-}
+/**
+ * The setup of `MqttAws`: `.configure(...)`, `.native(...)` with the client config of aws-crt (the
+ * endpoint, the port, the auth and the connect properties of the options win), `.attach()`.
+ */
+export class MqttAwsSetup extends MqttSetup<MqttAws, MqttAwsOptions, MqttAwsConf, MqttAwsNative> {}
 
 const log = logger.named('leyyo.mqtt.aws');
 
@@ -56,6 +52,9 @@ function isRefused(code: number): boolean {
 /** How long a client is kept alive without packets, as AWS IoT allows (30 to 1200). */
 const KEEP_ALIVE_SECONDS = 60;
 
+/** The port of a plain MQTT server, for the auth `none`. */
+const PLAIN_PORT = 1883;
+
 /** The bytes of a received payload, whatever form aws-crt gives it in. */
 function bufferOf(payload: mqtt5.Payload | undefined): Buffer {
   if (payload === undefined) {
@@ -75,35 +74,44 @@ function bufferOf(payload: mqtt5.Payload | undefined): Buffer {
 
 /**
  * An MQTT connection to AWS IoT Core through the MQTT 5 client of aws-crt:
- * `AwsIotMqtt.create('things').attach()` with `MQTT_AWS_ENDPOINT` and a certificate
- * (`MQTT_AWS_CERT_PATH`, `MQTT_AWS_KEY_PATH`), or SigV4 over WebSocket without one. It works with
- * any MQTT 5 server, too (`.aws({ hostName, port })`). The client reconnects and subscribes again
- * on its own; a QoS 1 message is acknowledged once its handlers ran. AWS IoT has no QoS 2.
+ * `MqttAws.create().configure(MQTT_AWS_CONFIG).attach()` reads `MQTT_AWS_*` (the endpoint and,
+ * for X.509, `MQTT_AWS_CERT_PATH` and `MQTT_AWS_KEY_PATH`; SigV4 over WebSocket without them),
+ * `.configure({ endpoint, certPath, keyPath })` takes the options. With the auth `none` it works
+ * with any MQTT 5 server, too. The client reconnects and subscribes again on its own; a QoS 1
+ * message is acknowledged once its handlers ran. AWS IoT has no QoS 2.
  */
-export class AwsIotMqtt extends Mqtt<mqtt5.Mqtt5Client> {
-  private readonly _config: mqtt5.Mqtt5ClientConfig | undefined;
+export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAwsConf> {
+  private readonly _library: MqttAwsNative;
   private _client: mqtt5.Mqtt5Client | undefined;
   private _isConnected = false;
   private _limitBytes: number | undefined;
 
   /** The setup of an AWS IoT connection. */
-  static create(name?: string): AwsIotMqttSetup {
-    return new AwsIotMqttSetup(name, (o, n) => new AwsIotMqtt(n, o));
+  static create(name?: string): MqttAwsSetup {
+    return new MqttAwsSetup(
+      name,
+      (settings, n, library) => new MqttAws(n, settings, library),
+      MqttAwsConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<AwsIotMqttSetupOptions>) {
-    super('aws-iot', name, options.mqtt);
-    this._config = options.aws;
+  protected constructor(
+    name: string,
+    settings: MqttSettings<MqttAwsOptions, MqttAwsConf>,
+    library: MqttAwsNative | undefined,
+  ) {
+    super('aws', name, settings, library);
+    this._library = library ?? {};
   }
 
   /**
    * The client of aws-crt.
-   * @throws {DeveloperError} `leyyo.mqtt.aws.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.mqtt.not-open` before `connect`.
    */
   get native(): mqtt5.Mqtt5Client {
     if (this._client === undefined) {
       throw new DeveloperError(
-        'leyyo.mqtt.aws.not-connected',
+        'leyyo.mqtt.not-open',
         'The aws-crt client exists once it is connected',
         { mqtt: this.name },
       );
@@ -119,18 +127,20 @@ export class AwsIotMqtt extends Mqtt<mqtt5.Mqtt5Client> {
   /** Always: the client speaks MQTT 5 only. */
   readonly hasProperties = true;
 
+  /** The options of a config: the same fields, without credentials as an object. */
+  protected override toOptions(values: MqttAwsConf): MqttAwsOptions {
+    return values;
+  }
+
   /**
-   * Connects; fails when the first attempt fails, and reconnects on its own afterwards. Without a
-   * config in code it builds one from `MQTT_AWS_*`.
-   * @throws {DeveloperError} `leyyo.mqtt.aws.missing-endpoint`, `leyyo.mqtt.aws.missing-key` for a
-   * certificate without its key or the other way round.
+   * Connects; fails when the first attempt fails, and reconnects on its own afterwards. The client
+   * config is built from the options, over the one of `.native(...)`.
+   * @throws {DeveloperError} `leyyo.mqtt.aws.missing-key` for a certificate without its key or
+   * the other way round, or the auth `x509` without them.
    * @throws {MqttUnavailableError} When the first attempt fails.
    */
-  async connect(): Promise<void> {
-    if (this._isConnected) {
-      return;
-    }
-    const client = new mqtt5.Mqtt5Client(this._config ?? this._fromSection());
+  protected async open(): Promise<void> {
+    const client = new mqtt5.Mqtt5Client(this._clientConfig());
     client.on('messageReceived', (event) => {
       // Taken while the event is emitted, or aws-crt acknowledges the message itself.
       const handle = event.acknowledgementControl?.acquireHandle() ?? null;
@@ -247,44 +257,81 @@ export class AwsIotMqtt extends Mqtt<mqtt5.Mqtt5Client> {
     await this.native.unsubscribe({ topicFilters: filters.map((f) => f.filter) });
   }
 
-  /** The client config of the `MQTT_AWS_*` section: X.509 with a certificate, SigV4 without. */
-  private _fromSection(): mqtt5.Mqtt5ClientConfig {
-    const section = config.get(AwsIotMqttConfig);
-    const { endpoint, certPath, keyPath } = section;
-    if (endpoint === undefined) {
-      throw new DeveloperError(
-        'leyyo.mqtt.aws.missing-endpoint',
-        'Give the AWS IoT endpoint in MQTT_AWS_ENDPOINT or a config in .aws(...)',
-        { mqtt: this.name },
-      );
-    }
-    if ((certPath === undefined) !== (keyPath === undefined)) {
+  /**
+   * The client config: the transport of the auth (X.509 from the files, SigV4, or the one of
+   * `.native(...)`), the endpoint, the port and the connect properties of the options, over
+   * `.native(...)`.
+   */
+  private _clientConfig(): mqtt5.Mqtt5ClientConfig {
+    const options = this.resolved();
+    const { endpoint, certPath, keyPath } = options;
+    const auth = options.auth ?? (certPath === undefined ? 'sigv4' : 'x509');
+    if (
+      (certPath === undefined) !== (keyPath === undefined) ||
+      (auth === 'x509' && certPath === undefined)
+    ) {
       throw new DeveloperError(
         'leyyo.mqtt.aws.missing-key',
-        'X.509 needs both MQTT_AWS_CERT_PATH and MQTT_AWS_KEY_PATH',
+        'X.509 needs both the certificate and the key (MQTT_AWS_CERT_PATH, MQTT_AWS_KEY_PATH)',
         { mqtt: this.name },
       );
     }
-    const builder =
-      certPath !== undefined && keyPath !== undefined
-        ? iot.AwsIotMqtt5ClientConfigBuilder.newDirectMqttBuilderWithMtlsFromPath(
-            endpoint,
-            certPath,
-            keyPath,
-          )
-        : iot.AwsIotMqtt5ClientConfigBuilder.newWebsocketMqttBuilderWithSigv4Auth(
-            endpoint,
-            section.region === undefined ? {} : { region: section.region },
-          );
-    if (section.caPath !== undefined) {
-      builder.withCertificateAuthorityFromPath(undefined, section.caPath);
-    }
-    if (section.clientId !== undefined) {
-      builder.withConnectProperties({
-        clientId: section.clientId,
-        keepAliveIntervalSeconds: KEEP_ALIVE_SECONDS,
+    let builder: iot.AwsIotMqtt5ClientConfigBuilder | undefined;
+    if (auth === 'x509' && certPath !== undefined && keyPath !== undefined) {
+      builder = iot.AwsIotMqtt5ClientConfigBuilder.newDirectMqttBuilderWithMtlsFromPath(
+        endpoint,
+        certPath,
+        keyPath,
+      );
+    } else if (auth === 'sigv4') {
+      const { region, credentialsProvider } = options;
+      builder = iot.AwsIotMqtt5ClientConfigBuilder.newWebsocketMqttBuilderWithSigv4Auth(endpoint, {
+        ...(region === undefined ? {} : { region }),
+        ...(credentialsProvider === undefined ? {} : { credentialsProvider }),
       });
     }
-    return builder.build();
+    if (builder !== undefined && options.caPath !== undefined) {
+      builder.withCertificateAuthorityFromPath(undefined, options.caPath);
+    }
+    const transport: Partial<mqtt5.Mqtt5ClientConfig> = builder?.build() ?? { port: PLAIN_PORT };
+    const library = this._library;
+    const ownConnect = this._defined({
+      keepAliveIntervalSeconds: options.keepAliveSeconds,
+      clientId: options.clientId,
+      username: options.username,
+      password: options.password,
+    });
+    const own = this._defined({ hostName: endpoint, port: options.port });
+    // The connect properties are merged field by field below.
+    const fields = this._defined({ ...transport, ...own, connectProperties: undefined });
+    this._warnOverridden(library, fields, '');
+    this._warnOverridden(library.connectProperties ?? {}, ownConnect, 'connectProperties.');
+    return {
+      ...library,
+      ...transport,
+      ...own,
+      connectProperties: {
+        ...transport.connectProperties,
+        keepAliveIntervalSeconds: KEEP_ALIVE_SECONDS,
+        ...library.connectProperties,
+        ...ownConnect,
+      },
+    } as mqtt5.Mqtt5ClientConfig;
+  }
+
+  /** The fields that have a value. */
+  private _defined<T extends object>(values: T): Partial<T> {
+    return Object.fromEntries(
+      Object.entries(values).filter(([, value]) => value !== undefined),
+    ) as Partial<T>;
+  }
+
+  /** Logs every field of `.native(...)` that the options override. */
+  private _warnOverridden(library: object, own: object, path: string): void {
+    for (const key of Object.keys(own)) {
+      if ((library as Record<string, unknown>)[key] !== undefined) {
+        log.warn(`${path}${key} of .native(...) is overridden by the options`, { mqtt: this.name });
+      }
+    }
   }
 }

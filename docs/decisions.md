@@ -1,0 +1,36 @@
+# Decisions
+
+## 2026-11-08: client connections are data sources
+
+1. **Clients on `dsr`.** MQTT client connections are data sources (the leyyo `dsr` rule), like the
+   connections of pubsub-mono and broker-mono: the base class `Mqtt` became
+   `MqttBase<N, O extends MqttOptions, C = O>`, its setup `MqttSetup<D, O, C = O, L = never>` with
+   `.configure(...)` (required, once: the options, or the config's FQN token, class or an arrow
+   returning it, read at bootstrap), `.native(...)` (optional, once: the library's own options; the
+   options win with a warning), `.attach()` and the internal `$leyyo.build()`. Options are read
+   only when a connection opens, never in a constructor.
+2. **`main`.** The default name is `main` (`MQTT_DEFAULT_NAME`) for `create()`, the pool and the
+   subscribers and publishers without `mqtt`; it was `default`.
+3. **Shared options.** `MqttOptions` (`prefix`, the old `.mqtt(...)`) are fields of every driver's
+   options and config (`MQTT_JS_PREFIX`, `MQTT_AWS_PREFIX`).
+4. **The memory server.** `MemoryMqtt` became `MqttMemory`; it has no config and takes options only
+   (`dsr.6.1`): `.configure({ hasProperties: false })` was `.memory(...)`.
+5. **`@leyyo/mqtt-js`.** `@leyyo/mqtt-mqttjs` was renamed to `@leyyo/mqtt-js` (`workspaces/js`), so
+   its names follow `dsr.2.2`: `MqttJs`, `MqttJsSetup`, `MqttJsOptions`, `MqttJsConfig`,
+   `MQTT_JS_CONFIG`, keys `MQTT_JS_*` (was `MQTT_*`). MQTT.js reads `MQTTJS_SOCKS_PROXY`; it is the
+   alias of `MQTT_JS_SOCKS_PROXY`.
+6. **`@leyyo/mqtt-aws`.** `AwsIotMqtt` became `MqttAws` (`MqttAwsSetup`, `MqttAwsOptions`,
+   `MqttAwsConfig`, `MQTT_AWS_CONFIG`, keys `MQTT_AWS_*`, `AWS_REGION` the alias of the region).
+   The config implements `MqttAwsConf`; the options add the SigV4 credentials as an object
+   (`dsr.3.5`). `auth` (`x509`, `sigv4`, `none`) says how it signs in; the client config of
+   aws-crt goes to `.native(...)` (was `.aws(...)`).
+7. **The broker stays a provider.** `@leyyo/mqtt-aedes` runs a broker inside the process; it is a
+   provider of the `mqtt-broker` area (`prv`), not a data source, and keeps its setup
+   (`.broker(...)`, `.aedes(...)`) and its default name.
+8. **Developer errors.** `leyyo.mqtt.mqttjs.not-connected` and `leyyo.mqtt.aws.not-connected` became
+   `leyyo.mqtt.not-open`; `leyyo.mqtt.mqttjs.missing-url` and `leyyo.mqtt.aws.missing-endpoint` are
+   gone (a missing key is a `ConfigLoadError`, the options type requires the field). New:
+   `leyyo.mqtt.missing-options`, `leyyo.mqtt.no-config`, `leyyo.mqtt.wrong-config`,
+   `leyyo.mqtt.js.invalid-protocol-version`.
+9. **The stereotype.** The sub-kind is the driver of the package name: `mqtt:js` (was
+   `mqtt:mqttjs`), `mqtt:aws` (was `mqtt:aws-iot`).

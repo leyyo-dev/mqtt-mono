@@ -1,5 +1,5 @@
 # Workspaces
 
-- @leyyo/mqtt-mqttjs
+- @leyyo/mqtt-js
 - @leyyo/mqtt-aedes
 - @leyyo/mqtt-azure

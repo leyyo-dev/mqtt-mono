@@ -1,0 +1,76 @@
+import { Alias, Config, Field, Port, Secret } from '@leyyo/core';
+import type { MqttOptions } from '@leyyo/mqtt';
+import type { auth } from 'aws-crt';
+import type { MqttAwsAuth } from '../mqtt-aws-auth.ts';
+
+/** The FQN of `MqttAwsConfig`, its token in `.configure(...)`. */
+export const MQTT_AWS_CONFIG = 'leyyo.mqtt.aws.MqttAwsConfig';
+
+/** What the environment can carry of an AWS IoT connection: `MqttAwsConfig` implements it. */
+export interface MqttAwsConf extends MqttOptions {
+  /** The data endpoint of the account, `xxxx-ats.iot.<region>.amazonaws.com`, or a host. */
+  readonly endpoint: string;
+  /** The port; 8883 for `x509`, 443 for `sigv4`, 1883 for `none` by default. */
+  readonly port?: number | undefined;
+  /** `x509` when a certificate is given, else `sigv4`, by default. */
+  readonly auth?: MqttAwsAuth | undefined;
+  /** The client id the policy allows, often the thing name; a random one by default. */
+  readonly clientId?: string | undefined;
+  /** The path of the device certificate, PEM. */
+  readonly certPath?: string | undefined;
+  /** The path of its private key, PEM; a mounted secret file. */
+  readonly keyPath?: string | undefined;
+  /** The path of the Amazon root CA, when the system's store lacks it. */
+  readonly caPath?: string | undefined;
+  /** The region of SigV4, when the endpoint does not show it. */
+  readonly region?: string | undefined;
+  /** How long the connection stays alive without packets, 30 to 1200 on AWS IoT; 60 by default. */
+  readonly keepAliveSeconds?: number | undefined;
+  /** The user name of the CONNECT packet (a custom authorizer, a plain server). */
+  readonly username?: string | undefined;
+  /** The password of the CONNECT packet. */
+  readonly password?: string | undefined;
+}
+
+/**
+ * The options of an AWS IoT connection: what the environment carries, and the credentials of
+ * SigV4 as an object. The client options of aws-crt (TLS from memory or PKCS#11, a custom
+ * authorizer, the session behaviour) go to `.native(...)`.
+ */
+export interface MqttAwsOptions extends MqttAwsConf {
+  /** The credentials that sign SigV4; the default chain of the AWS SDK when missing. */
+  readonly credentialsProvider?: auth.AwsCredentialsProvider | undefined;
+}
+
+/**
+ * The config of an AWS IoT connection, `MQTT_AWS_*`, read only when a connection uses it
+ * (`.configure(MQTT_AWS_CONFIG)`). aws-crt reads no variable of its own for the connection; the
+ * region takes `AWS_REGION` of the AWS SDK as its alias.
+ */
+@Config(MQTT_AWS_CONFIG, { prefix: 'MQTT_AWS', onDemand: true })
+export class MqttAwsConfig implements MqttAwsConf {
+  /** `MQTT_AWS_ENDPOINT`: the data endpoint of the account. */
+  @Field('text') endpoint!: string;
+  /** `MQTT_AWS_PORT`: the port; by the auth when missing. */
+  @Field('integer | undefined') @Port() port: number | undefined;
+  /** `MQTT_AWS_AUTH`: `x509`, `sigv4` or `none`. */
+  @Field('leyyo.mqtt.aws.MqttAwsAuth | undefined') auth: MqttAwsAuth | undefined;
+  /** `MQTT_AWS_CLIENT_ID`: the client id the policy allows. */
+  @Field('text | undefined') clientId: string | undefined;
+  /** `MQTT_AWS_CERT_PATH`: the path of the device certificate, PEM. */
+  @Field('text | undefined') certPath: string | undefined;
+  /** `MQTT_AWS_KEY_PATH`: the path of its private key, PEM. */
+  @Field('text | undefined') keyPath: string | undefined;
+  /** `MQTT_AWS_CA_PATH`: the path of the Amazon root CA. */
+  @Field('text | undefined') caPath: string | undefined;
+  /** `MQTT_AWS_REGION`, or `AWS_REGION`: the region of SigV4. */
+  @Field('text | undefined') @Alias('AWS_REGION') region: string | undefined;
+  /** `MQTT_AWS_KEEP_ALIVE_SECONDS`: how long the connection stays alive without packets. */
+  @Field('integer | undefined') keepAliveSeconds: number | undefined;
+  /** `MQTT_AWS_USERNAME`: the user name of the CONNECT packet. */
+  @Field('text | undefined') username: string | undefined;
+  /** `MQTT_AWS_PASSWORD`: the password of the CONNECT packet. */
+  @Field('text | undefined') @Secret() password: string | undefined;
+  /** `MQTT_AWS_PREFIX`: a first segment before every topic on the wire. */
+  @Field('text | undefined') prefix: string | undefined;
+}

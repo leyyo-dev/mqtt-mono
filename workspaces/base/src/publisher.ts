@@ -10,7 +10,7 @@ import {
   type IoOptions,
   type UniversalDecorator,
 } from '@leyyo/core';
-import type { MqttQos } from './mqtt.ts';
+import type { MqttQos } from './base.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts } from './pool.ts';
 import { mqttTopic } from './topic.ts';
@@ -18,7 +18,7 @@ import { FQN } from './fqn.ts';
 
 /** Options of `@MqttPublisher`. */
 export interface MqttPublisherOptions {
-  /** The MQTT connection it publishes to; `default` when left out. */
+  /** The MQTT connection it publishes to; `main` when left out. */
   readonly mqtt?: string;
 }
 

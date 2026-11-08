@@ -1,36 +1,24 @@
 import {
-  Mqtt,
+  MqttBase,
   MqttSetup,
   mqttTopic,
-  type MqttSetupOptions,
+  type MqttOptions,
+  type MqttSettings,
   type MqttWireFilter,
   type MqttWireIncoming,
   type MqttWireOutgoing,
 } from '@leyyo/mqtt';
 
-/** What `MemoryMqtt` keeps: every published message and the retained ones, by topic with the prefix. */
-export interface MemoryMqttState {
+/** What `MqttMemory` keeps: every published message and the retained ones, by topic with the prefix. */
+export interface MqttMemoryState {
   readonly published: Map<string, MqttWireOutgoing[]>;
   readonly retained: Map<string, MqttWireOutgoing>;
 }
 
-/** Options of `.memory(...)`. */
-export interface MemoryMqttOptions {
+/** The options of a memory MQTT connection: the topic prefix and whether it acts as MQTT 5. */
+export interface MqttMemoryOptions extends MqttOptions {
   /** Whether it acts as MQTT 5, with user properties; true by default. */
-  readonly hasProperties?: boolean;
-}
-
-/** Options a memory setup collects. */
-export interface MemoryMqttSetupOptions extends MqttSetupOptions {
-  readonly memory?: MemoryMqttOptions;
-}
-
-/** The setup of `MemoryMqtt`: `.memory(...)`, `.mqtt(...)`, `.attach()`. */
-export class MemoryMqttSetup extends MqttSetup<MemoryMqtt, MemoryMqttSetupOptions> {
-  /** Options of the memory server. */
-  memory(options: MemoryMqttOptions): this {
-    return this.set('memory', options);
-  }
+  readonly hasProperties?: boolean | undefined;
 }
 
 /** The filter without its `$share/<group>/` part. */
@@ -40,28 +28,34 @@ function plain(filter: string): string {
 
 /**
  * An MQTT server in the process's memory, for tests of code that publishes or subscribes:
- * `MemoryMqtt.create().attach()`. It keeps retained messages like a server; as MQTT 5 it names the
- * subscriptions a message matched. `native` keeps every published message for assertions.
+ * `MqttMemory.create().configure({}).attach()`. It keeps retained messages like a server; as
+ * MQTT 5 it names the subscriptions a message matched. `native` keeps every published message for
+ * assertions. It has no config: `.configure(...)` takes only options.
  */
-export class MemoryMqtt extends Mqtt<MemoryMqttState> {
-  private readonly _state: MemoryMqttState = { published: new Map(), retained: new Map() };
+export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
+  private readonly _state: MqttMemoryState = { published: new Map(), retained: new Map() };
   /** The subscription identifier of each subscribed filter. */
   private readonly _filters = new Map<string, number>();
-  private readonly _hasProperties: boolean;
   private _isConnected = false;
 
   /** The setup of a memory MQTT connection. */
-  static create(name?: string): MemoryMqttSetup {
-    return new MemoryMqttSetup(name, (o, n) => new MemoryMqtt(n, o));
+  static create(name?: string): MqttSetup<MqttMemory, MqttMemoryOptions> {
+    return new MqttSetup<MqttMemory, MqttMemoryOptions>(
+      name,
+      (settings, n) => new MqttMemory(n, settings),
+      undefined,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<MemoryMqttSetupOptions> = {}) {
-    super('memory', name, options.mqtt);
-    this._hasProperties = options.memory?.hasProperties ?? true;
+  protected constructor(
+    name: string,
+    settings: MqttSettings<MqttMemoryOptions, MqttMemoryOptions>,
+  ) {
+    super('memory', name, settings);
   }
 
   /** The published and retained messages. */
-  get native(): MemoryMqttState {
+  get native(): MqttMemoryState {
     return this._state;
   }
 
@@ -72,11 +66,10 @@ export class MemoryMqtt extends Mqtt<MemoryMqttState> {
 
   /** Whether it acts as MQTT 5. */
   get hasProperties(): boolean {
-    return this._hasProperties;
+    return this.resolved().hasProperties ?? true;
   }
 
-  /** Opens the connection. */
-  connect(): Promise<void> {
+  protected open(): Promise<void> {
     this._isConnected = true;
     return Promise.resolve();
   }
@@ -148,7 +141,7 @@ export class MemoryMqtt extends Mqtt<MemoryMqttState> {
       isDuplicate: false,
       headers: message.headers,
       // As MQTT 5: one copy naming every subscription it matched.
-      ...(this._hasProperties ? { subscriptionIds: ids } : {}),
+      ...(this.hasProperties ? { subscriptionIds: ids } : {}),
     };
   }
 }

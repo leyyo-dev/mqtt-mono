@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asl, DeveloperError, messaging } from '@leyyo/core';
-import { mqttCall, MqttUnavailableError, type Mqtt, type MqttMessage } from '@leyyo/mqtt';
+import { mqttCall, MqttUnavailableError, type MqttBase, type MqttMessage } from '@leyyo/mqtt';
 
 /** A connected MQTT connection for the suite, with how to clean up afterwards. */
 export interface MqttSuiteTarget {
-  readonly mqtt: Mqtt;
+  readonly mqtt: MqttBase;
   readonly dispose?: () => Promise<void>;
 }
 
@@ -44,7 +44,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
   const domain = `t${String(process.pid)}x${String(Date.now())}`;
   const topic = (name: string): string => `${domain}/${name}`;
   let target: MqttSuiteTarget | undefined;
-  let mqtt: Mqtt;
+  let mqtt: MqttBase;
 
   beforeAll(async () => {
     target = await create(domain);

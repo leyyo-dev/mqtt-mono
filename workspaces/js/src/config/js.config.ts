@@ -1,0 +1,66 @@
+import { Alias, Config, Field, Secret, Url } from '@leyyo/core';
+import type { MqttOptions } from '@leyyo/mqtt';
+
+/** The FQN of `MqttJsConfig`, its token in `.configure(...)`. */
+export const MQTT_JS_CONFIG = 'leyyo.mqtt.js.MqttJsConfig';
+
+/** The MQTT version of a connection: 3 (3.1), 4 (3.1.1) or 5 (the default). */
+export type MqttJsProtocolVersion = 3 | 4 | 5;
+
+/**
+ * The options of an MQTT.js connection. TLS (`ca`, `cert`, `key`), the last will, the reconnect
+ * and the other options of MQTT.js go to `.native(...)`.
+ */
+export interface MqttJsOptions extends MqttOptions {
+  /** The server: `mqtt://host:1883`, `mqtts://`, `ws://` or `wss://`. */
+  readonly url: string;
+  /** The user name. */
+  readonly username?: string | undefined;
+  /** The password of `username`. */
+  readonly password?: string | undefined;
+  /** The client id; a random one by default. */
+  readonly clientId?: string | undefined;
+  /** 3 (3.1), 4 (3.1.1) or 5; 5 by default. */
+  readonly protocolVersion?: MqttJsProtocolVersion | undefined;
+  /** How long the connection stays alive without packets; 60 by default, 0 for ever. */
+  readonly keepaliveSeconds?: number | undefined;
+  /** Whether the server forgets the session when the client disconnects; true by default. */
+  readonly clean?: boolean | undefined;
+  /** How long the first connect may take; 30 000 by default. */
+  readonly connectTimeoutMs?: number | undefined;
+  /** The wait between two reconnects; 1000 by default, 0 for none. */
+  readonly reconnectPeriodMs?: number | undefined;
+  /** A SOCKS proxy, `socks5://host:1080`; none by default. */
+  readonly socksProxy?: string | undefined;
+}
+
+/**
+ * The config of an MQTT.js connection, `MQTT_JS_*`, read only when a connection uses it
+ * (`.configure(MQTT_JS_CONFIG)`). MQTT.js reads one environment variable of its own,
+ * `MQTTJS_SOCKS_PROXY`; it is the alias of `MQTT_JS_SOCKS_PROXY`.
+ */
+@Config(MQTT_JS_CONFIG, { prefix: 'MQTT_JS', onDemand: true })
+export class MqttJsConfig implements MqttJsOptions {
+  /** `MQTT_JS_URL`: the server, `mqtt://`, `mqtts://`, `ws://` or `wss://` with host and port. */
+  @Field('text') @Url({ protocols: ['mqtt', 'mqtts', 'ws', 'wss'] }) url!: string;
+  /** `MQTT_JS_USERNAME`: the user name. */
+  @Field('text | undefined') username: string | undefined;
+  /** `MQTT_JS_PASSWORD`: the password of the user. */
+  @Field('text | undefined') @Secret() password: string | undefined;
+  /** `MQTT_JS_CLIENT_ID`: the client id; a random one by default. */
+  @Field('text | undefined') clientId: string | undefined;
+  /** `MQTT_JS_PROTOCOL_VERSION`: 3, 4 or 5; 5 by default. */
+  @Field('integer | undefined') protocolVersion: MqttJsProtocolVersion | undefined;
+  /** `MQTT_JS_KEEPALIVE_SECONDS`: how long the connection stays alive without packets. */
+  @Field('integer | undefined') keepaliveSeconds: number | undefined;
+  /** `MQTT_JS_CLEAN`: whether the server forgets the session on disconnect; true by default. */
+  @Field('boolean | undefined') clean: boolean | undefined;
+  /** `MQTT_JS_CONNECT_TIMEOUT_MS`: how long the first connect may take. */
+  @Field('integer | undefined') connectTimeoutMs: number | undefined;
+  /** `MQTT_JS_RECONNECT_PERIOD_MS`: the wait between two reconnects, 0 for none. */
+  @Field('integer | undefined') reconnectPeriodMs: number | undefined;
+  /** `MQTT_JS_SOCKS_PROXY`, or `MQTTJS_SOCKS_PROXY`: a SOCKS proxy. */
+  @Field('text | undefined') @Alias('MQTTJS_SOCKS_PROXY') socksProxy: string | undefined;
+  /** `MQTT_JS_PREFIX`: a first segment before every topic on the wire. */
+  @Field('text | undefined') prefix: string | undefined;
+}

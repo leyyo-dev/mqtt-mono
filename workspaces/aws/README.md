@@ -25,12 +25,18 @@ npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-aws
 
 ```ts
 // MQTT_AWS_ENDPOINT, MQTT_AWS_CLIENT_ID and, for X.509, MQTT_AWS_CERT_PATH + MQTT_AWS_KEY_PATH
-AwsIotMqtt.create('things').attach();
+MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
+// MQTT_AWS_THINGS_ENDPOINT, ...
+MqttAws.create('things').configure(MQTT_AWS_CONFIG).attach();
 
-// Any config of aws-crt, e.g. a certificate from memory
+// Options in code: SigV4 with own credentials
+MqttAws.create('things').configure({ endpoint, clientId, credentialsProvider }).attach();
+
+// A certificate from memory: the transport of aws-crt through .native(...), no auth of Leyyo's
 const { iot } = awsCrt;
-AwsIotMqtt.create('things')
-  .aws(
+MqttAws.create('things')
+  .configure({ endpoint, clientId, auth: 'none', port: 8883 })
+  .native(
     iot.AwsIotMqtt5ClientConfigBuilder.newDirectMqttBuilderWithMtlsFromMemory(
       endpoint,
       cert,
@@ -40,10 +46,19 @@ AwsIotMqtt.create('things')
   .attach();
 ```
 
-- Without `.aws(...)` the config is built from `AwsIotMqttConfig` (`MQTT_AWS_*`) when the
-  connection opens: with a certificate and its key X.509 on port 8883, without them SigV4 over
-  WebSocket on port 443, signed by the default AWS credentials chain (environment, profile, IRSA
-  in EKS, the instance role). `MQTT_AWS_CA_PATH` and `MQTT_AWS_REGION` are optional.
+- `.configure(...)` is required, once: the options (`MqttAwsOptions`), or the config
+  (`MQTT_AWS_CONFIG`, `MqttAwsConfig` or an arrow returning it), read at bootstrap. The default
+  name is `main` (`MQTT_AWS_*`); another name adds itself to the prefix (`MQTT_AWS_THINGS_*`).
+  The config carries what the environment can (`MqttAwsConf`); the credentials of SigV4 as an
+  object (`credentialsProvider`) come only from code.
+- `auth` says how it signs in: `x509` (the default with a certificate) builds X.509 from the files
+  on port 8883; `sigv4` (the default without one) SigV4 over WebSocket on port 443, signed by the
+  default AWS credentials chain (environment, profile, IRSA in EKS, the instance role) or
+  `credentialsProvider`; `none` adds nothing of its own (port 1883): a plain MQTT 5 server, or the
+  transport given in `.native(...)` (a certificate from memory, PKCS#11, a custom authorizer).
+- `.native(...)` is optional, once: the client config of aws-crt (`Mqtt5ClientConfig`). The
+  endpoint, the port, the transport of the auth and the connect properties of the options
+  (`clientId`, `username`, `password`, `keepAliveSeconds`) win over it, with a warning.
 - Always MQTT 5: headers travel as user properties, overlapping subscriptions are told apart by
   their subscription identifiers. AWS IoT has no QoS 2; it refuses it.
 - A QoS 1 message is acknowledged once its handlers ran (aws-crt's acknowledgement handle).
@@ -52,8 +67,30 @@ AwsIotMqtt.create('things')
 - A message the policy refuses is a `MqttPublishRefusedError` (with the reason code), a refused
   filter a `MqttSubscriptionRefusedError`, a message over the negotiated packet size a
   `MqttMessageTooLargeError`.
-- It works with any MQTT 5 server too: `.aws({ hostName, port })`. Its tests run the shared suite
-  against Mosquitto when `MQTT_URL` is set; AWS IoT itself needs an account.
 - aws-crt ships native binaries for macOS, Linux (glibc and musl) and Windows; its install script
   only builds from source when none fits, so it stays off (`allowScripts`).
-- `native` is the aws-crt client; the library is re-exported as `awsCrt`.
+- `native` is the aws-crt client (`leyyo.mqtt.not-open` before it is open); the library is
+  re-exported as `awsCrt`.
+
+## Keys
+
+| Key                           | Field              | Notes                                        |
+| ----------------------------- | ------------------ | -------------------------------------------- |
+| `MQTT_AWS_ENDPOINT`           | `endpoint`         | required; the data endpoint, or a host       |
+| `MQTT_AWS_PORT`               | `port`             | 8883, 443 or 1883 by the auth                |
+| `MQTT_AWS_AUTH`               | `auth`             | `x509`, `sigv4` or `none`                    |
+| `MQTT_AWS_CLIENT_ID`          | `clientId`         | the client id the policy allows              |
+| `MQTT_AWS_CERT_PATH`          | `certPath`         | the device certificate, PEM                  |
+| `MQTT_AWS_KEY_PATH`           | `keyPath`          | its private key, PEM; a mounted secret file  |
+| `MQTT_AWS_CA_PATH`            | `caPath`           | the Amazon root CA, when the system lacks it |
+| `MQTT_AWS_REGION`             | `region`           | alias `AWS_REGION`                           |
+| `MQTT_AWS_KEEP_ALIVE_SECONDS` | `keepAliveSeconds` | 60 by default; 30 to 1200 on AWS IoT         |
+| `MQTT_AWS_USERNAME`           | `username`         | of the CONNECT packet                        |
+| `MQTT_AWS_PASSWORD`           | `password`         | secret                                       |
+| `MQTT_AWS_PREFIX`             | `prefix`           | a first topic segment on the wire            |
+
+## Tests
+
+The shared suite runs when `MQTT_AWS_ENDPOINT` is set; against `my-mosquitto` with
+`MQTT_AWS_ENDPOINT=127.0.0.1`, `MQTT_AWS_PORT=1883`, `MQTT_AWS_AUTH=none`, `MQTT_AWS_USERNAME` and
+`MQTT_AWS_PASSWORD`. AWS IoT itself needs an account.

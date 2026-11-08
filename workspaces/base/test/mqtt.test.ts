@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { logger, messaging } from '@leyyo/core';
 import { mqtts } from '@leyyo/mqtt';
-import { MemoryMqtt } from '@leyyo/mqtt/testing';
+import { MqttMemory } from '@leyyo/mqtt/testing';
 
 afterEach(() => {
   mqtts.$testReset();
@@ -9,9 +9,9 @@ afterEach(() => {
 });
 
 /** A connected memory MQTT connection. */
-async function open(prefix?: string): Promise<MemoryMqtt> {
-  const setup = MemoryMqtt.create();
-  const mqtt = (prefix === undefined ? setup : setup.mqtt({ prefix })).attach();
+async function open(prefix?: string): Promise<MqttMemory> {
+  const setup = MqttMemory.create();
+  const mqtt = setup.configure(prefix === undefined ? {} : { prefix }).attach();
   await mqtt.connect();
   return mqtt;
 }

@@ -1,6 +1,6 @@
 # Later phases
 
-- **AWS IoT against an account**: `@leyyo/mqtt-aws` runs the shared suite against Mosquitto;
+- **AWS IoT against an account**: `@leyyo/mqtt-aws` runs the shared suite against Mosquitto (`MQTT_AWS_AUTH=none`);
   X.509, SigV4 and custom authorizers are tested only by their types until an account is at
   hand. A refused subscription of aws-crt is untested too (Mosquitto grants every filter).
 - **Azure** (`@leyyo/mqtt-azure`, when needed): Event Grid's MQTT broker works with the MQTT.js

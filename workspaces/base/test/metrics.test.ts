@@ -9,7 +9,7 @@ import {
   publishedTopic,
   type PublishTopicOptions,
 } from '@leyyo/mqtt';
-import { MemoryMqtt } from '@leyyo/mqtt/testing';
+import { MqttMemory } from '@leyyo/mqtt/testing';
 
 @MqttPublisher({ mqtt: 'main' })
 class MeteredPublisher {
@@ -31,7 +31,7 @@ describe('[12.1] metrics', () => {
     const service = new MetricsService();
     mqttMetrics.attach(service);
     mqttMetrics.attach(service);
-    const mqtt = MemoryMqtt.create('main').attach();
+    const mqtt = MqttMemory.create('main').configure({}).attach();
     await mqtt.connect();
     let calls = 0;
     await mqtt.subscribe({

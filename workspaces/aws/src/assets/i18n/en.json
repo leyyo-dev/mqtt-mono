@@ -1,0 +1,7 @@
+{
+  "leyyo.mqtt.aws.MqttAwsAuth": {
+    "x509": "X.509 certificate",
+    "sigv4": "SigV4 over WebSocket",
+    "none": "None of Leyyo's own"
+  }
+}

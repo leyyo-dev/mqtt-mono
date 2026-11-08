@@ -9,7 +9,7 @@ import {
   type MqttBrokerAddress,
   type MqttBrokerSetupOptions,
 } from '@leyyo/mqtt';
-import { MemoryMqtt } from '@leyyo/mqtt/testing';
+import { MqttMemory } from '@leyyo/mqtt/testing';
 
 const calls: string[] = [];
 
@@ -69,7 +69,7 @@ describe('[10.1] mqtt-broker area', () => {
   });
 
   it('[10.1.3] the broker listens before the connections open and closes after them', async () => {
-    const mqtt = MemoryMqtt.create('main').attach();
+    const mqtt = MqttMemory.create('main').configure({}).attach();
     const brokerHost = new MqttBrokerHost();
     const host = new MqttHost();
     await brokerHost.start();

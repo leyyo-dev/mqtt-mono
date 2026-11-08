@@ -24,7 +24,7 @@ import {
   type MqttMessage,
   type PublishTopicOptions,
 } from '@leyyo/mqtt';
-import { MemoryMqtt } from '@leyyo/mqtt/testing';
+import { MqttMemory } from '@leyyo/mqtt/testing';
 
 class Telemetry {
   @Field('number')
@@ -91,9 +91,9 @@ class CommandPublisher {
   }
 }
 
-/** A connected memory MQTT connection named `default`. */
-async function open(): Promise<MemoryMqtt> {
-  const mqtt = MemoryMqtt.create().attach();
+/** A connected memory MQTT connection named `main`. */
+async function open(): Promise<MqttMemory> {
+  const mqtt = MqttMemory.create().configure({}).attach();
   await mqtt.connect();
   return mqtt;
 }

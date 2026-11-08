@@ -1,5 +1,5 @@
 import { DeveloperError, stereotypes } from '@leyyo/core';
-import type { Mqtt } from './mqtt.ts';
+import { MQTT_DEFAULT_NAME, type MqttBase } from './base.ts';
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -17,24 +17,24 @@ if (!stereotypes.has('mqtt')) {
 /** The MQTT connections of the process, by name. */
 export interface MqttPool {
   /**
-   * The connection of the name (`default` when none is given).
+   * The connection of the name (`main` when none is given).
    * @throws {DeveloperError} `leyyo.mqtt.not-found` when there is none.
    */
-  get(name?: string): Mqtt;
+  get(name?: string): MqttBase;
   /** The connection of the name, or `undefined`. */
-  find(name?: string): Mqtt | undefined;
+  find(name?: string): MqttBase | undefined;
   /** Every connection, in the order they were attached. */
-  list(): Mqtt[];
+  list(): MqttBase[];
   /** Only for tests: forgets every connection and setup without closing them. */
   $testReset(): void;
 }
 
 /** The pool with the methods the package uses itself; not exported from the package. */
 export class MqttPoolImpl implements MqttPool {
-  private readonly _connections = new Map<string, Mqtt>();
+  private readonly _connections = new Map<string, MqttBase>();
   private readonly _pending = new Set<object>();
 
-  get(name = 'default'): Mqtt {
+  get(name = MQTT_DEFAULT_NAME): MqttBase {
     const found = this._connections.get(name);
     if (found === undefined) {
       throw new DeveloperError('leyyo.mqtt.not-found', 'No MQTT connection of this name', {
@@ -44,11 +44,11 @@ export class MqttPoolImpl implements MqttPool {
     return found;
   }
 
-  find(name = 'default'): Mqtt | undefined {
+  find(name = MQTT_DEFAULT_NAME): MqttBase | undefined {
     return this._connections.get(name);
   }
 
-  list(): Mqtt[] {
+  list(): MqttBase[] {
     return [...this._connections.values()];
   }
 
@@ -62,11 +62,16 @@ export class MqttPoolImpl implements MqttPool {
     this._pending.add(setup);
   }
 
+  /** Forgets a setup that was built outside the pool (`MqttSetup.$leyyo.build()`). */
+  untrack(setup: object): void {
+    this._pending.delete(setup);
+  }
+
   /**
    * Adds an attached connection.
    * @throws {DeveloperError} `leyyo.mqtt.duplicate-name`.
    */
-  add(setup: object, connection: Mqtt): void {
+  add(setup: object, connection: MqttBase): void {
     this._pending.delete(setup);
     if (this._connections.has(connection.name)) {
       throw new DeveloperError(

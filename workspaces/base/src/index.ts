@@ -14,10 +14,13 @@ export { MqttSubscriptionRefusedError } from './errors/mqtt-subscription-refused
 export { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 export { MqttBrokerHost, MqttHost } from './host.ts';
 export {
-  Mqtt,
+  MQTT_DEFAULT_NAME,
+  MqttBase,
   RESERVED_HEADERS,
+  type MqttBaseLeyyo,
   type MqttMessage,
   type MqttOptions,
+  type MqttSettings,
   type MqttPublishInput,
   type MqttQos,
   type MqttSubscribeOptions,
@@ -25,7 +28,7 @@ export {
   type MqttWireFilter,
   type MqttWireIncoming,
   type MqttWireOutgoing,
-} from './mqtt.ts';
+} from './base.ts';
 export {
   DIRECT_TOPIC,
   mqttMetrics,
@@ -44,7 +47,7 @@ export {
   type PublishTopicOptions,
   type PublishTopicSpecOptions,
 } from './publisher.ts';
-export { MqttSetup, type MqttFactory, type MqttSetupOptions } from './setup.ts';
+export { MqttSetup, type MqttFactory, type MqttSetupLeyyo } from './setup.ts';
 export {
   MQTT_MESSAGE,
   MqttSubscriber,
