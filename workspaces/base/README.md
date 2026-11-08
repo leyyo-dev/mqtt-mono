@@ -33,9 +33,9 @@ The pool finds them by name: `mqtts.get('devices')`, `main` without a name (`MQT
 
 ```ts
 // MQTT_JS_DEVICES_URL, MQTT_JS_DEVICES_PREFIX, ... read at bootstrap
-MqttJs.create('devices').configure(MQTT_JS_CONFIG).attach();
+MqttJs.named('devices').configure(MQTT_JS_CONFIG);
 // or the options in code
-MqttJs.create('devices').configure({ url: 'mqtts://broker:8883', clientId, prefix: 'prod' }).attach();
+MqttJs.named('devices').configure({ url: 'mqtts://broker:8883', clientId, prefix: 'prod' });
 
 const devices = mqtts.get('devices');
 await devices.publish('devices/AB12/commands', { data: { action: 'reboot' }, qos: 1 });
@@ -142,7 +142,7 @@ skipped then. `.hook(...)` is the one setup method that may be called several ti
 adds a hook:
 
 ```ts
-MqttJs.create('devices').configure(MqttJsConfig).hook(auditHook).attach();
+MqttJs.named('devices').configure(MqttJsConfig).hook(auditHook);
 ```
 
 A hook runs after the work and is never awaited by it; a failing hook is logged and dropped, so it

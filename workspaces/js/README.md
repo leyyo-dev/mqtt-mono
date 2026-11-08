@@ -25,9 +25,9 @@ npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-js
 
 ```ts
 // MQTT_JS_URL=mqtts://broker:8883, MQTT_JS_USERNAME, MQTT_JS_PASSWORD
-MqttJs.create().configure(MQTT_JS_CONFIG).attach();
+MqttJs.configure(MQTT_JS_CONFIG);
 // MQTT_JS_DEVICES_URL, MQTT_JS_DEVICES_CLIENT_ID, ...
-MqttJs.create('devices').configure(MQTT_JS_CONFIG).attach();
+MqttJs.named('devices').configure(MQTT_JS_CONFIG);
 // options in code, no environment variable; the last will and TLS through .native(...)
 MqttJs.create('devices')
   .configure({ url: 'mqtts://broker:8883', clientId: 'gateway', clean: false })

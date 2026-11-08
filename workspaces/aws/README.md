@@ -25,12 +25,12 @@ npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-aws
 
 ```ts
 // MQTT_AWS_ENDPOINT, MQTT_AWS_CLIENT_ID and, for X.509, MQTT_AWS_CERT_PATH + MQTT_AWS_KEY_PATH
-MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
+MqttAws.configure(MQTT_AWS_CONFIG);
 // MQTT_AWS_THINGS_ENDPOINT, ...
-MqttAws.create('things').configure(MQTT_AWS_CONFIG).attach();
+MqttAws.named('things').configure(MQTT_AWS_CONFIG);
 
 // Options in code: SigV4 with own credentials
-MqttAws.create('things').configure({ endpoint, clientId, credentialsProvider }).attach();
+MqttAws.named('things').configure({ endpoint, clientId, credentialsProvider });
 
 // A certificate from memory: the transport of aws-crt through .native(...), no auth of Leyyo's
 const { iot } = awsCrt;
