@@ -10,6 +10,7 @@ import {
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  testResets,
 } from '@leyyo/core';
 import type { MqttMessage, MqttQos, MqttSubscription } from './base.ts';
 import type { MqttFormat } from './mqtt-format.ts';
@@ -210,3 +211,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
 
 /** The MQTT subscribers of the process. */
 export const mqttSubscribers: MqttSubscriberPool = new MqttSubscriberPoolImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.mqtt.subscribers', () => {
+  mqttSubscribers.$testReset();
+});

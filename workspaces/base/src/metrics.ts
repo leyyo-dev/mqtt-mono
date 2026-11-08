@@ -1,3 +1,5 @@
+import { testResets } from '@leyyo/core';
+
 /** A counter of `@leyyo/app-infra`, as far as MQTT uses it. */
 interface MetricCounter {
   inc(labels: Readonly<Record<string, string>>, value?: number): void;
@@ -94,3 +96,8 @@ class MqttMetricsImpl implements MqttMetrics {
 
 /** The metrics of the MQTT connections of the process. */
 export const mqttMetrics: MqttMetrics = new MqttMetricsImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.mqtt.metrics', () => {
+  mqttMetrics.$testReset();
+});
