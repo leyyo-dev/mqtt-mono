@@ -67,6 +67,12 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
     this._name = name ?? MQTT_DEFAULT_NAME;
     this._create = create;
     this._own = own;
+    attachGuard.check({
+      kind: 'MQTT connection',
+      name: this._name,
+      owner: '@leyyo/mqtt',
+      skipCreator: true,
+    });
     mqttPool.track(this);
   }
 

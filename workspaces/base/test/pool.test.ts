@@ -95,9 +95,10 @@ describe('[3.3] host', () => {
     expect([one.isConnected, two.isConnected]).toEqual([false, false]);
   });
 
-  it('[3.3.2] a setup never attached stops the bootstrap', async () => {
-    MqttMemory.create('lost').configure({});
-    await expect(new MqttHost().connect()).rejects.toThrow(DeveloperError);
+  it('[3.3.2] a setup left without attach() is attached at the bootstrap', async () => {
+    MqttMemory.create('later').configure({});
+    await new MqttHost().connect();
+    expect(mqtts.get('later').name).toBe('later');
   });
 });
 
