@@ -1,4 +1,4 @@
-import { DeveloperError, logger } from '@leyyo/core';
+import { DeveloperError, logger, type HookSet } from '@leyyo/core';
 import {
   MqttBase,
   MqttMessageTooLargeError,
@@ -10,6 +10,7 @@ import {
   type MqttSettings,
   type MqttWireFilter,
   type MqttWireOutgoing,
+  type MqttHook,
 } from '@leyyo/mqtt';
 import { iot, mqtt5 } from 'aws-crt';
 import { MqttAwsConfig, type MqttAwsConf, type MqttAwsOptions } from './config/aws.config.ts';
@@ -90,7 +91,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
   static create(name?: string): MqttAwsSetup {
     return new MqttAwsSetup(
       name,
-      (settings, n, library) => new MqttAws(n, settings, library),
+      (settings, n, library, hooks) => new MqttAws(n, settings, library, hooks),
       MqttAwsConfig,
     );
   }
@@ -99,8 +100,9 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     name: string,
     settings: MqttSettings<MqttAwsOptions, MqttAwsConf>,
     library: MqttAwsNative | undefined,
+    hooks: HookSet<MqttHook> | undefined,
   ) {
-    super('aws', name, settings, library);
+    super('aws', name, settings, library, hooks);
     this._library = library ?? {};
   }
 

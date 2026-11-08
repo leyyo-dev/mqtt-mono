@@ -6,10 +6,11 @@ import {
   messaging,
   sourceHookTool,
   sourceSettings,
+  type HookSet,
   type SourceSettings,
 } from '@leyyo/core';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
-import { mqttHooks } from './hooks.ts';
+import { mqttHooks, type MqttHook } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
@@ -200,6 +201,8 @@ export abstract class MqttBase<
   readonly tech: string;
   private readonly _mqttSettings: MqttSettings<O, C>;
   private readonly _mqttLibrary: unknown;
+  /** The connection's own hooks, from `.hook(...)` of its setup. */
+  private readonly _mqttHooks: HookSet<MqttHook> | undefined;
   private _mqttResolved: O | undefined;
   private _mqttLeyyo: MqttBaseLeyyo<O> | undefined;
   private readonly _running = new Set<Running>();
@@ -209,8 +212,8 @@ export abstract class MqttBase<
   private _mqttOpenedAt: number | undefined;
 
   /**
-   * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
-   * given in code are checked here; a config when it is read.
+   * Takes the driver, the name, where the settings come from, what `.native(...)` gave and the
+   * hooks `.hook(...)` gave. Options given in code are checked here; a config when it is read.
    * @throws {DeveloperError} `leyyo.mqtt.invalid-name`, `leyyo.mqtt.invalid-prefix`.
    */
   protected constructor(
@@ -218,6 +221,7 @@ export abstract class MqttBase<
     name: string | undefined,
     settings: MqttSettings<O, C>,
     library?: unknown,
+    hooks?: HookSet<MqttHook>,
   ) {
     const given = name ?? MQTT_DEFAULT_NAME;
     if (!NAME.test(given)) {
@@ -229,6 +233,7 @@ export abstract class MqttBase<
     this.name = given;
     this._mqttSettings = settings;
     this._mqttLibrary = library;
+    this._mqttHooks = hooks;
     if ('options' in settings) {
       this._checkOptions(settings.options);
     }
@@ -311,6 +316,7 @@ export abstract class MqttBase<
       settings: this._mqttSettings,
       options: this.resolved(),
       library: this._mqttLibrary,
+      own: this._mqttHooks,
     });
   }
 
@@ -336,6 +342,7 @@ export abstract class MqttBase<
           tech: this.tech,
           name: this.name,
           openedAt,
+          own: this._mqttHooks,
         });
       }
     }

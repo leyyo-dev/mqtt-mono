@@ -73,9 +73,15 @@ standard TC39 decorators, `@leyyo/core` imported first.
   health check per connection (`mqtt-<name>`); the package never loads it itself.
 - The base sends the hooks of `mqtts.hook(...)` (`docs/hooks.md` of leyyo/common-mono): `connect()`
   calls `sourceHookTool.opened` after a successful open and `close()` calls `sourceHookTool.closed`,
-  with the settings and the `.native(...)` the base keeps; drivers, the memory one included, do
-  nothing for them. The hook set is `mqttHooks` in `src/hooks.ts`, not exported;
+  with the settings and the `.native(...)` the base keeps; drivers, the memory one included, only
+  forward a connection's own hooks (below). The hook set is `mqttHooks` in `src/hooks.ts`, not exported;
   `mqtts.$testReset()` forgets the hooks too.
+- A connection's own hooks: `.hook(...)` of `MqttSetup` collects them into a `HookSet` made for the
+  connection, which the factory gets as its fourth argument and the driver passes on to
+  `MqttBase`'s constructor after the library (`undefined` without one), as it passes `.native(...)`.
+  The base gives it as `own` to `sourceHookTool.opened` and `closed`; `mqtts.hook(...)` takes
+  `HookAddOptions` (`override`). A new driver forwards `hooks` the same way. The broker
+  providers (`@leyyo/mqtt-aedes`) are not data sources and have no `.hook(...)`.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 

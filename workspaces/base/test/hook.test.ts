@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { HookTransport, SourceClosed, SourceOpened } from '@leyyo/core';
+import { sourceHooks, type HookTransport, type SourceClosed, type SourceOpened } from '@leyyo/core';
 import { mqtts } from '@leyyo/mqtt';
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 
@@ -20,6 +20,7 @@ function fakeTransport(sent: { channel: string; data: object }[]): HookTransport
 
 afterEach(() => {
   mqtts.$testReset();
+  sourceHooks.$testReset();
 });
 
 describe('[13.1] hooks (docs/hooks.md)', () => {
@@ -107,5 +108,73 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
     await db.close();
     await settle();
     expect(closed).toHaveLength(0);
+  });
+
+  it('[13.1.6] a connection with its own hook sends only to it, not to the area', async () => {
+    const own: string[] = [];
+    const area: string[] = [];
+    mqtts.hook({ opened: (e) => void area.push(e.name) });
+    const db = MqttMemory.create('events')
+      .configure({})
+      .hook({ opened: (e) => void own.push(e.name), closed: (e) => void own.push(`-${e.name}`) })
+      .attach();
+    await db.connect();
+    await db.close();
+    await settle();
+    expect(own).toEqual(['events', '-events']);
+    expect(area).toEqual([]);
+  });
+
+  it('[13.1.7] another connection without its own hook still sends to the area', async () => {
+    const own: string[] = [];
+    const area: string[] = [];
+    mqtts.hook({ opened: (e) => void area.push(e.name) });
+    const events = MqttMemory.create('events')
+      .configure({})
+      .hook({ opened: (e) => void own.push(e.name) })
+      .attach();
+    const reports = MqttMemory.create('reports').configure({}).attach();
+    await events.connect();
+    await reports.connect();
+    await settle();
+    expect(own).toEqual(['events']);
+    expect(area).toEqual(['reports']);
+    await events.close();
+    await reports.close();
+  });
+
+  it('[13.1.8] an area hook with override takes the events of a connection with its own hook', async () => {
+    const own: string[] = [];
+    const area: string[] = [];
+    const sent: { channel: string; data: object }[] = [];
+    mqtts.hook({ opened: (e) => void area.push(e.name) }, { override: true });
+    const db = MqttMemory.create('events')
+      .configure({})
+      .hook({ opened: (e) => void own.push(e.name) })
+      .hook(fakeTransport(sent))
+      .attach();
+    await db.connect();
+    await settle();
+    expect(area).toEqual(['events']);
+    expect(own).toEqual([]);
+    expect(sent).toEqual([]);
+    await db.close();
+  });
+
+  it('[13.1.9] a hook of every data source reaches an MQTT connection', async () => {
+    const opened: SourceOpened[] = [];
+    sourceHooks.hook({ opened: (e) => void opened.push(e) });
+    const db = MqttMemory.create('events').configure({}).attach();
+    await db.connect();
+    await settle();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ area: 'mqtt', tech: 'memory', name: 'events' });
+    await db.close();
+  });
+
+  it('[13.1.10] .hook(...) after .attach() is refused', () => {
+    const setup = MqttMemory.create('events').configure({});
+    setup.attach();
+    expect(() => setup.hook({})).toThrow(/already attached/);
   });
 });

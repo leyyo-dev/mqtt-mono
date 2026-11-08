@@ -1,3 +1,4 @@
+import type { HookSet } from '@leyyo/core';
 import {
   MqttBase,
   MqttSetup,
@@ -7,6 +8,7 @@ import {
   type MqttWireFilter,
   type MqttWireIncoming,
   type MqttWireOutgoing,
+  type MqttHook,
 } from '@leyyo/mqtt';
 
 /** What `MqttMemory` keeps: every published message and the retained ones, by topic with the prefix. */
@@ -42,7 +44,7 @@ export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
   static create(name?: string): MqttSetup<MqttMemory, MqttMemoryOptions> {
     return new MqttSetup<MqttMemory, MqttMemoryOptions>(
       name,
-      (settings, n) => new MqttMemory(n, settings),
+      (settings, n, _library, hooks) => new MqttMemory(n, settings, hooks),
       undefined,
     );
   }
@@ -50,8 +52,9 @@ export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
   protected constructor(
     name: string,
     settings: MqttSettings<MqttMemoryOptions, MqttMemoryOptions>,
+    hooks: HookSet<MqttHook> | undefined,
   ) {
-    super('memory', name, settings);
+    super('memory', name, settings, undefined, hooks);
   }
 
   /** The published and retained messages. */

@@ -1,4 +1,4 @@
-import { DeveloperError, logger } from '@leyyo/core';
+import { DeveloperError, logger, type HookSet } from '@leyyo/core';
 import {
   MqttBase,
   MqttMessageTooLargeError,
@@ -9,6 +9,7 @@ import {
   type MqttSettings,
   type MqttWireFilter,
   type MqttWireOutgoing,
+  type MqttHook,
 } from '@leyyo/mqtt';
 import {
   connect,
@@ -63,7 +64,7 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   static create(name?: string): MqttJsSetup {
     return new MqttJsSetup(
       name,
-      (settings, n, library) => new MqttJs(n, settings, library),
+      (settings, n, library, hooks) => new MqttJs(n, settings, library, hooks),
       MqttJsConfig,
     );
   }
@@ -72,8 +73,9 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     name: string,
     settings: MqttSettings<MqttJsOptions, MqttJsOptions>,
     library: MqttJsNative | undefined,
+    hooks: HookSet<MqttHook> | undefined,
   ) {
-    super('js', name, settings, library);
+    super('js', name, settings, library, hooks);
     this._library = library ?? {};
   }
 
