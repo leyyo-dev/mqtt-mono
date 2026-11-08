@@ -1,0 +1,111 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { HookTransport, SourceClosed, SourceOpened } from '@leyyo/core';
+import { mqtts } from '@leyyo/mqtt';
+import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
+
+/** Waits until the hooks' calls, which are not awaited, ran. */
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A transport that keeps what it is sent. */
+function fakeTransport(sent: { channel: string; data: object }[]): HookTransport {
+  return {
+    send: (channel, data) => {
+      sent.push({ channel, data });
+      return Promise.resolve();
+    },
+    request: () => Promise.reject(new Error('no request')),
+    consume: () => Promise.resolve(() => Promise.resolve()),
+  };
+}
+
+afterEach(() => {
+  mqtts.$testReset();
+});
+
+describe('[13.1] hooks (docs/hooks.md)', () => {
+  it('[13.1.1] a hook object and a transport get opened and closed', async () => {
+    const opened: SourceOpened[] = [];
+    const closed: SourceClosed[] = [];
+    const sent: { channel: string; data: object }[] = [];
+    mqtts.hook({ opened: (e) => void opened.push(e), closed: (e) => void closed.push(e) });
+    mqtts.hook(fakeTransport(sent));
+    const db = MqttMemory.create('sensors').configure({ hasProperties: false }).attach();
+    await db.connect();
+    await settle();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({
+      area: 'mqtt',
+      tech: 'memory',
+      name: 'sensors',
+      given: 'options',
+      fields: { hasProperties: false },
+      omitted: [],
+      hasNative: false,
+    });
+    expect(opened[0]?.sharedWith).toBeUndefined();
+    expect(Number.isNaN(Date.parse(opened[0]?.openedAt ?? ''))).toBe(false);
+    await db.close();
+    await settle();
+    expect(closed).toHaveLength(1);
+    expect(closed[0]).toMatchObject({ area: 'mqtt', tech: 'memory', name: 'sensors' });
+    expect(closed[0]?.openMs).toBeGreaterThanOrEqual(0);
+    expect(sent.map((s) => s.channel)).toEqual(['mqtt.opened', 'mqtt.closed']);
+    expect(sent[0]?.data).toEqual(opened[0]);
+  });
+
+  it('[13.1.2] without a hook nothing is built', async () => {
+    let reads = 0;
+    // A field only the hook's event reads, counting its reads.
+    const probe = {
+      get probe(): string {
+        reads += 1;
+        return 'probe';
+      },
+    };
+    const db = MqttMemory.create()
+      .configure(probe as MqttMemoryOptions)
+      .attach();
+    await db.connect();
+    await db.close();
+    await settle();
+    expect(reads).toBe(0);
+    mqtts.hook({});
+    await db.connect();
+    await settle();
+    expect(reads).toBeGreaterThan(0);
+  });
+
+  it('[13.1.3] a failing hook does not fail connect or close', async () => {
+    mqtts.hook({
+      opened: () => {
+        throw new Error('sync');
+      },
+      closed: () => Promise.reject(new Error('down')),
+    });
+    mqtts.hook({ opened: () => Promise.reject(new Error('down')) });
+    const db = MqttMemory.create().configure({}).attach();
+    await expect(db.connect()).resolves.toBeUndefined();
+    expect(db.isConnected).toBe(true);
+    await expect(db.close()).resolves.toBeUndefined();
+    await settle();
+  });
+
+  it('[13.1.4] $testReset forgets the hooks', async () => {
+    const opened: SourceOpened[] = [];
+    mqtts.hook({ opened: (e) => void opened.push(e) });
+    mqtts.$testReset();
+    const db = MqttMemory.create().configure({}).attach();
+    await db.connect();
+    await settle();
+    expect(opened).toHaveLength(0);
+  });
+
+  it('[13.1.5] closing a connection that never opened sends nothing', async () => {
+    const closed: SourceClosed[] = [];
+    mqtts.hook({ closed: (e) => void closed.push(e) });
+    const db = MqttMemory.create().configure({}).attach();
+    await db.close();
+    await settle();
+    expect(closed).toHaveLength(0);
+  });
+});

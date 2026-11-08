@@ -34,3 +34,13 @@
    `leyyo.mqtt.js.invalid-protocol-version`.
 9. **The stereotype.** The sub-kind is the driver of the package name: `mqtt:js` (was
    `mqtt:mqttjs`), `mqtt:aws` (was `mqtt:aws-iot`).
+
+## 2026-11-08: hooks
+
+Following `docs/hooks.md` of leyyo/common-mono: `mqtts.hook(...)` takes a hook of the area
+(`opened`, `closed`) or a transport (`mqtt.opened`, `mqtt.closed`); the base sends `opened` after a
+successful `connect()` and `closed` from `close()`, through `sourceHookTool` of `@leyyo/core`, so
+every driver has them. Secrets of the driver's config go out as HMAC digests; nothing is built
+without a hook; a hook never fails the work. Only the clients (`MqttBase`); the in-process broker of
+`@leyyo/mqtt-aedes` is a provider and has no hook. `closed` is sent only for a connection that
+opened.

@@ -4,10 +4,12 @@ import {
   DeveloperError,
   logger,
   messaging,
+  sourceHookTool,
   sourceSettings,
   type SourceSettings,
 } from '@leyyo/core';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
+import { mqttHooks } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
@@ -203,6 +205,8 @@ export abstract class MqttBase<
   private readonly _running = new Set<Running>();
   private _isClosing = false;
   private _lastId = 0;
+  /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
+  private _mqttOpenedAt: number | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -298,6 +302,16 @@ export abstract class MqttBase<
       }
       throw MqttUnavailableError.from(e, { mqtt: this.name, op: 'connect' });
     }
+    this._mqttOpenedAt = Date.now();
+    sourceHookTool.opened(mqttHooks, {
+      area: 'mqtt',
+      tech: this.tech,
+      name: this.name,
+      driver: this,
+      settings: this._mqttSettings,
+      options: this.resolved(),
+      library: this._mqttLibrary,
+    });
   }
 
   /**
@@ -314,6 +328,16 @@ export abstract class MqttBase<
       await this.disconnect();
     } finally {
       this._isClosing = false;
+      const openedAt = this._mqttOpenedAt;
+      if (openedAt !== undefined) {
+        this._mqttOpenedAt = undefined;
+        sourceHookTool.closed(mqttHooks, {
+          area: 'mqtt',
+          tech: this.tech,
+          name: this.name,
+          openedAt,
+        });
+      }
     }
   }
 

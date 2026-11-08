@@ -71,6 +71,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `@Publisher`.
 - When the application has imported `@leyyo/app-infra`, `MqttHost` registers a non-critical
   health check per connection (`mqtt-<name>`); the package never loads it itself.
+- The base sends the hooks of `mqtts.hook(...)` (`docs/hooks.md` of leyyo/common-mono): `connect()`
+  calls `sourceHookTool.opened` after a successful open and `close()` calls `sourceHookTool.closed`,
+  with the settings and the `.native(...)` the base keeps; drivers, the memory one included, do
+  nothing for them. The hook set is `mqttHooks` in `src/hooks.ts`, not exported;
+  `mqtts.$testReset()` forgets the hooks too.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 

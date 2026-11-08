@@ -1,5 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { config, ConfigLoadError, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import {
+  config,
+  ConfigLoadError,
+  DeveloperError,
+  envSource,
+  sourceHookTool,
+  stereotypes,
+  type SourceOpened,
+} from '@leyyo/core';
 import { MqttSubscriptionRefusedError, MqttUnavailableError, mqtts } from '@leyyo/mqtt';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
 import { MQTT_JS_CONFIG, MqttJs, MqttJsConfig } from '@leyyo/mqtt-js';
@@ -222,5 +230,28 @@ describe('[4.4] setup methods', () => {
     await expect(mqtt.connect()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.mqtt.js.invalid-protocol-version' }),
     );
+  });
+});
+
+describe('[4.5] hooks', () => {
+  it('[4.5.1] a @Secret field given in options goes out as a digest, never in clear', async () => {
+    const key = { id: 'k1', secret: 'hook-key' };
+    const opened: SourceOpened[] = [];
+    mqtts.hook({ opened: (e) => void opened.push(e) }, { digestKey: key });
+    const mqtt = MqttJs.create('hooked')
+      .configure({ url, protocolVersion: 4, username: 'ada', password: 'Fener77!!' })
+      .attach();
+    await mqtt.connect();
+    await mqtt.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(opened[0]).toMatchObject({
+      area: 'mqtt',
+      tech: 'js',
+      name: 'hooked',
+      given: 'options',
+      fields: { url, username: 'ada' },
+    });
+    expect(opened[0]?.fields['password']).toEqual(sourceHookTool.digest('Fener77!!', key));
+    expect(JSON.stringify(opened)).not.toContain('Fener77');
   });
 });

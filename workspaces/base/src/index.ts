@@ -13,6 +13,7 @@ export { MqttPublishRefusedError } from './errors/mqtt-publish-refused.error.ts'
 export { MqttSubscriptionRefusedError } from './errors/mqtt-subscription-refused.error.ts';
 export { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 export { MqttBrokerHost, MqttHost } from './host.ts';
+export type { MqttHook } from './hooks.ts';
 export {
   MQTT_DEFAULT_NAME,
   MqttBase,
