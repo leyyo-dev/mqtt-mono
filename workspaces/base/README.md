@@ -133,6 +133,21 @@ HMAC-SHA256 digest made with `digestKey` (left out without a key); the fields on
 in `omitted`; whether `.native(...)` was given (never its values). `closed` (`SourceClosed`) tells
 how long the connection was open.
 
+A `MqttHook` (the `MessagingHook` of `@leyyo/core`) also learns the endpoints (section 7 of
+`docs/hooks.md` of leyyo/common-mono), on the channels `mqtt.endpoint-declared` and
+`mqtt.endpoint-observed`. A subscriber's filter is declared at `subscribe` (`role: 'reader'`,
+`target` the filter as given, `isPattern` for `+` and `#`, `group` and `mode: 'shared'` for a
+shared subscription, else `mode: 'broadcast'`, `reason` from the options or `@OnTopic`,
+`details: { qos }`) and observed at its first message. A publisher is observed at its first
+publish (`role: 'writer'`), by the template of its topic (`devices/{deviceId}/commands`, given by
+`@PublishTopic`), or once per connection as `(direct)` without one. The topics received and
+published are never reported, since a topic may name a device. Both are sent again every 7 days,
+the observed ones only when used since.
+
+```ts
+await mqtt.subscribe({ filters: 'devices/+/telemetry', reason: 'stores the readings', handler });
+```
+
 A hook is attached at three levels (section 1.1 of `docs/hooks.md` of leyyo/common-mono):
 `sourceHooks.hook(h)` of `@leyyo/core` for every data source of the process, `mqtts.hook(h)` for
 every mqtt connection, and `.hook(h)` of a setup for that connection only. A connection with

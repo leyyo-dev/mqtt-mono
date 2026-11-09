@@ -4,6 +4,7 @@ import {
   DeveloperError,
   logger,
   messaging,
+  messagingHookTool,
   sourceHookTool,
   sourceSettings,
   type HookSet,
@@ -101,6 +102,8 @@ export interface MqttSubscribeOptions<D = unknown> {
    * gets each message (`$share/<group>/<filter>` on the wire). Kebab-case; none by default.
    */
   readonly group?: string;
+  /** Why the subscriber is there, in a few words; it goes to the central application with it. */
+  readonly reason?: string;
   /** How the payload is read; `json` by default. A payload it cannot read is logged and dropped. */
   readonly format?: MqttFormat;
   /**
@@ -180,6 +183,8 @@ interface Running {
   readonly group: string | undefined;
   readonly format: MqttFormat;
   readonly handler: (message: MqttMessage) => Promise<void>;
+  /** The marker of each filter's endpoint, called with every message it matched. */
+  readonly readers: ReadonlyMap<string, () => void>;
   chain: Promise<void>;
 }
 
@@ -231,6 +236,8 @@ export abstract class MqttBase<
   private _lastId = 0;
   /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
   private _mqttOpenedAt: number | undefined;
+  /** The markers of the publisher side, one per topic template (`DIRECT_TOPIC` without one). */
+  private readonly _mqttWriters = new Map<string, () => void>();
 
   /**
    * Takes the driver, the name, where the settings come from, what `.native(...)` gave and the
@@ -403,6 +410,7 @@ export abstract class MqttBase<
     const message = this._wire(input);
     await this._run('publish', () => this.send(this._wirePrefix() + topic, message));
     mqttMetrics.published(this.name, input.template ?? DIRECT_TOPIC);
+    this._writerOf(input.template)();
   }
 
   /**
@@ -476,6 +484,26 @@ export abstract class MqttBase<
     }
     const qos = options.qos ?? 1;
     const share = group === undefined ? '' : `$share/${group}/`;
+    // The endpoints of the subscriber, reported to the hooks (`docs/hooks.md`, section 7): the
+    // filters as given, never the topics received, which may name a device.
+    const readers = new Map<string, () => void>();
+    for (const filter of filters) {
+      const endpoint = {
+        area: 'mqtt',
+        tech: this.tech,
+        source: this.name,
+        role: 'reader',
+        target: filter,
+        isPattern: filter.split('/').some((i) => i === '+' || i === '#'),
+        ...(group === undefined ? {} : { group }),
+        mode: group === undefined ? 'broadcast' : 'shared',
+        ...(options.reason === undefined ? {} : { reason: options.reason }),
+        details: { qos },
+        own: this._mqttHooks,
+      } as const;
+      messagingHookTool.declared(mqttHooks, endpoint);
+      readers.set(filter, messagingHookTool.observer(mqttHooks, endpoint));
+    }
     const running: Running = {
       id: this._nextId(),
       filters,
@@ -483,6 +511,7 @@ export abstract class MqttBase<
       group,
       format: options.format ?? 'json',
       handler: options.handler as (message: MqttMessage) => Promise<void>,
+      readers,
       chain: Promise.resolve(),
     };
     // Added before the server knows it: a retained message may come before the call returns.
@@ -533,6 +562,7 @@ export abstract class MqttBase<
       }
       const filter = running.filters.find((f) => mqttTopic.matches(f, topic));
       if (filter !== undefined) {
+        running.readers.get(filter)?.();
         running.chain = running.chain.then(() => this._handle(running, topic, filter, wire));
         handled.push(running.chain);
       }
@@ -555,6 +585,29 @@ export abstract class MqttBase<
   protected abstract unsubscribeWire(filters: readonly MqttWireFilter[]): Promise<void>;
   /** Closes the connection; subscribers are stopped already. */
   protected abstract disconnect(): Promise<void>;
+
+  /**
+   * The marker of the publisher side of a topic template, made on its first publish. The template
+   * (`devices/{deviceId}/commands`) is reported, never the filled topic, which may name a device;
+   * a publish without one is reported once per connection as `DIRECT_TOPIC`.
+   */
+  private _writerOf(template: string | undefined): () => void {
+    const target = template ?? DIRECT_TOPIC;
+    let marker = this._mqttWriters.get(target);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(mqttHooks, {
+        area: 'mqtt',
+        tech: this.tech,
+        source: this.name,
+        role: 'writer',
+        target,
+        ...(template === undefined ? {} : { isPattern: template.includes('{') }),
+        own: this._mqttHooks,
+      });
+      this._mqttWriters.set(target, marker);
+    }
+    return marker;
+  }
 
   /** The prefix of the topics on the wire, with its `/`; empty without one. */
   private _wirePrefix(): string {

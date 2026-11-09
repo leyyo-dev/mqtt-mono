@@ -30,6 +30,8 @@ export interface OnTopicOptions {
   readonly qos?: MqttQos;
   /** A shared subscription: one subscriber of the group gets each message. */
   readonly group?: string;
+  /** Why the subscriber is there, in a few words; it goes to the central application with it. */
+  readonly reason?: string;
   /** How the payload is read; `json` by default. */
   readonly format?: MqttFormat;
 }

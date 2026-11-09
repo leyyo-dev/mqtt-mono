@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { sourceHooks, type HookTransport, type SourceClosed, type SourceOpened } from '@leyyo/core';
+import {
+  messagingHookTool,
+  sourceHooks,
+  type HookTransport,
+  type MessagingEndpoint,
+  type SourceClosed,
+  type SourceOpened,
+} from '@leyyo/core';
 import { mqtts } from '@leyyo/mqtt';
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 
@@ -21,6 +28,7 @@ function fakeTransport(sent: { channel: string; data: object }[]): HookTransport
 afterEach(() => {
   mqtts.$testReset();
   sourceHooks.$testReset();
+  messagingHookTool.$testReset();
 });
 
 describe('[13.1] hooks (docs/hooks.md)', () => {
@@ -176,5 +184,84 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
     const setup = MqttMemory.create('events').configure({});
     setup.attach();
     expect(() => setup.hook({})).toThrow(/already attached/);
+  });
+});
+
+describe('[13.2] endpoints', () => {
+  it('[13.2.1] a subscriber is declared at subscribe and observed at its first message; a publisher at its first publish', async () => {
+    const declared: MessagingEndpoint[] = [];
+    const observed: MessagingEndpoint[] = [];
+    mqtts.hook({
+      endpointDeclared: (e) => void declared.push(e),
+      endpointObserved: (e) => void observed.push(e),
+    });
+    const db = MqttMemory.create('devices').configure({}).attach();
+    await db.connect();
+    const telemetry = await db.subscribe({
+      filters: 'devices/+/telemetry',
+      qos: 0,
+      reason: 'stores the readings',
+      handler: () => Promise.resolve(),
+    });
+    const alerts = await db.subscribe({
+      filters: 'alerts/fire',
+      group: 'alert-writer',
+      handler: () => Promise.resolve(),
+    });
+    await db.publish('devices/ab12/telemetry', {
+      data: { t: 21 },
+      template: 'devices/{deviceId}/telemetry',
+    });
+    await db.publish('devices/cd34/telemetry', {
+      data: { t: 22 },
+      template: 'devices/{deviceId}/telemetry',
+    });
+    await db.drain();
+    await settle();
+    expect(declared).toEqual([
+      expect.objectContaining({
+        area: 'mqtt',
+        tech: 'memory',
+        source: 'devices',
+        role: 'reader',
+        target: 'devices/+/telemetry',
+        isPattern: true,
+        mode: 'broadcast',
+        reason: 'stores the readings',
+        details: { qos: 0 },
+        kind: 'declared',
+      }),
+      expect.objectContaining({
+        role: 'reader',
+        target: 'alerts/fire',
+        isPattern: false,
+        group: 'alert-writer',
+        mode: 'shared',
+        details: { qos: 1 },
+        kind: 'declared',
+      }),
+    ]);
+    expect(declared[0]?.group).toBeUndefined();
+    expect(observed).toHaveLength(2);
+    expect(observed).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'reader',
+          target: 'devices/+/telemetry',
+          kind: 'observed',
+        }),
+        expect.objectContaining({
+          role: 'writer',
+          target: 'devices/{deviceId}/telemetry',
+          isPattern: true,
+          kind: 'observed',
+        }),
+      ]),
+    );
+    // The concrete topics, which may name a device, are never reported.
+    expect(JSON.stringify([...declared, ...observed])).not.toMatch(/ab12|cd34/);
+    await telemetry.stop();
+    await alerts.stop();
+    await db.close();
   });
 });
