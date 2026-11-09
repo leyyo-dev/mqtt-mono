@@ -71,7 +71,10 @@ const onTopicDef = builtin(FQN.of('OnTopic'), () =>
     context: 'event',
     validate: ({ filters }) => {
       if (filters.length === 0) {
-        throw new DeveloperError('leyyo.mqtt.no-filters', '@OnTopic takes at least a filter');
+        throw new DeveloperError('leyyo.mqtt.no-filters', '@OnTopic takes at least a filter', {
+          hint: 'A subscriber method without a filter would receive nothing; the server refuses an empty SUBSCRIBE.',
+          fix: "Give one filter or a list: @OnTopic('devices/+/telemetry') or @OnTopic(['alerts/#', 'devices/+/status']).",
+        });
       }
       filters.forEach((f) => {
         mqttTopic.assertFilter(f);
@@ -170,7 +173,13 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
           throw new DeveloperError(
             'leyyo.mqtt.duplicate-filter',
             `${filter} is handled by both ${cls.name}.${other} and ${cls.name}.${member}`,
-            { filter, targets: [other, member] },
+            {
+              target: cls.name,
+              filter,
+              targets: [other, member],
+              hint: 'A filter has one handler per subscriber class, or each message would run twice.',
+              fix: `Keep the filter on one method of ${cls.name}, either ${other} or ${member}; it may branch on the topic of MQTT_MESSAGE.`,
+            },
           );
         }
         owners.set(filter, member);

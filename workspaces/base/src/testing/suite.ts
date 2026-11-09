@@ -16,9 +16,15 @@ async function until(check: () => boolean, timeoutMs: number): Promise<void> {
   const end = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > end) {
-      throw new DeveloperError('leyyo.mqtt.testing.timed-out', 'The suite waited in vain', {
-        timeoutMs,
-      });
+      throw new DeveloperError(
+        'leyyo.mqtt.testing.timed-out',
+        `The MQTT suite waited ${String(timeoutMs)} ms in vain`,
+        {
+          timeoutMs,
+          hint: 'The shared suite waits a bounded time for a message the driver should have delivered.',
+          fix: 'Check that the server is up and the driver delivers to its subscribers; on a slow server raise the timeout of the test.',
+        },
+      );
     }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }

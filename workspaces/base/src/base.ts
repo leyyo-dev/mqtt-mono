@@ -246,9 +246,15 @@ export abstract class MqttBase<
   ) {
     const given = name ?? MQTT_DEFAULT_NAME;
     if (!NAME.test(given)) {
-      throw new DeveloperError('leyyo.mqtt.invalid-name', 'An MQTT connection name is kebab-case', {
-        name: given,
-      });
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-name',
+        `The MQTT connection name "${given}" must be kebab-case`,
+        {
+          name: given,
+          hint: 'Connection names are pool keys, config prefixes (MQTT_JS_<NAME>_*) and metric labels; kebab-case keeps them one form.',
+          fix: "Give the setup a kebab-case name: MqttJs.named('devices').configure(...), or MqttJs.create() for main.",
+        },
+      );
     }
     this.tech = tech;
     this.name = given;
@@ -427,24 +433,44 @@ export abstract class MqttBase<
   async subscribe<D>(options: MqttSubscribeOptions<D>): Promise<MqttSubscription> {
     const filters = typeof options.filters === 'string' ? [options.filters] : [...options.filters];
     if (filters.length === 0) {
-      throw new DeveloperError('leyyo.mqtt.no-filters', 'A subscriber takes at least a filter');
+      throw new DeveloperError(
+        'leyyo.mqtt.no-filters',
+        `A subscriber of MQTT ${this.name} takes at least a filter`,
+        {
+          mqtt: this.name,
+          hint: 'A subscription without a filter would receive nothing; the server refuses an empty SUBSCRIBE.',
+          fix: "Pass one filter or more: mqtt.subscribe({ filters: 'devices/+/telemetry', handler }).",
+        },
+      );
     }
     filters.forEach((f) => {
       mqttTopic.assertFilter(f);
     });
     const { group } = options;
     if (group !== undefined && !NAME.test(group)) {
-      throw new DeveloperError('leyyo.mqtt.invalid-group', 'A shared group is kebab-case', {
-        group,
-      });
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-group',
+        `The shared group "${group}" of MQTT ${this.name} must be kebab-case`,
+        {
+          mqtt: this.name,
+          group,
+          hint: 'The group becomes a topic level ($share/<group>/...); kebab-case keeps it free of /, + and #.',
+          fix: "Name the group in kebab-case: { group: 'telemetry-writer' }, or leave group out for a plain subscription.",
+        },
+      );
     }
     const taken = new Set([...this._running].flatMap((r) => r.filters));
     for (const filter of filters) {
       if (taken.has(filter) || filters.indexOf(filter) !== filters.lastIndexOf(filter)) {
         throw new DeveloperError(
           'leyyo.mqtt.duplicate-filter',
-          'A filter is subscribed once per connection',
-          { mqtt: this.name, filter },
+          `A filter is subscribed twice on MQTT ${this.name}`,
+          {
+            mqtt: this.name,
+            filter,
+            hint: 'One filter has one subscriber per connection, or the server would deliver each message once for both.',
+            fix: 'Subscribe the filter once and handle it in one place, or use another connection; several pods share it with { group }.',
+          },
         );
       }
     }
@@ -539,10 +565,16 @@ export abstract class MqttBase<
   private _checkOptions(options: O): void {
     const { prefix } = options;
     if (prefix !== undefined && !NAME.test(prefix)) {
-      throw new DeveloperError('leyyo.mqtt.invalid-prefix', 'A topic prefix is kebab-case', {
-        mqtt: this.name,
-        prefix,
-      });
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-prefix',
+        `The topic prefix "${prefix}" of MQTT ${this.name} must be kebab-case`,
+        {
+          mqtt: this.name,
+          prefix,
+          hint: 'The prefix becomes the first topic level of every topic and filter; kebab-case keeps it one segment without + or #.',
+          fix: "Set a kebab-case prefix: configure({ ..., prefix: 'prod' }) or MQTT_JS_PREFIX=prod, or leave it out.",
+        },
+      );
     }
   }
 
@@ -558,9 +590,12 @@ export abstract class MqttBase<
       if (RESERVED_HEADERS.includes(name.toLowerCase())) {
         throw new DeveloperError(
           'leyyo.mqtt.reserved-header',
-          'The connection writes this header',
+          `MQTT ${this.name} writes the header ${name} itself`,
           {
+            mqtt: this.name,
             header: name,
+            hint: 'correlation-id, data-version and content-type are written by the connection, so an own value would be lost or clash.',
+            fix: 'Remove the header from headers; set the version with { dataVersion } and the format with { format }.',
           },
         );
       }
@@ -569,15 +604,25 @@ export abstract class MqttBase<
       throw new DeveloperError(
         'leyyo.mqtt.no-properties',
         `MQTT ${this.name} has no user properties (MQTT 5) for headers`,
-        { mqtt: this.name, headers: Object.keys(own) },
+        {
+          mqtt: this.name,
+          headers: Object.keys(own),
+          hint: 'Headers travel as MQTT 5 user properties; MQTT 3.1.1 has no place for them.',
+          fix: 'Leave headers out, or connect with MQTT 5: protocolVersion: 5 (MQTT_JS_PROTOCOL_VERSION=5, the default).',
+        },
       );
     }
     const { dataVersion = 1 } = input;
     if (!Number.isSafeInteger(dataVersion) || dataVersion < 1) {
       throw new DeveloperError(
         'leyyo.mqtt.invalid-data-version',
-        'A data version is a positive integer',
-        { dataVersion },
+        `The data version ${String(dataVersion)} on MQTT ${this.name} must be a positive integer`,
+        {
+          mqtt: this.name,
+          dataVersion,
+          hint: 'Subscribers pick the shape of a payload by its data version; it starts at 1 and grows with each breaking change.',
+          fix: 'Pass a whole number from 1: publish(topic, { data, dataVersion: 2 }), or leave it out for 1.',
+        },
       );
     }
     const format = input.format ?? 'json';
@@ -614,8 +659,14 @@ export abstract class MqttBase<
     }
     throw new DeveloperError(
       'leyyo.mqtt.invalid-data',
-      'Text data is a string, binary data a Uint8Array',
-      { format, type: typeof data },
+      `The ${format} data published on MQTT ${this.name} is a ${typeof data}`,
+      {
+        mqtt: this.name,
+        format,
+        type: typeof data,
+        hint: 'The format says how the payload is written: text takes a string, binary a Uint8Array (Buffer), json any value.',
+        fix: "Pass data of the format's type, or change the format: { format: 'json' } writes any value.",
+      },
     );
   }
 

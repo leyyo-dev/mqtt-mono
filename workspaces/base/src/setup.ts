@@ -155,8 +155,13 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
     if (this._given === undefined) {
       throw new DeveloperError(
         'leyyo.mqtt.missing-options',
-        'An MQTT setup needs .configure(...) before .attach()',
-        { name: this._name, method: 'configure' },
+        `The MQTT setup "${this._name}" needs .configure(...) before .attach()`,
+        {
+          name: this._name,
+          method: 'configure',
+          hint: 'A connection is made from its options or its config; .configure(...) gives them and is required.',
+          fix: `Call .configure(...) on the setup: MqttJs.named('${this._name}').configure(MQTT_JS_CONFIG), or with options { url: 'mqtt://broker:1883' }.`,
+        },
       );
     }
     this._isUsed = true;
@@ -173,8 +178,13 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
     if (value !== undefined) {
       throw new DeveloperError(
         'leyyo.mqtt.repeated-option',
-        `.${method}() can be called once on an MQTT setup`,
-        { method },
+        `.${method}() is called twice on the MQTT setup "${this._name}"`,
+        {
+          name: this._name,
+          method,
+          hint: 'Each setup method but .hook(...) is called once, so the settings come from one place.',
+          fix: `Call .${method}(...) once, with everything in one object; a second connection needs its own setup with another name.`,
+        },
       );
     }
   }
@@ -183,7 +193,12 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
     if (this._isUsed) {
       throw new DeveloperError(
         'leyyo.mqtt.attached',
-        'This MQTT setup is already attached; create a new one',
+        `The MQTT setup "${this._name}" is already attached; create a new one`,
+        {
+          name: this._name,
+          hint: 'A setup builds its connection once; changes after .attach() would never reach it.',
+          fix: 'Call .configure(...), .native(...) and .hook(...) before .attach(); for another connection create a new setup with another name.',
+        },
       );
     }
   }

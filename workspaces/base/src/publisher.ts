@@ -80,8 +80,12 @@ const publishTopicDef = builtin(FQN.of('PublishTopic'), () =>
       if (dataVersion !== undefined && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
         throw new DeveloperError(
           'leyyo.mqtt.invalid-data-version',
-          'A data version is a positive integer',
-          { dataVersion },
+          `The data version ${String(dataVersion)} of @PublishTopic must be a positive integer`,
+          {
+            dataVersion,
+            hint: 'Subscribers pick the shape of a payload by its data version; it starts at 1 and grows with each breaking change.',
+            fix: "Give a whole number from 1: @PublishTopic('devices/{deviceId}/commands', { dataVersion: 2 }), or leave it out for 1.",
+          },
         );
       }
     },
@@ -131,7 +135,11 @@ export function publishedTopic(...call: unknown[]): Promise<void> {
   throw new DeveloperError(
     'leyyo.mqtt.not-a-publisher',
     'A @PublishTopic method runs only in an @MqttPublisher class',
-    { args: call.length },
+    {
+      args: call.length,
+      hint: '@MqttPublisher replaces the body of each @PublishTopic method; without it publishedTopic(...) runs as written.',
+      fix: 'Put @MqttPublisher() on the class: @MqttPublisher() export class CommandPublisher { @PublishTopic(...) send(...) { ... } }',
+    },
   );
 }
 
@@ -145,7 +153,11 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
     throw new DeveloperError(
       'leyyo.mqtt.no-publish-topic',
       `@MqttPublisher ${cls.name} has no @PublishTopic methods`,
-      { target: cls.name },
+      {
+        target: cls.name,
+        hint: 'An @MqttPublisher exists to publish through its @PublishTopic methods; one without them is a mistake.',
+        fix: `Add a method: @PublishTopic('devices/{deviceId}/commands') send(data, options) { return publishedTopic(data, options); }\nor remove @MqttPublisher from ${cls.name}.`,
+      },
     );
   }
   const inputDef = registry.find('leyyo.core.Input');

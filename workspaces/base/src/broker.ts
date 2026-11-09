@@ -48,10 +48,16 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
     super(tech, name);
     const port = options.port ?? 1883;
     if (!Number.isInteger(port) || port < 0 || port > 65535) {
-      throw new DeveloperError('leyyo.mqtt.invalid-options', 'port is a whole number to 65535', {
-        option: 'port',
-        value: port,
-      });
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-options',
+        `The port ${String(port)} of the MQTT broker must be a whole number from 0 to 65535`,
+        {
+          option: 'port',
+          value: port,
+          hint: 'A TCP port is a whole number from 1 to 65535; 0 lets the system pick a free one.',
+          fix: 'Pass a valid port: .broker({ port: 1883 }), or { port: 0 } for a free one in tests.',
+        },
+      );
     }
     this.port = port;
     this.host = options.host ?? '0.0.0.0';

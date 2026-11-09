@@ -110,8 +110,13 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     if (version !== undefined && ![3, 4, 5].includes(version)) {
       throw new DeveloperError(
         'leyyo.mqtt.js.invalid-protocol-version',
-        'The MQTT protocol version is 3, 4 or 5',
-        { mqtt: this.name, protocolVersion: version },
+        `The MQTT protocol version ${String(version)} of MQTT ${this.name} must be 3, 4 or 5`,
+        {
+          mqtt: this.name,
+          protocolVersion: version,
+          hint: 'MQTT.js speaks 3 (MQTT 3.1), 4 (MQTT 3.1.1) and 5 (MQTT 5, with headers).',
+          fix: 'Set protocolVersion: 5 (MQTT_JS_PROTOCOL_VERSION=5), or 4 for a server without MQTT 5; leave it out for 5.',
+        },
       );
     }
     const own = {
@@ -269,8 +274,12 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     if (this._client === undefined) {
       throw new DeveloperError(
         'leyyo.mqtt.not-open',
-        'The MQTT.js client exists once it is connected',
-        { mqtt: this.name },
+        `The MQTT.js client of MQTT ${this.name} exists once it is connected`,
+        {
+          mqtt: this.name,
+          hint: 'The client is created when the connection opens at bootstrap, so native has nothing before.',
+          fix: `Read mqtts.get('${this.name}').native after bootstrap (e.g. in a handler), not in a constructor or at import.`,
+        },
       );
     }
     return this._client;

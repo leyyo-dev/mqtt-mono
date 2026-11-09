@@ -55,9 +55,15 @@ export class MqttPoolImpl implements MqttPool {
   get(name = MQTT_DEFAULT_NAME): MqttBase {
     const found = this._connections.get(name);
     if (found === undefined) {
-      throw new DeveloperError('leyyo.mqtt.not-found', 'No MQTT connection of this name', {
-        name,
-      });
+      throw new DeveloperError(
+        'leyyo.mqtt.not-found',
+        `No MQTT connection named "${name}" is attached`,
+        {
+          name,
+          hint: 'The pool holds only attached setups, by name (main without one); they are attached at bootstrap at the latest.',
+          fix: `Create the setup under this name, e.g. MqttJs.named('${name}').configure(...), or use a name that is attached ({ mqtt: '...' }); read it after bootstrap.`,
+        },
+      );
     }
     return found;
   }
@@ -99,8 +105,12 @@ export class MqttPoolImpl implements MqttPool {
     if (this._connections.has(connection.name)) {
       throw new DeveloperError(
         'leyyo.mqtt.duplicate-name',
-        'An MQTT connection of this name is already attached',
-        { name: connection.name },
+        `An MQTT connection named "${connection.name}" is already attached`,
+        {
+          name: connection.name,
+          hint: 'Connections are told apart by their names; a second one with the same name could not be found again.',
+          fix: `Create the "${connection.name}" setup once, or give the second one another name: MqttJs.named('other-name').`,
+        },
       );
     }
     this._connections.set(connection.name, connection);

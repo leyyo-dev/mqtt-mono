@@ -36,7 +36,11 @@ class MqttTopicImpl implements MqttTopic {
       throw new DeveloperError(
         'leyyo.mqtt.invalid-topic',
         'A topic is <domain>/<segment>/..., the domain in kebab-case, without + or #',
-        { topic },
+        {
+          topic,
+          hint: 'A topic names one message: two segments or more, the first a kebab-case domain; + and # are only for filters.',
+          fix: "Publish to a full topic like 'devices/{deviceId}/commands' filled with mqttTopic.fill(...); never put + or # or white space in it.",
+        },
       );
     }
   }
@@ -46,7 +50,11 @@ class MqttTopicImpl implements MqttTopic {
       throw new DeveloperError(
         'leyyo.mqtt.invalid-filter',
         'A filter is a topic where + stands for one segment and # for the last ones',
-        { filter },
+        {
+          filter,
+          hint: 'A filter is a topic where + stands for one whole segment and # only for the last; the domain is kebab-case.',
+          fix: "Write it like 'devices/+/telemetry' or 'alerts/#': + and # stand alone in their segment, # only at the end.",
+        },
       );
     }
   }
@@ -75,17 +83,28 @@ class MqttTopicImpl implements MqttTopic {
         }
         const value = params[name];
         if (value === undefined) {
-          throw new DeveloperError('leyyo.mqtt.missing-param', `The topic needs {${name}}`, {
-            template,
-            param: name,
-          });
+          throw new DeveloperError(
+            'leyyo.mqtt.missing-param',
+            `The topic ${template} needs the param {${name}}`,
+            {
+              template,
+              param: name,
+              hint: 'Every {name} segment of a topic template is filled from the params of the call.',
+              fix: `Pass the value: { params: { ${name}: ... } } on the publisher method, or mqttTopic.fill(template, { ${name}: ... }).`,
+            },
+          );
         }
         const text = String(value);
         if (!SEGMENT.test(text)) {
           throw new DeveloperError(
             'leyyo.mqtt.invalid-param',
-            `{${name}} is one segment, without /, + or #`,
-            { template, param: name },
+            `The param {${name}} of the topic ${template} is not one segment`,
+            {
+              template,
+              param: name,
+              hint: 'A param fills one topic segment; a /, +, #, white space or an empty value would change the topic.',
+              fix: `Pass a value of one segment for ${name} (an id such as ab12), or split it into several {name} segments of the template.`,
+            },
           );
         }
         return text;

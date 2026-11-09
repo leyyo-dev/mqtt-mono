@@ -114,8 +114,12 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     if (this._client === undefined) {
       throw new DeveloperError(
         'leyyo.mqtt.not-open',
-        'The aws-crt client exists once it is connected',
-        { mqtt: this.name },
+        `The aws-crt client of MQTT ${this.name} exists once it is connected`,
+        {
+          mqtt: this.name,
+          hint: 'The client is created when the connection opens at bootstrap, so native has nothing before.',
+          fix: `Read mqtts.get('${this.name}').native after bootstrap (e.g. in a handler), not in a constructor or at import.`,
+        },
       );
     }
     return this._client;
@@ -274,8 +278,12 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     ) {
       throw new DeveloperError(
         'leyyo.mqtt.aws.missing-key',
-        'X.509 needs both the certificate and the key (MQTT_AWS_CERT_PATH, MQTT_AWS_KEY_PATH)',
-        { mqtt: this.name },
+        `X.509 of MQTT ${this.name} needs both the certificate and the key (MQTT_AWS_CERT_PATH, MQTT_AWS_KEY_PATH)`,
+        {
+          mqtt: this.name,
+          hint: 'Mutual TLS signs in with a certificate and its private key together; one without the other cannot connect.',
+          fix: "Set both certPath and keyPath (MQTT_AWS_CERT_PATH, MQTT_AWS_KEY_PATH), or neither for auth: 'sigv4';\nfor a certificate from memory use auth: 'none' with the transport in .native(...).",
+        },
       );
     }
     let builder: iot.AwsIotMqtt5ClientConfigBuilder | undefined;
