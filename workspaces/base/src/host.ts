@@ -42,8 +42,7 @@ export class MqttHost {
   /**
    * Opens every attached connection, registers their health checks, then subscribes the
    * subscribers.
-   * @throws {DeveloperError} `leyyo.mqtt.not-attached` when a setup was never attached, and the
-   * checks of `mqttSubscribers.mount`.
+   * @throws {DeveloperError} the checks of `mqttSubscribers.mount`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
