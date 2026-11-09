@@ -43,7 +43,7 @@ export interface MqttSetupLeyyo<D extends MqttBase> {
 /**
  * The setup of an MQTT connection: `.configure(...)` (required), `.native(...)` (optional),
  * `.hook(...)` (optional), `.attach()`. Each method but `.hook(...)` is called at most once; a
- * setup is attached once, and one never attached stops the start. `L` is the type of the library's own options.
+ * setup is attached once, and one left without `.attach()` is attached at the start. `L` is the type of the library's own options.
  */
 export class MqttSetup<D extends MqttBase, O extends object, C extends object = O, L = never> {
   private readonly _name: string;
