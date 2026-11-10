@@ -333,4 +333,45 @@ describe('[13.2] endpoints', () => {
     await db.close();
     messagingPolicyTool.$testReset();
   });
+
+  it('[13.2.4] a command of the hub pauses a subscriber by its filter and a resume subscribes it again', async () => {
+    const changes: string[] = [];
+    mqtts.hook({
+      endpointPaused: (e) => void changes.push(`paused ${e.target} ${e.change?.reason ?? ''}`),
+      endpointResumed: (e) => void changes.push(`resumed ${e.target} ${e.change?.by ?? ''}`),
+    });
+    const db = MqttMemory.create('pausing').configure({}).attach();
+    await db.connect();
+    const got: number[] = [];
+    const subscription = await db.subscribe({
+      filters: ['devices/+/telemetry', 'alerts/fire'],
+      handler: (message) => {
+        got.push((message.data as { id: number }).id);
+        return Promise.resolve();
+      },
+    });
+    // Named by the filter as given, never by a concrete topic.
+    await db.$leyyo.pauseReaders({ target: 'devices/ab12/telemetry' });
+    await db.$leyyo.pauseReaders({ target: 'alerts/fire', reason: 'downstream is down' });
+    await db.$leyyo.pauseReaders({ target: 'alerts/fire' });
+    await db.publish('devices/ab12/telemetry', { data: { id: 1 } });
+    await db.drain();
+    await db.$leyyo.resumeReaders({ source: 'another-mqtt' });
+    await db.publish('devices/ab12/telemetry', { data: { id: 2 } });
+    await db.drain();
+    await db.$leyyo.resumeReaders({ source: 'pausing', by: 'ops' });
+    await db.publish('devices/ab12/telemetry', { data: { id: 3 } });
+    await db.drain();
+    await settle();
+    expect(got).toEqual([3]);
+    expect(changes).toEqual([
+      'paused devices/+/telemetry downstream is down',
+      'paused alerts/fire downstream is down',
+      'resumed devices/+/telemetry ops',
+      'resumed alerts/fire ops',
+    ]);
+    expect(JSON.stringify(changes)).not.toMatch(/ab12/);
+    await subscription.stop();
+    await db.close();
+  });
 });

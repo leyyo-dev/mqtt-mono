@@ -4,6 +4,7 @@ import {
   type HookTransport,
   type HookAddOptions,
   testResets,
+  messagingCommandTool,
 } from '@leyyo/core';
 import { MQTT_DEFAULT_NAME, type MqttBase } from './base.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
@@ -130,6 +131,17 @@ export class MqttPoolImpl implements MqttPool {
 
 /** The MQTT connections of the process: `mqtts.get('main')`. */
 export const mqtts: MqttPool = new MqttPoolImpl();
+
+// The subscribers of every connection take the pause and resume of the hub, when
+// MESSAGING_COMMANDS names `mqtt` (leyyo/common-mono `docs/hooks.md`, section 7.4).
+messagingCommandTool.register('mqtt', {
+  pause: async (command) => {
+    await Promise.all(mqtts.list().map((m) => m.$leyyo.pauseReaders(command)));
+  },
+  resume: async (command) => {
+    await Promise.all(mqtts.list().map((m) => m.$leyyo.resumeReaders(command)));
+  },
+});
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.mqtt.mqtts', () => {

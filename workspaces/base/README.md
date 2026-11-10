@@ -171,6 +171,24 @@ await mqtt.publish(mqttTopic.fill(DeviceCommands.target, { deviceId }), {
 });
 ```
 
+### Pausing subscribers
+
+With `MESSAGING_COMMANDS=mqtt` the subscribers take the pause and resume of the hub
+(`mqtt.pause-reader`, `mqtt.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4).
+A command names subscribers by `service`, `pod`, `source` (the connection), `target` (the filter
+as given, never a topic) and `group`; a subscriber of several filters pauses as a whole. MQTT has
+no pause: a paused subscriber unsubscribes its filters, and a resume subscribes them again with the
+same QoS, shared group and subscription identifier. A pod takes the pauses that hold when it
+starts, and a subscriber that starts later starts paused when one holds, without subscribing. The
+new state goes up as `mqtt.endpoint-paused` and `mqtt.endpoint-resumed`, with the command's
+`reason` and `by`.
+
+While paused, the server has no subscription for the filters, so it keeps nothing for them, at any
+QoS and also in a persistent session: the messages published meanwhile are lost for this
+subscriber. Of a shared group, the other subscribers still get them; when every one of them is
+paused, they are lost too. On a resume the server sends the retained messages of the filters
+again, as to any new subscription.
+
 A hook is attached at three levels (section 1.1 of `docs/hooks.md` of leyyo/common-mono):
 `sourceHooks.hook(h)` of `@leyyo/core` for every data source of the process, `mqtts.hook(h)` for
 every mqtt connection, and `.hook(h)` of a setup for that connection only. A connection with

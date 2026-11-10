@@ -4,6 +4,7 @@ import {
   DeveloperError,
   logger,
   messaging,
+  messagingCommandTool,
   messagingHookTool,
   messagingPolicyTool,
   sourceHookTool,
@@ -11,6 +12,7 @@ import {
   type HookSet,
   type MessagingEndpointInput,
   type MessagingPolicy,
+  type MessagingReaderCommand,
   type MessagingTarget,
   type SourceSettings,
 } from '@leyyo/core';
@@ -48,6 +50,10 @@ export interface MqttBaseLeyyo<O> {
   options(): O;
   /** What `.native(...)` gave the driver; `undefined` without it. */
   readonly library: unknown;
+  /** Pauses the subscribers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
+  pauseReaders(command: MessagingReaderCommand): Promise<void>;
+  /** Resumes the subscribers the command names that no other pause holds. */
+  resumeReaders(command: MessagingReaderCommand): Promise<void>;
 }
 
 /** The quality of service: 0 at most once, 1 at least once, 2 exactly once. */
@@ -195,6 +201,8 @@ interface Running {
   readonly handler: (message: MqttMessage) => Promise<void>;
   /** The marker of each filter's endpoint, called with every message it matched. */
   readonly readers: ReadonlyMap<string, () => void>;
+  /** The endpoint of each filter, as reported; the hub pauses a subscriber by them. */
+  readonly endpoints: readonly MessagingEndpointInput[];
   chain: Promise<void>;
 }
 
@@ -241,7 +249,10 @@ export abstract class MqttBase<
   private readonly _mqttHooks: HookSet<MqttHook> | undefined;
   private _mqttResolved: O | undefined;
   private _mqttLeyyo: MqttBaseLeyyo<O> | undefined;
+  /** The subscribers that receive; a paused one is in `_paused` instead. */
   private readonly _running = new Set<Running>();
+  /** The subscribers a command of the hub paused, unsubscribed on the server. */
+  private readonly _paused = new Set<Running>();
   private _isClosing = false;
   private _lastId = 0;
   /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
@@ -288,7 +299,12 @@ export abstract class MqttBase<
    * @internal
    */
   get $leyyo(): MqttBaseLeyyo<O> {
-    this._mqttLeyyo ??= { options: () => this.resolved(), library: this._mqttLibrary };
+    this._mqttLeyyo ??= {
+      options: () => this.resolved(),
+      library: this._mqttLibrary,
+      pauseReaders: (command) => this._pauseReaders(command),
+      resumeReaders: (command) => this._resumeReaders(command),
+    };
     return this._mqttLeyyo;
   }
 
@@ -370,11 +386,12 @@ export abstract class MqttBase<
    * acknowledged, so the server sends it again to the next session.
    */
   async close(): Promise<void> {
-    const running = [...this._running];
+    const running = [...this._running, ...this._paused];
     this._isClosing = true;
     try {
       await Promise.allSettled(running.map((r) => r.chain));
       this._running.clear();
+      this._paused.clear();
       await this.disconnect();
     } finally {
       this._isClosing = false;
@@ -402,7 +419,7 @@ export abstract class MqttBase<
 
   /** Waits until every subscriber handled the messages it received so far. */
   async drain(): Promise<void> {
-    await Promise.all([...this._running].map((r) => r.chain));
+    await Promise.all([...this._running, ...this._paused].map((r) => r.chain));
   }
 
   /**
@@ -515,7 +532,7 @@ export abstract class MqttBase<
         },
       );
     }
-    const taken = new Set([...this._running].flatMap((r) => r.filters));
+    const taken = new Set([...this._running, ...this._paused].flatMap((r) => r.filters));
     for (const filter of filters) {
       if (taken.has(filter) || filters.indexOf(filter) !== filters.lastIndexOf(filter)) {
         throw new DeveloperError(
@@ -535,6 +552,7 @@ export abstract class MqttBase<
     // The endpoints of the subscriber, reported to the hooks (`docs/hooks.md`, section 7): the
     // filters as given, never the topics received, which may name a device.
     const readers = new Map<string, () => void>();
+    const endpoints: MessagingEndpointInput[] = [];
     targets.forEach((t) => {
       const filter = messagingPolicyTool.nameOf(t);
       const policy = messagingPolicyTool.policyOf(t);
@@ -554,6 +572,7 @@ export abstract class MqttBase<
       } as const;
       messagingHookTool.declared(mqttHooks, endpoint);
       readers.set(filter, messagingHookTool.observer(mqttHooks, endpoint));
+      endpoints.push(endpoint);
     });
     const running: Running = {
       id: this._nextId(),
@@ -563,21 +582,31 @@ export abstract class MqttBase<
       format: options.format ?? 'json',
       handler: options.handler as (message: MqttMessage) => Promise<void>,
       readers,
+      endpoints,
       chain: Promise.resolve(),
     };
-    // Added before the server knows it: a retained message may come before the call returns.
-    this._running.add(running);
-    try {
-      await this._run('subscribe', () => this.subscribeWire(running.wire, running.id));
-    } catch (e) {
-      this._running.delete(running);
-      throw e;
+    // A pause of the hub that holds one of its filters: it starts paused, unknown to the server.
+    const held = this._pauseOf(running);
+    if (held === undefined) {
+      // Added before the server knows it: a retained message may come before the call returns.
+      this._running.add(running);
+      try {
+        await this._run('subscribe', () => this.subscribeWire(running.wire, running.id));
+      } catch (e) {
+        this._running.delete(running);
+        throw e;
+      }
+    } else {
+      this._paused.add(running);
+      this._tellPaused(running, held, true);
     }
     return {
       filters,
       group,
       stop: async () => {
-        if (this._running.delete(running)) {
+        if (this._paused.delete(running)) {
+          await running.chain;
+        } else if (this._running.delete(running)) {
           try {
             if (this.isConnected) {
               await this.unsubscribeWire(running.wire);
@@ -619,6 +648,90 @@ export abstract class MqttBase<
       }
     }
     return Promise.all(handled).then(() => undefined);
+  }
+
+  /** The pause of the hub that holds one of the subscriber's filters, when one does. */
+  private _pauseOf(running: Running): MessagingReaderCommand | undefined {
+    for (const endpoint of running.endpoints) {
+      const held = messagingCommandTool.pauseOf('mqtt', endpoint);
+      if (held !== undefined) {
+        return held;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Pauses the subscribers the command names: their filters are unsubscribed on the server, then
+   * the messages already received are handled. A subscriber of several filters pauses as a whole.
+   */
+  private async _pauseReaders(command: MessagingReaderCommand): Promise<void> {
+    for (const running of [...this._running]) {
+      if (!running.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
+        continue;
+      }
+      // Out of `_running` first: a message the server sends before it takes the unsubscribe is
+      // dropped, like the ones sent while paused.
+      this._running.delete(running);
+      this._paused.add(running);
+      try {
+        if (this.isConnected) {
+          await this.unsubscribeWire(running.wire);
+        }
+      } catch (e) {
+        log.error('an MQTT subscriber could not be unsubscribed to pause it', e, {
+          mqtt: this.name,
+          filters: running.filters,
+        });
+      }
+      await running.chain;
+      this._tellPaused(running, command, true);
+    }
+  }
+
+  /**
+   * Subscribes again the paused subscribers the command names, with the same filters, QoS, group
+   * and subscription identifier, when no other pause holds them.
+   */
+  private async _resumeReaders(command: MessagingReaderCommand): Promise<void> {
+    for (const running of [...this._paused]) {
+      if (
+        !running.endpoints.some((e) => messagingCommandTool.matches(command, e)) ||
+        this._pauseOf(running) !== undefined
+      ) {
+        continue;
+      }
+      this._paused.delete(running);
+      // Added before the server knows it: a retained message may come before the call returns.
+      this._running.add(running);
+      try {
+        await this._run('subscribe', () => this.subscribeWire(running.wire, running.id));
+      } catch (e) {
+        this._running.delete(running);
+        this._paused.add(running);
+        log.error('an MQTT subscriber could not be subscribed again to resume it', e, {
+          mqtt: this.name,
+          filters: running.filters,
+        });
+        continue;
+      }
+      this._tellPaused(running, command, false);
+    }
+  }
+
+  /** Reports the new state of every filter of a subscriber. */
+  private _tellPaused(running: Running, command: MessagingReaderCommand, isPaused: boolean): void {
+    const change = {
+      ...(command.reason === undefined ? {} : { reason: command.reason }),
+      ...(command.by === undefined ? {} : { by: command.by }),
+    };
+    for (const endpoint of running.endpoints) {
+      if (isPaused) {
+        messagingHookTool.paused(mqttHooks, endpoint, change);
+      } else {
+        messagingHookTool.resumed(mqttHooks, endpoint, change);
+      }
+    }
   }
 
   /** Opens the connection from the resolved options; fails when the first attempt fails. */
