@@ -42,9 +42,11 @@ export { MqttFormatItems, type MqttFormat } from './mqtt-format.ts';
 export { mqtts, type MqttPool } from './pool.ts';
 export {
   MqttPublisher,
+  mqttPublishers,
   PublishTopic,
   publishedTopic,
   type MqttPublisherOptions,
+  type MqttPublisherPool,
   type PublishTopicOptions,
   type PublishTopicSpecOptions,
 } from './publisher.ts';

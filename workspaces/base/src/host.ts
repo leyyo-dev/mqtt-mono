@@ -2,6 +2,7 @@ import { Injectable, lazyRef, OnBootstrap, OnShutdown, packageGuard, provider } 
 import { MqttBrokerProvider } from './broker.ts';
 import { mqttMetrics } from './metrics.ts';
 import { mqtts, type MqttPoolImpl } from './pool.ts';
+import { mqttPublishers } from './publisher.ts';
 import { mqttSubscribers } from './subscriber.ts';
 
 // The pool with the methods the package uses itself.
@@ -40,15 +41,16 @@ export class MqttBrokerHost {
 @Injectable()
 export class MqttHost {
   /**
-   * Opens every attached connection, registers their health checks, then subscribes the
-   * subscribers.
-   * @throws {DeveloperError} the checks of `mqttSubscribers.mount`.
+   * Opens every attached connection, registers their health checks, declares the publishers, then
+   * subscribes the subscribers.
+   * @throws {DeveloperError} the checks of `mqttPublishers.declare` and `mqttSubscribers.mount`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
     mqttPool.verify();
     await Promise.all(mqttPool.list().map((c) => c.connect()));
     await this._attachInfra();
+    mqttPublishers.declare();
     await mqttSubscribers.mount();
   }
 

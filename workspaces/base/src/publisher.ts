@@ -3,11 +3,13 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  messagingPolicyTool,
   parseInput,
   registry,
   stereotypes,
   type AnyClass,
   type IoOptions,
+  type MessagingTarget,
   type UniversalDecorator,
 } from '@leyyo/core';
 import type { MqttQos } from './base.ts';
@@ -36,8 +38,8 @@ export interface PublishTopicSpecOptions {
 
 /** What `@PublishTopic` keeps. */
 interface PublishTopicSpec extends PublishTopicSpecOptions {
-  /** The topic, with `{name}` segments filled from the params of the call. */
-  readonly topic: string;
+  /** The topic, with `{name}` segments filled from the params of the call, or its policy. */
+  readonly topic: MessagingTarget;
 }
 
 /** What a caller of a publisher method may add to a message. */
@@ -76,7 +78,7 @@ const publishTopicDef = builtin(FQN.of('PublishTopic'), () =>
     fqn: FQN.of('PublishTopic'),
     context: 'event-publisher',
     validate: ({ topic, dataVersion }) => {
-      mqttTopic.assertTopic(topic);
+      mqttTopic.assertTopic(messagingPolicyTool.nameOf(topic));
       if (dataVersion !== undefined && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
         throw new DeveloperError(
           'leyyo.mqtt.invalid-data-version',
@@ -119,12 +121,40 @@ export const MqttPublisher = publisherDef.factory(
 /**
  * A method of an `@MqttPublisher` that publishes its first argument to the topic; the second
  * argument takes the params of the topic and the headers (`PublishTopicOptions`). Its body is replaced;
- * write `return publishedTopic(data, options)`.
+ * write `return publishedTopic(data, options)`. The topic may be given by its policy
+ * (`MessagingPolicy` of `@leyyo/core`, its `target` the template): `@PublishTopic(DeviceCommands)`;
+ * the publisher is declared at bootstrap, and a service outside the policy's writers is refused then.
  */
 export const PublishTopic = publishTopicDef.factory(
-  (topic: string, options: PublishTopicSpecOptions = {}) =>
+  (topic: MessagingTarget, options: PublishTopicSpecOptions = {}) =>
     publishTopicDef.decorate({ ...options, topic }),
 );
+
+/** The MQTT publishers of the process. */
+export interface MqttPublisherPool {
+  /**
+   * Declares the topic (template) of every `@PublishTopic` method to its connection, so the
+   * central application learns of the publishers at start. `MqttHost` calls it at bootstrap, after
+   * the connections open.
+   * @throws {DeveloperError} `leyyo.mqtt.not-found`, `leyyo.core.messaging.not-allowed`.
+   */
+  declare(): void;
+}
+
+class MqttPublisherPoolImpl implements MqttPublisherPool {
+  declare(): void {
+    for (const cls of registry.classesBy(publisherDef)) {
+      const [host] = registry.decoratorsOf(cls, { def: publisherDef });
+      const mqtt = mqtts.get((host?.options as MqttPublisherOptions | undefined)?.mqtt);
+      for (const entry of registry.decoratorsOf(cls, { def: publishTopicDef })) {
+        mqtt.declare((entry.options as PublishTopicSpec).topic);
+      }
+    }
+  }
+}
+
+/** The MQTT publishers of the process. */
+export const mqttPublishers: MqttPublisherPool = new MqttPublisherPoolImpl();
 
 /**
  * The body of a `@PublishTopic` method, replaced by `@MqttPublisher`; it takes the method's arguments,
@@ -165,12 +195,13 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
   for (const entry of entries) {
     const member = entry.member ?? '';
     const { topic, ...spec } = entry.options as PublishTopicSpec;
+    const template = messagingPolicyTool.nameOf(topic);
     const [input] =
       inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
     const type = (input?.options as IoOptions | undefined)?.type;
     Object.defineProperty(proto, member, {
       value: async (data: unknown, call: PublishTopicOptions = {}): Promise<void> => {
-        await mqtts.get(options.mqtt).publish(mqttTopic.fill(topic, call.params), {
+        await mqtts.get(options.mqtt).publish(mqttTopic.fill(template, call.params), {
           ...spec,
           template: topic,
           data: type === undefined ? data : parseInput(data, type),

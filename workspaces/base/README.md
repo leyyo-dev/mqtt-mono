@@ -148,6 +148,29 @@ the observed ones only when used since.
 await mqtt.subscribe({ filters: 'devices/+/telemetry', reason: 'stores the readings', handler });
 ```
 
+Every place that takes a filter or a topic also takes its policy (`MessagingPolicy` of
+`@leyyo/core`, section 7.2 of `docs/hooks.md` of leyyo/common-mono): `subscribe`, `@OnTopic`,
+`publish` (the topic or its `template`), `@PublishTopic`, `declare` and `clearRetained`. A
+policy's `target` is the filter or the template (`devices/{deviceId}/commands`), kept by its owner
+in its types package; the endpoints carry it as `policy`. A subscriber outside the policy's
+readers is refused (`leyyo.core.messaging.not-allowed`); so is a publisher declared outside its
+writers: `declare(target)` reports a publisher before its first message, and `MqttHost` declares
+every `@PublishTopic` at bootstrap (`mqttPublishers.declare()`). A publish outside the writers is
+warned about once and still goes. A publish to a concrete topic given by its policy is reported by
+the policy's target instead of `(direct)`:
+
+```ts
+const DeviceCommands: MessagingPolicy = {
+  target: 'devices/{deviceId}/commands',
+  owner: 'device-service',
+  access: { writers: ['fleet-service'] },
+};
+await mqtt.publish(mqttTopic.fill(DeviceCommands.target, { deviceId }), {
+  data,
+  template: DeviceCommands,
+});
+```
+
 A hook is attached at three levels (section 1.1 of `docs/hooks.md` of leyyo/common-mono):
 `sourceHooks.hook(h)` of `@leyyo/core` for every data source of the process, `mqtts.hook(h)` for
 every mqtt connection, and `.hook(h)` of a setup for that connection only. A connection with

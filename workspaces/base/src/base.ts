@@ -5,9 +5,13 @@ import {
   logger,
   messaging,
   messagingHookTool,
+  messagingPolicyTool,
   sourceHookTool,
   sourceSettings,
   type HookSet,
+  type MessagingEndpointInput,
+  type MessagingPolicy,
+  type MessagingTarget,
   type SourceSettings,
 } from '@leyyo/core';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
@@ -67,10 +71,12 @@ export interface MqttPublishInput<D = unknown> {
    */
   readonly headers?: Readonly<Record<string, string>>;
   /**
-   * The template the topic was filled from (`devices/{deviceId}/commands`); the metrics label the
-   * message with it, never with the filled topic. `@PublishTopic` gives it; `(direct)` when left out.
+   * The template the topic was filled from (`devices/{deviceId}/commands`), by itself or by its
+   * policy (`MessagingPolicy` of `@leyyo/core`); the metrics and the endpoints label the message
+   * with it, never with the filled topic. `@PublishTopic` gives it; `(direct)` when left out (or
+   * the policy's target when the topic was given by its policy).
    */
-  readonly template?: string;
+  readonly template?: MessagingTarget;
 }
 
 /** A received message. */
@@ -93,8 +99,12 @@ export interface MqttMessage<D = unknown> {
 
 /** A subscriber: the filters and what it does with each message. */
 export interface MqttSubscribeOptions<D = unknown> {
-  /** Filters, where `+` stands for one segment and `#` for the last ones. */
-  readonly filters: string | readonly string[];
+  /**
+   * Filters, where `+` stands for one segment and `#` for the last ones, by themselves or by their
+   * policy (`MessagingPolicy` of `@leyyo/core`, its `target` the filter); a service outside a
+   * policy's readers is refused.
+   */
+  readonly filters: MessagingTarget | readonly MessagingTarget[];
   /** The highest QoS to receive with; 1 by default. */
   readonly qos?: MqttQos;
   /**
@@ -396,31 +406,62 @@ export abstract class MqttBase<
   }
 
   /**
-   * Publishes one message to a topic.
+   * Publishes one message to a topic. The topic (or the template) may be given by its policy
+   * (`MessagingPolicy` of `@leyyo/core`); a service outside its writers is warned about once, the
+   * message still goes.
    * @throws {DeveloperError} `leyyo.mqtt.invalid-topic`, `leyyo.mqtt.reserved-header`,
    * `leyyo.mqtt.no-properties`, `leyyo.mqtt.invalid-data`, `leyyo.mqtt.invalid-data-version`.
    * @throws {MqttMessageTooLargeError} When the message is over the limit of the server.
    * @throws {MqttUnavailableError} When the server does not take it.
    */
-  async publish<D>(topic: string, input: MqttPublishInput<D>): Promise<void> {
-    mqttTopic.assertTopic(topic);
-    if (input.template !== undefined) {
-      mqttTopic.assertTopic(input.template);
+  async publish<D>(topic: MessagingTarget, input: MqttPublishInput<D>): Promise<void> {
+    const name = typeof topic === 'string' ? topic : topic.target;
+    mqttTopic.assertTopic(name);
+    const { template } = input;
+    // The reported target: the template, else the policy of a concrete topic, else `(direct)`.
+    const reported = template ?? (typeof topic === 'string' ? undefined : topic);
+    const target =
+      reported === undefined
+        ? DIRECT_TOPIC
+        : typeof reported === 'string'
+          ? reported
+          : reported.target;
+    if (template !== undefined) {
+      mqttTopic.assertTopic(target);
+    }
+    if (typeof reported === 'object') {
+      messagingPolicyTool.warnUsed('mqtt', reported, 'writer');
     }
     const message = this._wire(input);
-    await this._run('publish', () => this.send(this._wirePrefix() + topic, message));
-    mqttMetrics.published(this.name, input.template ?? DIRECT_TOPIC);
-    this._writerOf(input.template)();
+    await this._run('publish', () => this.send(this._wirePrefix() + name, message));
+    mqttMetrics.published(this.name, target);
+    this._writerOf(target, reported)();
   }
 
   /**
-   * Removes the retained message of a topic: an empty retained message, which the broker does not
-   * deliver.
+   * Declares that the service publishes to a topic or a template (`devices/{deviceId}/commands`),
+   * by itself or by its policy, before its first message: the central application learns of the
+   * publisher at start (`@PublishTopic` does it at bootstrap).
+   * @throws {DeveloperError} `leyyo.mqtt.invalid-topic`, and `leyyo.core.messaging.not-allowed`
+   * when the service is not among the writers of the policy.
+   */
+  declare(topic: MessagingTarget): void {
+    const name = messagingPolicyTool.nameOf(topic);
+    mqttTopic.assertTopic(name);
+    messagingPolicyTool.checkDeclared('mqtt', topic, 'writer');
+    messagingHookTool.declared(mqttHooks, this._writerEndpoint(name, topic));
+  }
+
+  /**
+   * Removes the retained message of a topic (by itself or by its policy): an empty retained
+   * message, which the broker does not deliver.
    * @throws {DeveloperError} `leyyo.mqtt.invalid-topic`.
    * @throws {MqttUnavailableError} When the server does not take it.
    */
-  async clearRetained(topic: string): Promise<void> {
+  async clearRetained(target: MessagingTarget): Promise<void> {
+    const topic = messagingPolicyTool.nameOf(target);
     mqttTopic.assertTopic(topic);
+    messagingPolicyTool.warnUsed('mqtt', target, 'writer');
     const message: MqttWireOutgoing = {
       payload: Buffer.alloc(0),
       qos: 1,
@@ -432,14 +473,18 @@ export abstract class MqttBase<
   }
 
   /**
-   * Starts a subscriber of filters.
+   * Starts a subscriber of filters, given by themselves or by their policy.
    * @throws {DeveloperError} `leyyo.mqtt.no-filters`, `leyyo.mqtt.invalid-filter`,
+   * `leyyo.core.messaging.not-allowed` for a policy whose readers leave the service out,
    * `leyyo.mqtt.invalid-group`, `leyyo.mqtt.duplicate-filter` for a filter another subscriber of
    * the connection has.
    * @throws {MqttUnavailableError} When the server does not take it.
    */
   async subscribe<D>(options: MqttSubscribeOptions<D>): Promise<MqttSubscription> {
-    const filters = typeof options.filters === 'string' ? [options.filters] : [...options.filters];
+    const targets: readonly MessagingTarget[] = Array.isArray(options.filters)
+      ? (options.filters as readonly MessagingTarget[])
+      : [options.filters as MessagingTarget];
+    const filters = targets.map((t) => messagingPolicyTool.nameOf(t));
     if (filters.length === 0) {
       throw new DeveloperError(
         'leyyo.mqtt.no-filters',
@@ -453,6 +498,9 @@ export abstract class MqttBase<
     }
     filters.forEach((f) => {
       mqttTopic.assertFilter(f);
+    });
+    targets.forEach((t) => {
+      messagingPolicyTool.checkDeclared('mqtt', t, 'reader');
     });
     const { group } = options;
     if (group !== undefined && !NAME.test(group)) {
@@ -487,7 +535,9 @@ export abstract class MqttBase<
     // The endpoints of the subscriber, reported to the hooks (`docs/hooks.md`, section 7): the
     // filters as given, never the topics received, which may name a device.
     const readers = new Map<string, () => void>();
-    for (const filter of filters) {
+    targets.forEach((t) => {
+      const filter = messagingPolicyTool.nameOf(t);
+      const policy = messagingPolicyTool.policyOf(t);
       const endpoint = {
         area: 'mqtt',
         tech: this.tech,
@@ -499,11 +549,12 @@ export abstract class MqttBase<
         mode: group === undefined ? 'broadcast' : 'shared',
         ...(options.reason === undefined ? {} : { reason: options.reason }),
         details: { qos },
+        ...(policy === undefined ? {} : { policy }),
         own: this._mqttHooks,
       } as const;
       messagingHookTool.declared(mqttHooks, endpoint);
       readers.set(filter, messagingHookTool.observer(mqttHooks, endpoint));
-    }
+    });
     const running: Running = {
       id: this._nextId(),
       filters,
@@ -588,25 +639,36 @@ export abstract class MqttBase<
 
   /**
    * The marker of the publisher side of a topic template, made on its first publish. The template
-   * (`devices/{deviceId}/commands`) is reported, never the filled topic, which may name a device;
-   * a publish without one is reported once per connection as `DIRECT_TOPIC`.
+   * (`devices/{deviceId}/commands`) or the target of a topic's policy is reported, never the filled
+   * topic, which may name a device; a publish without either is reported once per connection as
+   * `DIRECT_TOPIC`.
    */
-  private _writerOf(template: string | undefined): () => void {
-    const target = template ?? DIRECT_TOPIC;
+  private _writerOf(target: string, reported: MessagingTarget | undefined): () => void {
     let marker = this._mqttWriters.get(target);
     if (marker === undefined) {
-      marker = messagingHookTool.observer(mqttHooks, {
-        area: 'mqtt',
-        tech: this.tech,
-        source: this.name,
-        role: 'writer',
-        target,
-        ...(template === undefined ? {} : { isPattern: template.includes('{') }),
-        own: this._mqttHooks,
-      });
+      marker = messagingHookTool.observer(mqttHooks, this._writerEndpoint(target, reported));
       this._mqttWriters.set(target, marker);
     }
     return marker;
+  }
+
+  /** The endpoint of the publisher side of a target; `reported` is `undefined` for `(direct)`. */
+  private _writerEndpoint(
+    target: string,
+    reported: MessagingTarget | undefined,
+  ): MessagingEndpointInput {
+    const policy: MessagingPolicy | undefined =
+      reported === undefined ? undefined : messagingPolicyTool.policyOf(reported);
+    return {
+      area: 'mqtt',
+      tech: this.tech,
+      source: this.name,
+      role: 'writer',
+      target,
+      ...(reported === undefined ? {} : { isPattern: target.includes('{') }),
+      ...(policy === undefined ? {} : { policy }),
+      own: this._mqttHooks,
+    };
   }
 
   /** The prefix of the topics on the wire, with its `/`; empty without one. */

@@ -4,12 +4,14 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  messagingPolicyTool,
   registry,
   stereotypes,
   token,
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  type MessagingTarget,
   testResets,
 } from '@leyyo/core';
 import type { MqttMessage, MqttQos, MqttSubscription } from './base.ts';
@@ -38,7 +40,7 @@ export interface OnTopicOptions {
 
 /** What `@OnTopic` keeps. */
 interface OnTopicSpec extends OnTopicOptions {
-  readonly filters: readonly string[];
+  readonly filters: readonly MessagingTarget[];
 }
 
 /** The message a subscriber method handles: `ctx.get(MQTT_MESSAGE)` for its topic and headers. */
@@ -79,7 +81,7 @@ const onTopicDef = builtin(FQN.of('OnTopic'), () =>
         });
       }
       filters.forEach((f) => {
-        mqttTopic.assertFilter(f);
+        mqttTopic.assertFilter(messagingPolicyTool.nameOf(f));
       });
     },
   }),
@@ -104,13 +106,16 @@ export const MqttSubscriber = subscriberDef.factory((options?: MqttSubscriberOpt
 /**
  * A method of an `@MqttSubscriber` that handles the messages of filters (`devices/+/telemetry`,
  * `alerts/#`). The data goes through `@Input` first; data that does not pass it is logged and
- * dropped.
+ * dropped. A filter may be given by its policy (`MessagingPolicy` of `@leyyo/core`, its `target`
+ * the filter): `@OnTopic(DeviceTelemetry)`; a service outside its readers is refused at bootstrap.
  */
 export const OnTopic = onTopicDef.factory(
-  (filters: string | readonly string[], options: OnTopicOptions = {}) =>
+  (filters: MessagingTarget | readonly MessagingTarget[], options: OnTopicOptions = {}) =>
     onTopicDef.decorate({
       ...options,
-      filters: typeof filters === 'string' ? [filters] : [...filters],
+      filters: Array.isArray(filters)
+        ? [...(filters as readonly MessagingTarget[])]
+        : [filters as MessagingTarget],
     }),
 );
 
@@ -169,7 +174,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     for (const entry of registry.decoratorsOf(cls, { def: onTopicDef })) {
       const member = entry.member ?? '';
       const spec = entry.options as OnTopicSpec;
-      for (const filter of spec.filters) {
+      for (const target of spec.filters) {
+        const filter = messagingPolicyTool.nameOf(target);
         const other = owners.get(filter);
         if (other !== undefined) {
           throw new DeveloperError(

@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   messagingHookTool,
+  messagingPolicyTool,
   sourceHooks,
+  systemInfo,
   type HookTransport,
+  type MessagingPolicy,
   type MessagingEndpoint,
   type SourceClosed,
   type SourceOpened,
@@ -263,5 +266,71 @@ describe('[13.2] endpoints', () => {
     await telemetry.stop();
     await alerts.stop();
     await db.close();
+  });
+
+  it('[13.2.2] a filter or a template given by its policy: readers outside it are refused, the endpoints carry the policy, never a concrete topic', async () => {
+    const declared: MessagingEndpoint[] = [];
+    const observed: MessagingEndpoint[] = [];
+    mqtts.hook({
+      endpointDeclared: (e) => void declared.push(e),
+      endpointObserved: (e) => void observed.push(e),
+    });
+    const self = systemInfo.serviceName ?? 'unknown';
+    const closed: MessagingPolicy = {
+      target: 'alerts/+',
+      owner: 'alert-service',
+      access: { readers: ['alarm-service'], writers: [] },
+    };
+    const telemetry: MessagingPolicy = { target: 'devices/+/telemetry', owner: self };
+    const commands: MessagingPolicy = { target: 'devices/{deviceId}/commands', owner: self };
+    const reboot: MessagingPolicy = { target: 'fleet/reboot', owner: self, isSensitive: true };
+    const db = MqttMemory.create('policies').configure({}).attach();
+    await db.connect();
+    await expect(
+      db.subscribe({ filters: closed, handler: () => Promise.resolve() }),
+    ).rejects.toThrow(/not among the readers/);
+    expect(() => {
+      db.declare({ ...closed, target: 'alerts/fire' });
+    }).toThrow(/not among the writers/);
+    db.declare(commands);
+    const subscription = await db.subscribe({
+      filters: [telemetry],
+      handler: () => Promise.resolve(),
+    });
+    await db.publish('devices/ab12/telemetry', { data: { t: 21 } });
+    await db.publish('devices/ab12/commands', { data: { op: 'on' }, template: commands });
+    await db.publish(reboot, { data: {} });
+    await db.drain();
+    await settle();
+    expect(declared).toEqual([
+      expect.objectContaining({
+        role: 'writer',
+        target: 'devices/{deviceId}/commands',
+        isPattern: true,
+        policy: commands,
+      }),
+      expect.objectContaining({ role: 'reader', target: 'devices/+/telemetry', policy: telemetry }),
+    ]);
+    expect(observed).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'reader',
+          target: 'devices/+/telemetry',
+          policy: telemetry,
+        }),
+        expect.objectContaining({ role: 'writer', target: '(direct)' }),
+        expect.objectContaining({
+          role: 'writer',
+          target: 'devices/{deviceId}/commands',
+          policy: commands,
+        }),
+        expect.objectContaining({ role: 'writer', target: 'fleet/reboot', policy: reboot }),
+      ]),
+    );
+    expect(observed).toHaveLength(4);
+    expect(JSON.stringify([...declared, ...observed])).not.toMatch(/ab12/);
+    await subscription.stop();
+    await db.close();
+    messagingPolicyTool.$testReset();
   });
 });
