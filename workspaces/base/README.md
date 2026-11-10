@@ -144,11 +144,6 @@ publish (`role: 'writer'`), by the template of its topic (`devices/{deviceId}/co
 published are never reported, since a topic may name a device. Both are sent again every 7 days,
 the observed ones only when used since.
 
-`mqtt.endpoint-stats`: every 5 minutes, per filter of a subscriber and per template (or
-`(direct)`) of a publisher, what happened since the last stats (`done`, `failed`, `lastAt`); a
-failed handler run or an unreadable payload counts as `failed`, a publish the server refused too.
-Nothing is sent when nothing happened; MQTT has no dead letters and no lag.
-
 ```ts
 await mqtt.subscribe({ filters: 'devices/+/telemetry', reason: 'stores the readings', handler });
 ```

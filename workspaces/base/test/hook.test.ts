@@ -7,7 +7,6 @@ import {
   type HookTransport,
   type MessagingPolicy,
   type MessagingEndpoint,
-  type MessagingEndpointStats,
   type SourceClosed,
   type SourceOpened,
 } from '@leyyo/core';
@@ -333,55 +332,5 @@ describe('[13.2] endpoints', () => {
     await subscription.stop();
     await db.close();
     messagingPolicyTool.$testReset();
-  });
-
-  it('[13.2.3] the stats count what was handled, failed and written, by filter and template', async () => {
-    const stats: MessagingEndpointStats[] = [];
-    mqtts.hook({ endpointStats: (e) => void stats.push(e) });
-    const db = MqttMemory.create('stats').configure({}).attach();
-    await db.connect();
-    const subscription = await db.subscribe({
-      filters: 'devices/+/telemetry',
-      handler: (message) => {
-        const { t } = message.data as { t: number };
-        return t === 3 ? Promise.reject(new Error('broken reading')) : Promise.resolve();
-      },
-    });
-    for (const t of [1, 2, 3]) {
-      await db.publish(`devices/ab${String(t)}/telemetry`, {
-        data: { t },
-        template: 'devices/{deviceId}/telemetry',
-      });
-    }
-    await db.publish('alerts/fire', { data: {} });
-    await db.drain();
-    await messagingHookTool.$testStats();
-    await settle();
-    expect(stats).toHaveLength(3);
-    expect(stats).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          role: 'reader',
-          target: 'devices/+/telemetry',
-          kind: 'stats',
-          stats: expect.objectContaining({ done: 2, failed: 1, deadLettered: 0 }) as unknown,
-        }),
-        expect.objectContaining({
-          role: 'writer',
-          target: 'devices/{deviceId}/telemetry',
-          stats: expect.objectContaining({ done: 3, failed: 0 }) as unknown,
-        }),
-        expect.objectContaining({
-          role: 'writer',
-          target: '(direct)',
-          stats: expect.objectContaining({ done: 1, failed: 0 }) as unknown,
-        }),
-      ]),
-    );
-    expect(stats.every((s) => s.stats.lag === undefined)).toBe(true);
-    // The concrete topics, which may name a device, are never reported.
-    expect(JSON.stringify(stats)).not.toMatch(/ab1|ab2|ab3|alerts\/fire/);
-    await subscription.stop();
-    await db.close();
   });
 });

@@ -6,7 +6,6 @@ import {
   messaging,
   messagingHookTool,
   messagingPolicyTool,
-  type MessagingCounter,
   sourceHookTool,
   sourceSettings,
   type HookSet,
@@ -186,12 +185,6 @@ const CONTENT_TYPES: Readonly<Record<MqttFormat, string>> = {
 
 const log = logger.named('leyyo.mqtt');
 
-/** The marker and the counter of the publisher side of a target. */
-interface MqttWriter {
-  readonly mark: () => void;
-  readonly counter: MessagingCounter;
-}
-
 interface Running {
   /** The subscription identifier of MQTT 5, unique on the connection. */
   readonly id: number;
@@ -202,8 +195,6 @@ interface Running {
   readonly handler: (message: MqttMessage) => Promise<void>;
   /** The marker of each filter's endpoint, called with every message it matched. */
   readonly readers: ReadonlyMap<string, () => void>;
-  /** The counter of each filter's endpoint, for its stats. */
-  readonly counters: ReadonlyMap<string, MessagingCounter>;
   chain: Promise<void>;
 }
 
@@ -256,7 +247,7 @@ export abstract class MqttBase<
   /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
   private _mqttOpenedAt: number | undefined;
   /** The markers of the publisher side, one per topic template (`DIRECT_TOPIC` without one). */
-  private readonly _mqttWriters = new Map<string, MqttWriter>();
+  private readonly _mqttWriters = new Map<string, () => void>();
 
   /**
    * Takes the driver, the name, where the settings come from, what `.native(...)` gave and the
@@ -442,16 +433,9 @@ export abstract class MqttBase<
       messagingPolicyTool.warnUsed('mqtt', reported, 'writer');
     }
     const message = this._wire(input);
-    const writer = this._writerOf(target, reported);
-    try {
-      await this._run('publish', () => this.send(this._wirePrefix() + name, message));
-    } catch (e) {
-      writer.counter.failed();
-      throw e;
-    }
+    await this._run('publish', () => this.send(this._wirePrefix() + name, message));
     mqttMetrics.published(this.name, target);
-    writer.mark();
-    writer.counter.done();
+    this._writerOf(target, reported)();
   }
 
   /**
@@ -551,7 +535,6 @@ export abstract class MqttBase<
     // The endpoints of the subscriber, reported to the hooks (`docs/hooks.md`, section 7): the
     // filters as given, never the topics received, which may name a device.
     const readers = new Map<string, () => void>();
-    const counters = new Map<string, MessagingCounter>();
     targets.forEach((t) => {
       const filter = messagingPolicyTool.nameOf(t);
       const policy = messagingPolicyTool.policyOf(t);
@@ -571,7 +554,6 @@ export abstract class MqttBase<
       } as const;
       messagingHookTool.declared(mqttHooks, endpoint);
       readers.set(filter, messagingHookTool.observer(mqttHooks, endpoint));
-      counters.set(filter, messagingHookTool.counter(mqttHooks, endpoint));
     });
     const running: Running = {
       id: this._nextId(),
@@ -581,7 +563,6 @@ export abstract class MqttBase<
       format: options.format ?? 'json',
       handler: options.handler as (message: MqttMessage) => Promise<void>,
       readers,
-      counters,
       chain: Promise.resolve(),
     };
     // Added before the server knows it: a retained message may come before the call returns.
@@ -657,23 +638,18 @@ export abstract class MqttBase<
   protected abstract disconnect(): Promise<void>;
 
   /**
-   * The marker and the counter of the publisher side of a topic template, made on its first
-   * publish. The template
+   * The marker of the publisher side of a topic template, made on its first publish. The template
    * (`devices/{deviceId}/commands`) or the target of a topic's policy is reported, never the filled
    * topic, which may name a device; a publish without either is reported once per connection as
    * `DIRECT_TOPIC`.
    */
-  private _writerOf(target: string, reported: MessagingTarget | undefined): MqttWriter {
-    let writer = this._mqttWriters.get(target);
-    if (writer === undefined) {
-      const endpoint = this._writerEndpoint(target, reported);
-      writer = {
-        mark: messagingHookTool.observer(mqttHooks, endpoint),
-        counter: messagingHookTool.counter(mqttHooks, endpoint),
-      };
-      this._mqttWriters.set(target, writer);
+  private _writerOf(target: string, reported: MessagingTarget | undefined): () => void {
+    let marker = this._mqttWriters.get(target);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(mqttHooks, this._writerEndpoint(target, reported));
+      this._mqttWriters.set(target, marker);
     }
-    return writer;
+    return marker;
   }
 
   /** The endpoint of the publisher side of a target; `reported` is `undefined` for `(direct)`. */
@@ -842,7 +818,6 @@ export abstract class MqttBase<
     } catch (e) {
       log.error('an MQTT payload could not be read', e, { filter, format: running.format });
       mqttMetrics.received(this.name, filter, 'invalid');
-      running.counters.get(filter)?.failed();
       return;
     }
     const startedAt = performance.now();
@@ -873,12 +848,6 @@ export abstract class MqttBase<
       log.error('an MQTT message could not be handled', e, { filter });
     }
     mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
-    const counter = running.counters.get(filter);
-    if (result === 'ok') {
-      counter?.done();
-    } else {
-      counter?.failed();
-    }
   }
 
   private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
