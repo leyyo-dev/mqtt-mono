@@ -1,4 +1,15 @@
-import { Injectable, lazyRef, OnBootstrap, OnShutdown, packageGuard, provider } from '@leyyo/core';
+import {
+  connections,
+  Injectable,
+  lazyRef,
+  type Connection,
+  OnBootstrap,
+  OnShutdown,
+  packageGuard,
+  provider,
+} from '@leyyo/core';
+import type { MqttBase } from './base.ts';
+import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { MqttBrokerProvider } from './broker.ts';
 import { mqttMetrics } from './metrics.ts';
 import { mqtts, type MqttPoolImpl } from './pool.ts';
@@ -42,13 +53,25 @@ export class MqttBrokerHost {
 export class MqttHost {
   /**
    * Opens every attached connection, registers their health checks, declares the publishers, then
-   * subscribes the subscribers.
+   * subscribes the subscribers. A required connection that fails stops the start; an optional one
+   * (`.optional()`) is tried again in the background, and its subscribers subscribe once it is
+   * back.
    * @throws {DeveloperError} the checks of `mqttPublishers.declare` and `mqttSubscribers.mount`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
     mqttPool.verify();
-    await Promise.all(mqttPool.list().map((c) => c.connect()));
+    await Promise.all(
+      mqttPool.list().map((m) =>
+        connections.open({
+          area: 'mqtt',
+          name: m.name,
+          open: () => m.connect(),
+          probe: () => this._probe(m),
+          unavailable: () => new MqttUnavailableError({ mqtt: m.name, op: 'down' }),
+        }),
+      ),
+    );
     await this._attachInfra();
     mqttPublishers.declare();
     await mqttSubscribers.mount();
@@ -57,6 +80,7 @@ export class MqttHost {
   /** Stops the subscribers, then closes every connection; one that fails to close keeps no other open. */
   @OnShutdown()
   async close(): Promise<void> {
+    connections.stop('mqtt');
     await mqttSubscribers.stop();
     await Promise.allSettled(mqttPool.list().map((c) => c.close()));
   }
@@ -74,9 +98,31 @@ export class MqttHost {
     for (const connection of mqttPool.list()) {
       const name = `mqtt-${connection.name}`;
       if (!checked.has(name)) {
-        infra.health.register({ name, critical: false, check: () => connection.ping() });
+        infra.health.register({
+          name,
+          critical: false,
+          ...this._connectionOf(connection.name),
+          check: () => connection.ping(),
+        });
         checked.add(name);
       }
     }
+  }
+
+  /**
+   * Tells whether a connection known to be down is back; once it is, the subscribers that waited
+   * for it subscribe.
+   */
+  private async _probe(mqtt: MqttBase): Promise<void> {
+    await (mqtt.isConnected ? mqtt.ping() : mqtt.connect());
+    // Up before the subscribers subscribe, or their calls would fail at once again.
+    connections.find('mqtt', mqtt.name)?.report();
+    await mqttSubscribers.mountWaiting(mqtt.name);
+  }
+
+  /** The state of a connection for its health check, once it was opened. */
+  private _connectionOf(name: string): { connection?: Connection } {
+    const connection = connections.find('mqtt', name);
+    return connection === undefined ? {} : { connection };
   }
 }

@@ -1,9 +1,11 @@
 import {
   builtin,
   compileHandler,
+  connections,
   defineEndpoint,
   defineHost,
   DeveloperError,
+  logger,
   messagingPolicyTool,
   registry,
   stereotypes,
@@ -14,11 +16,21 @@ import {
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
-import type { MqttMessage, MqttQos, MqttSubscription } from './base.ts';
+import type { MqttMessage, MqttQos, MqttSubscribeOptions, MqttSubscription } from './base.ts';
+import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts } from './pool.ts';
 import { mqttTopic } from './topic.ts';
 import { FQN } from './fqn.ts';
+
+const log = logger.named('leyyo.mqtt.subscribers');
+
+/** A subscriber method of an optional connection that is down, subscribed once it is back. */
+interface WaitingSubscriber {
+  readonly cls: AnyClass;
+  readonly connection: string;
+  readonly options: MqttSubscribeOptions;
+}
 
 /** Options of `@MqttSubscriber`; they hold for every topic of the class. */
 export interface MqttSubscriberOptions {
@@ -134,16 +146,23 @@ export interface MqttSubscriberPool {
    * `subscribe` and of `compileHandler`.
    */
   mount(options?: MqttSubscriberMountOptions): Promise<void>;
+  /**
+   * Subscribes the subscribers of an optional connection that was down when they were mounted;
+   * `MqttHost` calls it once the connection is back. A subscriber whose connection is still down
+   * keeps waiting.
+   */
+  mountWaiting(connection: string): Promise<void>;
   /** Stops every subscription; `MqttHost` calls it at shutdown, before the connections close. */
   stop(): Promise<void>;
   /** The running subscriptions, one per `@OnTopic` method. */
   list(): MqttSubscription[];
-  /** Only for tests: forgets the subscriptions without stopping them. */
+  /** Only for tests: forgets the subscriptions and the waiting subscribers without stopping them. */
   $testReset(): void;
 }
 
 class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   private readonly _subscriptions: MqttSubscription[] = [];
+  private readonly _waiting: WaitingSubscriber[] = [];
 
   async mount(options: MqttSubscriberMountOptions = {}): Promise<void> {
     const { subscribers = registry.classesBy(subscriberDef), ...compile } = options;
@@ -152,7 +171,28 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     }
   }
 
+  async mountWaiting(connection: string): Promise<void> {
+    for (const entry of this._waiting.filter((w) => w.connection === connection)) {
+      try {
+        const subscription = await mqtts.get(connection).subscribe(entry.options);
+        this._waiting.splice(this._waiting.indexOf(entry), 1);
+        this._subscriptions.push(subscription);
+      } catch (e) {
+        if (this._isDown(connection, e)) {
+          // Down again: the connection is tried again in the background and comes back here.
+          return;
+        }
+        this._waiting.splice(this._waiting.indexOf(entry), 1);
+        log.error('an MQTT subscriber could not subscribe', e, {
+          mqtt: connection,
+          subscriber: entry.cls.name,
+        });
+      }
+    }
+  }
+
   async stop(): Promise<void> {
+    this._waiting.length = 0;
     const running = this._subscriptions.splice(0);
     await Promise.allSettled(running.map((s) => s.stop()));
   }
@@ -163,12 +203,22 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
 
   $testReset(): void {
     this._subscriptions.length = 0;
+    this._waiting.length = 0;
+  }
+
+  /** Whether the error is of an optional connection that is down; its subscribers wait for it then. */
+  private _isDown(connection: string, e: unknown): boolean {
+    const state = connections.find('mqtt', connection);
+    return e instanceof MqttUnavailableError && state !== undefined && !state.isRequired;
   }
 
   private async _subscribe(cls: AnyClass, compile: CompileOptions): Promise<MqttSubscription[]> {
     const [host] = registry.decoratorsOf(cls, { def: subscriberDef });
     const options = (host?.options as MqttSubscriberOptions | undefined) ?? {};
     const mqtt = mqtts.get(options.mqtt);
+    // The class listens on the connection (`usedBy` of /infra/ready).
+    const connection = connections.find('mqtt', mqtt.name);
+    connection?.use(cls.name);
     const owners = new Map<string, string>();
     const methods: { plan: HandlerPlan; spec: OnTopicSpec }[] = [];
     for (const entry of registry.decoratorsOf(cls, { def: onTopicDef })) {
@@ -198,13 +248,24 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     try {
       for (const { plan, spec } of methods) {
         const { filters, ...rest } = spec;
-        subscriptions.push(
-          await mqtt.subscribe({
-            ...rest,
-            filters,
-            handler: (message) => this._handle(plan, message),
-          }),
-        );
+        const entry: WaitingSubscriber = {
+          cls,
+          connection: mqtt.name,
+          options: { ...rest, filters, handler: (message) => this._handle(plan, message) },
+        };
+        // An optional connection that is down: the method subscribes once it is back.
+        if (connection !== undefined && !connection.isRequired && !connection.isUp) {
+          this._waiting.push(entry);
+          continue;
+        }
+        try {
+          subscriptions.push(await mqtt.subscribe(entry.options));
+        } catch (e) {
+          if (!this._isDown(mqtt.name, e)) {
+            throw e;
+          }
+          this._waiting.push(entry);
+        }
       }
     } catch (e) {
       await Promise.allSettled(subscriptions.map((s) => s.stop()));

@@ -1,5 +1,6 @@
 import {
   builtin,
+  connections,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -146,6 +147,8 @@ class MqttPublisherPoolImpl implements MqttPublisherPool {
     for (const cls of registry.classesBy(publisherDef)) {
       const [host] = registry.decoratorsOf(cls, { def: publisherDef });
       const mqtt = mqtts.get((host?.options as MqttPublisherOptions | undefined)?.mqtt);
+      // The class publishes to the connection (`usedBy` of /infra/ready).
+      connections.find('mqtt', mqtt.name)?.use(cls.name);
       for (const entry of registry.decoratorsOf(cls, { def: publishTopicDef })) {
         mqtt.declare((entry.options as PublishTopicSpec).topic);
       }

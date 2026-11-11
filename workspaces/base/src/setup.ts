@@ -1,5 +1,6 @@
 import {
   attachGuard,
+  connections,
   DeveloperError,
   HookSet,
   sourceSettings,
@@ -41,8 +42,8 @@ export interface MqttSetupLeyyo<D extends MqttBase> {
 }
 
 /**
- * The setup of an MQTT connection: `.configure(...)` (required), `.native(...)` (optional),
- * `.hook(...)` (optional), `.attach()`. Each method but `.hook(...)` is called at most once; a
+ * The setup of an MQTT connection: `.configure(...)` (required), `.native(...)`, `.optional()`
+ * and `.hook(...)` (optional), `.attach()`. Each method but `.hook(...)` is called at most once; a
  * setup is attached once, and one left without `.attach()` is attached at the start. `L` is the type of the library's own options.
  */
 export class MqttSetup<D extends MqttBase, O extends object, C extends object = O, L = never> {
@@ -53,6 +54,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
   private _native: { readonly value: L } | undefined;
   private _hooks: HookSet<MqttHook> | undefined;
   private _isUsed = false;
+  private _isOptional = false;
   private _leyyo: MqttSetupLeyyo<D> | undefined;
 
   /**
@@ -99,6 +101,21 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
     this._assertOpen();
     this._assertOnce(this._native, 'native');
     this._native = { value: options };
+    return this;
+  }
+
+  /**
+   * Makes the connection optional: the application starts without it. When it cannot open, it is
+   * logged once as down and tried again in the background; its publishes fail at once with
+   * `MqttUnavailableError` until it is back, and its subscribers subscribe once it is back. Every
+   * connection is required otherwise.
+   * @throws {DeveloperError} `leyyo.mqtt.repeated-option`, `leyyo.mqtt.attached`.
+   */
+  optional(): this {
+    this._assertOpen();
+    this._assertOnce(this._isOptional ? true : undefined, 'optional');
+    this._isOptional = true;
+    connections.markOptional('mqtt', this._name);
     return this;
   }
 

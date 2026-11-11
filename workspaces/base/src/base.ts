@@ -1,6 +1,7 @@
 import {
   asl,
   BaseError,
+  connections,
   DeveloperError,
   logger,
   messaging,
@@ -969,17 +970,28 @@ export abstract class MqttBase<
     mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
   }
 
+  /**
+   * Runs a call of the connection: an optional connection known to be down fails at once (not the
+   * ping, which tells whether it is back), and the result of the call tells its state
+   * (`connections` of `@leyyo/core`).
+   */
   private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
-    if (!this.isConnected) {
-      throw new MqttUnavailableError({ mqtt: this.name, op });
+    const connection = connections.find('mqtt', this.name);
+    if (op !== 'ping') {
+      connection?.assertUp();
     }
     try {
-      return await call();
-    } catch (e) {
-      if (e instanceof BaseError) {
-        throw e;
+      if (!this.isConnected) {
+        throw new MqttUnavailableError({ mqtt: this.name, op });
       }
-      throw MqttUnavailableError.from(e, { mqtt: this.name, op });
+      const result = await call();
+      connection?.report();
+      return result;
+    } catch (e) {
+      const error =
+        e instanceof BaseError ? e : MqttUnavailableError.from(e, { mqtt: this.name, op });
+      connection?.report(error);
+      throw error;
     }
   }
 }

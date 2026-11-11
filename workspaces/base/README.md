@@ -207,6 +207,21 @@ A hook runs after the work and is never awaited by it; a failing hook is logged 
 never fails `connect` or `close`. Nothing is built while no hook is attached. Only the application
 attaches.
 
+## Optional connections
+
+Every connection is required: one that cannot open at bootstrap stops the start. A connection
+the application can run without says so where it is defined:
+
+```ts
+MqttJs.named('devices').configure(MQTT_JS_CONFIG).optional();
+```
+
+When it cannot open, it is logged once as down (`connections` of `@leyyo/core`) and tried again
+in the background; its publishes fail at once with `MqttUnavailableError` until it is back, logged
+once too. A call that fails with `MqttUnavailableError` marks it down the same way. Its
+subscribers do not stop the start: they subscribe once the connection is back. Its health check
+shows `required: false`, and `usedBy` lists its `@MqttSubscriber` and `@MqttPublisher` classes.
+
 ## Health and metrics
 
 When the application has imported `@leyyo/app-infra`, `MqttHost` gives every connection a
