@@ -15,6 +15,7 @@ import {
   type MessagingReaderCommand,
   type MessagingTarget,
   type SourceSettings,
+  propagation,
 } from '@leyyo/core';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
@@ -855,18 +856,21 @@ export abstract class MqttBase<
     }
     const format = input.format ?? 'json';
     const correlationId = asl.correlationId;
+    const headers: Record<string, string> = {};
+    if (this.hasProperties) {
+      Object.assign(headers, own, {
+        'data-version': String(dataVersion),
+        ...(correlationId === undefined ? {} : { 'correlation-id': correlationId }),
+      });
+      // The context fields marked `propagate`, in the W3C `baggage` property, after own entries.
+      propagation.toHeaders(headers);
+    }
     return {
       payload: this._payload(input.data, format),
       qos: input.qos ?? 1,
       retain: input.retain ?? false,
       contentType: CONTENT_TYPES[format],
-      headers: this.hasProperties
-        ? {
-            ...own,
-            'data-version': String(dataVersion),
-            ...(correlationId === undefined ? {} : { 'correlation-id': correlationId }),
-          }
-        : {},
+      headers,
     };
   }
 
@@ -952,6 +956,8 @@ export abstract class MqttBase<
             isRetained: wire.isRetained,
             isDuplicate: wire.isDuplicate,
           });
+          // The fields the publisher propagated (W3C baggage), through their rules.
+          propagation.fromHeaders(wire.headers);
           return running.handler(message);
         },
         correlationId === undefined ? {} : { correlationId },

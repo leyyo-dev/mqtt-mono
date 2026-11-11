@@ -63,8 +63,10 @@ await devices.subscribe({
 - QoS is 1 by default. A received message is acknowledged once its handlers ran, also when one
   failed (logged); messages of one subscription are handled one after the other.
 - `retain: true` keeps the message for new subscribers; `clearRetained(topic)` removes it.
-- On MQTT 5 the correlation id, the data version and own headers travel as user properties. On
-  MQTT 3.1.1 (`hasProperties` false) nothing travels and own headers are refused.
+- On MQTT 5 the correlation id, the data version, own headers and the context fields marked
+  `propagate` (the W3C `baggage` property, `propagation` of `@leyyo/core`, as on a broker) travel
+  as user properties, and the subscriber's context takes them back. On MQTT 3.1.1
+  (`hasProperties` false) nothing travels and own headers are refused.
 - Every message runs in an `event` context: `messaging.system` is `mqtt`, `messaging.destination`
   the filter that matched, `messaging.group` the shared group; `mqttCall` holds the topic (marked
   personal data), the QoS and the retained and duplicate flags.

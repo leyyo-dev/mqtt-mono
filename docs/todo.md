@@ -15,7 +15,5 @@
   several pods need `aedes-persistence-redis` and `mqemitter-redis`, on `@leyyo/cache-redis`.
 - [6][nth] **A connection inside the broker**: services in the same process as the broker connect
   over TCP today; a driver on the broker's own `publish` / `subscribe` would skip the socket.
-- [7][mid] **Propagated context fields**: carry the context fields marked `propagate` as user
-  properties, like the correlation id (together with leyyo/broker-mono and leyyo/pubsub-mono).
 - [8][low] **Instances by token**: `@MqttSubscriber({ mqtt })` and `@MqttPublisher({ mqtt })` take
   a name; a DI token and the instance are the other forms of `prv.6.3`.

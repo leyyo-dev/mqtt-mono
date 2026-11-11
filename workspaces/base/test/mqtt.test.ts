@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { logger, messaging } from '@leyyo/core';
+import { asl, defineAslRules, logger, messaging } from '@leyyo/core';
 import { mqtts } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
@@ -143,5 +143,30 @@ describe('[5.3] publishing', () => {
     await expect(mqtt.publish('orders/order-created', { data: 1, dataVersion: 0 })).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.mqtt.invalid-data-version' }),
     );
+  });
+});
+
+describe('[5.4] propagation', () => {
+  it('[5.4.1] the propagated context fields reach the subscriber, in the baggage property', async () => {
+    const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Tenant', {
+      tenantId: { type: 'text', propagate: true },
+    });
+    const mqtt = await open();
+    const seen: (string | undefined)[] = [];
+    await mqtt.subscribe({
+      filters: 'tenants/tenant-seen',
+      handler: () => {
+        seen.push(tenant.tenantId);
+        return Promise.resolve();
+      },
+    });
+    await asl.run('test', async () => {
+      tenant.set('tenantId', 't-9');
+      await mqtt.publish('tenants/tenant-seen', { data: 1 });
+    });
+    await mqtt.drain();
+    expect(seen).toEqual(['t-9']);
+    const [sent] = mqtt.native.published.get('tenants/tenant-seen') ?? [];
+    expect(sent?.headers['baggage']).toBe('test.mqtt.Tenant.tenantId=%22t-9%22');
   });
 });
