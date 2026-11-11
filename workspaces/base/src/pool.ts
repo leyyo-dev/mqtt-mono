@@ -133,7 +133,7 @@ export class MqttPoolImpl implements MqttPool {
 export const mqtts: MqttPool = new MqttPoolImpl();
 
 // The subscribers of every connection take the pause and resume of the hub, when
-// MESSAGING_COMMANDS names `mqtt` (leyyo/common-mono `docs/hooks.md`, section 7.4).
+// HUB_MESSAGING_COMMANDS (of `@leyyo/app-hub`) names `mqtt` (leyyo/common-mono `docs/hooks.md`, section 7.4).
 messagingCommandTool.register('mqtt', {
   pause: async (command) => {
     await Promise.all(mqtts.list().map((m) => m.$leyyo.pauseReaders(command)));
