@@ -30,7 +30,8 @@ MQTT client connections are data sources (the leyyo `dsr` rule). A driver packag
 connection (`MqttJs` of `@leyyo/mqtt-js`, `MqttAws` of `@leyyo/mqtt-aws`), each extending
 `MqttBase`; `MqttHost` opens every attached connection at bootstrap and closes it at shutdown.
 In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the connections open and the
-publishers are declared, but no subscriber is subscribed.
+publishers are declared, but no subscriber is subscribed; the in-process broker of
+`@leyyo/mqtt-aedes` still listens, so the process's own connections reach it.
 The pool finds them by name: `mqtts.get('devices')`, `main` without a name (`MQTT_DEFAULT_NAME`).
 
 ```ts

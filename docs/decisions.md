@@ -44,3 +44,10 @@ every driver has them. Secrets of the driver's config go out as HMAC digests; no
 without a hook; a hook never fails the work. Only the clients (`MqttBase`); the in-process broker of
 `@leyyo/mqtt-aedes` is a provider and has no hook. `closed` is sent only for a connection that
 opened.
+
+## 2026-11-12: the in-process broker in a task run
+
+In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) `MqttHost` subscribes no subscriber,
+but the in-process broker of `@leyyo/mqtt-aedes` (`MqttBrokerHost`) still listens (the user's
+decision): the process's own connections may point at it, and a task that publishes would fail
+without it.
