@@ -29,6 +29,8 @@ npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-js
 MQTT client connections are data sources (the leyyo `dsr` rule). A driver package gives the
 connection (`MqttJs` of `@leyyo/mqtt-js`, `MqttAws` of `@leyyo/mqtt-aws`), each extending
 `MqttBase`; `MqttHost` opens every attached connection at bootstrap and closes it at shutdown.
+In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the connections open and the
+publishers are declared, but no subscriber is subscribed.
 The pool finds them by name: `mqtts.get('devices')`, `main` without a name (`MQTT_DEFAULT_NAME`).
 
 ```ts

@@ -7,6 +7,7 @@ import {
   OnShutdown,
   packageGuard,
   provider,
+  tasks,
 } from '@leyyo/core';
 import type { MqttBase } from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
@@ -55,7 +56,9 @@ export class MqttHost {
    * Opens every attached connection, registers their health checks, declares the publishers, then
    * subscribes the subscribers. A required connection that fails stops the start; an optional one
    * (`.optional()`) is tried again in the background, and its subscribers subscribe once it is
-   * back.
+   * back. In a task of `leyyo run` the subscribers are not mounted (`tasks.isTask`): the
+   * connections open and the publishers are declared, so the task may publish, but nothing takes
+   * messages.
    * @throws {DeveloperError} the checks of `mqttPublishers.declare` and `mqttSubscribers.mount`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
@@ -74,7 +77,9 @@ export class MqttHost {
     );
     await this._attachInfra();
     mqttPublishers.declare();
-    await mqttSubscribers.mount();
+    if (!tasks.isTask) {
+      await mqttSubscribers.mount();
+    }
   }
 
   /** Stops the subscribers, then closes every connection; one that fails to close keeps no other open. */
@@ -111,13 +116,15 @@ export class MqttHost {
 
   /**
    * Tells whether a connection known to be down is back; once it is, the subscribers that waited
-   * for it subscribe.
+   * for it subscribe (not in a task of `leyyo run`).
    */
   private async _probe(mqtt: MqttBase): Promise<void> {
     await (mqtt.isConnected ? mqtt.ping() : mqtt.connect());
     // Up before the subscribers subscribe, or their calls would fail at once again.
     connections.find('mqtt', mqtt.name)?.report();
-    await mqttSubscribers.mountWaiting(mqtt.name);
+    if (!tasks.isTask) {
+      await mqttSubscribers.mountWaiting(mqtt.name);
+    }
   }
 
   /** The state of a connection for its health check, once it was opened. */
