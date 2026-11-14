@@ -1,25 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { mqttSuite } from '@leyyo/mqtt/testing';
 import { MqttAws, MqttAwsAuthItems, type MqttAwsAuth } from '@leyyo/mqtt-aws';
 
 // The client of aws-crt against a server when MQTT_AWS_ENDPOINT is set; skipped otherwise. With
 // MQTT_AWS_AUTH=none, MQTT_AWS_PORT=1883 and MQTT_AWS_USERNAME / MQTT_AWS_PASSWORD it runs against a
 // plain MQTT 5 server (`my-mosquitto`); AWS IoT itself needs an account.
-const env = process.env;
-const endpoint = env['MQTT_AWS_ENDPOINT'];
-const auth = MqttAwsAuthItems.find((a) => a === env['MQTT_AWS_AUTH']) satisfies
-  MqttAwsAuth | undefined;
+const env = testTool.envOf('MQTT_AWS');
+const endpoint = env['endpoint'];
+const auth = MqttAwsAuthItems.find((a) => a === env['auth']) satisfies MqttAwsAuth | undefined;
 
 describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
   mqttSuite(2, async (prefix) => {
-    const port = env['MQTT_AWS_PORT'];
+    const port = env['port'];
     const mqtt = MqttAws.create(prefix)
       .configure({
         endpoint: endpoint ?? '',
         auth,
         port: port === undefined ? undefined : Number(port),
-        username: env['MQTT_AWS_USERNAME'],
-        password: env['MQTT_AWS_PASSWORD'],
+        username: env['username'],
+        password: env['password'],
       })
       .native({ disableMetrics: true })
       .attach();
@@ -30,14 +30,14 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
   describe('[2.4] reconnecting', () => {
     /** A connection of its own on the server of the run. */
     function create(name: string): MqttAws {
-      const port = env['MQTT_AWS_PORT'];
+      const port = env['port'];
       return MqttAws.create(name)
         .configure({
           endpoint: endpoint ?? '',
           auth,
           port: port === undefined ? undefined : Number(port),
-          username: env['MQTT_AWS_USERNAME'],
-          password: env['MQTT_AWS_PASSWORD'],
+          username: env['username'],
+          password: env['password'],
         })
         .native({ disableMetrics: true })
         .attach();

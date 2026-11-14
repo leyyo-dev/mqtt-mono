@@ -10,6 +10,7 @@ import {
   type SourceOpened,
   stereotypes,
 } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { MqttSubscriptionRefusedError, MqttUnavailableError, mqtts } from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
@@ -101,7 +102,7 @@ describe('[4.2] the server', () => {
     await mqtt.subscribe({
       filters: 'orders/order-created',
       handler: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await testTool.settle(30);
         events.push('handled');
       },
     });
@@ -278,7 +279,7 @@ describe('[4.5] hooks', () => {
       .attach();
     await mqtt.connect();
     await mqtt.close();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await testTool.settle(0);
     expect(opened[0]).toMatchObject({
       area: 'mqtt',
       tech: 'js',

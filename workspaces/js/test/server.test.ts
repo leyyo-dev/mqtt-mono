@@ -1,19 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { mqttSuite } from '@leyyo/mqtt/testing';
 import { MqttJs } from '@leyyo/mqtt-js';
 
 // Runs against a real server on MQTT 5 when MQTT_JS_URL is set (e.g. `mqtt://127.0.0.1:1883` of
 // `my-mosquitto`, with MQTT_JS_USERNAME and MQTT_JS_PASSWORD); skipped otherwise. Topics of a run
 // carry a domain of their own.
-const url = process.env['MQTT_JS_URL'];
+const env = testTool.envOf('MQTT_JS');
+const url = env['url'];
 
 describe.skipIf(url === undefined)('[3] mqtt.js on a server', () => {
   mqttSuite(3, async (prefix) => {
     const mqtt = MqttJs.create(prefix)
       .configure({
         url: url ?? '',
-        username: process.env['MQTT_JS_USERNAME'],
-        password: process.env['MQTT_JS_PASSWORD'],
+        username: env['username'],
+        password: env['password'],
       })
       .attach();
     await mqtt.connect();
@@ -26,8 +28,8 @@ describe.skipIf(url === undefined)('[3] mqtt.js on a server', () => {
       const mqtt = MqttJs.create(prefix)
         .configure({
           url: url ?? '',
-          username: process.env['MQTT_JS_USERNAME'],
-          password: process.env['MQTT_JS_PASSWORD'],
+          username: env['username'],
+          password: env['password'],
           reconnectPeriodMs: 60_000,
         })
         .attach();

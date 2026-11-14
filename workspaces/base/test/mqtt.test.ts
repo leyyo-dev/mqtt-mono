@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { asl, defineAslRules, logger, messaging } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
@@ -82,7 +83,7 @@ describe('[5.2] delivery', () => {
     await mqtt.subscribe<number>({
       filters: 'orders/order-created',
       handler: async (m) => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await testTool.settle(20);
         done.push(m.data);
       },
     });

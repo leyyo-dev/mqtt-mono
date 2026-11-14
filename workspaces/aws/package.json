@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt-aws",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "The AWS IoT Core driver of the Leyyo MQTT: the MQTT 5 client of aws-crt, with X.509, SigV4 over WebSocket and custom authorizers",
   "keywords": [
     "leyyo",
@@ -59,8 +59,9 @@
     "@leyyo/mqtt": "^0.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.195",
-    "@leyyo/mqtt": "*"
+    "@leyyo/core": "^4.1.221",
+    "@leyyo/mqtt": "*",
+    "@leyyo/test": "^0.1.10"
   },
   "dependencies": {
     "aws-crt": "^1.33.3"

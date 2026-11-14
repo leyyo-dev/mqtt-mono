@@ -102,6 +102,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   | `MQTT_JS_URL`, `MQTT_JS_USERNAME`, `MQTT_JS_PASSWORD`                    | `my-mosquitto`  |
   | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD` | `my-mosquitto`  |
 - The topics of a run start with a prefix of its own, so a shared server is fine.
+- The contract of every data source area (pool, setup, host, attach guard, optional connections,
+  health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in
+  `workspaces/base/test/contract.test.ts`, through the memory connection; the guard tests of
+  every package are `guardSuite(...)`. Waits, recording transports and the keys of a server suite
+  come from `testTool` of `@leyyo/core/testing`.
 - Every driver has a `config` describe: the main name reads `MQTT_{DRIVER}_*`, another name
   `MQTT_{DRIVER}_<NAME>_*`, and the aliases (`vi.stubEnv`, `config.load({ sources: [envSource()] })`,
   `$leyyo.options()`).

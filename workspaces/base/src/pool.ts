@@ -52,6 +52,11 @@ export interface MqttPool {
 export class MqttPoolImpl implements MqttPool {
   private readonly _connections = new Map<string, MqttBase>();
   private readonly _pending = new Set<object>();
+  /**
+   * Names of the health checks the host registered; a check is registered once per process.
+   * `$testReset` forgets them with the connections, so a test that resets the checks gets new ones.
+   */
+  readonly checked = new Set<string>();
 
   get(name = MQTT_DEFAULT_NAME): MqttBase {
     const found = this._connections.get(name);
@@ -82,6 +87,7 @@ export class MqttPoolImpl implements MqttPool {
   }
 
   $testReset(): void {
+    this.checked.clear();
     this._connections.clear();
     this._pending.clear();
     mqttHooks.$testReset();

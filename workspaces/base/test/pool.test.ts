@@ -19,42 +19,20 @@ describe('[3.1] pool', () => {
     expect(mqtts.find('other')).toBeUndefined();
     expect(mqtts.list()).toEqual([main, events]);
   });
-
-  it('[3.1.2] get throws for a missing name', () => {
-    expect(mqttTesting.codeOf(() => mqtts.get('other'))).toBe('leyyo.mqtt.not-found');
-  });
-
-  it('[3.1.3] refuses a second connection of the same name', () => {
-    MqttMemory.create('main').configure({}).attach();
-    expect(mqttTesting.codeOf(() => MqttMemory.create('main').configure({}).attach())).toBe(
-      'leyyo.mqtt.duplicate-name',
-    );
-  });
 });
 
 describe('[3.2] setup', () => {
-  it('[3.2.1] each setup method is called once and a setup is attached once', () => {
+  it('[3.2.1] each setup method is called once', () => {
     const setup = MqttMemory.create('a').configure({ prefix: 'dev' });
     expect(mqttTesting.codeOf(() => setup.configure({ prefix: 'prod' }))).toBe(
       'leyyo.mqtt.repeated-option',
     );
-    setup.attach();
-    expect(mqttTesting.codeOf(() => setup.attach())).toBe('leyyo.mqtt.attached');
   });
 
-  it('[3.2.2] checks the name and the prefix', () => {
-    expect(mqttTesting.codeOf(() => MqttMemory.create('Main').configure({}).attach())).toBe(
-      'leyyo.mqtt.invalid-name',
-    );
+  it('[3.2.2] checks the prefix', () => {
     expect(
       mqttTesting.codeOf(() => MqttMemory.create('b').configure({ prefix: 'a/b' }).attach()),
     ).toBe('leyyo.mqtt.invalid-prefix');
-  });
-
-  it('[3.2.3] .configure(...) is required', () => {
-    expect(mqttTesting.codeOf(() => MqttMemory.create('bare').attach())).toBe(
-      'leyyo.mqtt.missing-options',
-    );
   });
 
   it('[3.2.4] the memory connection has no config: a config source is refused', () => {
@@ -79,16 +57,6 @@ describe('[3.2] setup', () => {
 });
 
 describe('[3.3] host', () => {
-  it('[3.3.1] opens every connection at bootstrap and closes them at shutdown', async () => {
-    const one = MqttMemory.create('one').configure({}).attach();
-    const two = MqttMemory.create('two').configure({}).attach();
-    const host = new MqttHost();
-    await host.connect();
-    expect([one.isConnected, two.isConnected]).toEqual([true, true]);
-    await host.close();
-    expect([one.isConnected, two.isConnected]).toEqual([false, false]);
-  });
-
   it('[3.3.2] a setup left without attach() is attached at the bootstrap', async () => {
     MqttMemory.create('later').configure({});
     await new MqttHost().connect();

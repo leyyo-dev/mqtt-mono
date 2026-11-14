@@ -6,7 +6,6 @@ import {
   MqttHost,
   MqttPublisher,
   mqtts,
-  MqttSetup,
   MqttSubscriber,
   mqttSubscribers,
   MqttUnavailableError,
@@ -14,25 +13,8 @@ import {
   PublishTopic,
   publishedTopic,
 } from '@leyyo/mqtt';
-import { MqttMemory, mqttTesting, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
-
-/** A memory MQTT connection whose open fails while `failOpen` is set. */
-class FlakyMqtt extends MqttMemory {
-  failOpen: Error | undefined;
-
-  /** The setup of a flaky connection. */
-  static flaky(name: string): MqttSetup<FlakyMqtt, MqttMemoryOptions> {
-    return new MqttSetup<FlakyMqtt, MqttMemoryOptions>(
-      name,
-      (settings, n, _library, hooks) => new FlakyMqtt(n, settings, hooks),
-      undefined,
-    );
-  }
-
-  protected override open(): Promise<void> {
-    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
-  }
-}
+import { MqttMemory, mqttTesting } from '@leyyo/mqtt/testing';
+import { FlakyMqtt } from './fixtures/flaky.ts';
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -45,24 +27,6 @@ afterEach(async () => {
 });
 
 describe('[8.1] health checks', () => {
-  it('[8.1.1] every connection gets a non-critical check once @leyyo/app-infra is loaded', async () => {
-    mqttTesting.loadConfig();
-    const main = MqttMemory.create('main').configure({}).attach();
-    const host = new MqttHost();
-    await host.connect();
-    const report = await health.check();
-    expect(report.components['mqtt-main']).toMatchObject({ status: 'UP', critical: false });
-    await main.close();
-    await host.close();
-  });
-
-  it('[8.1.2] a required connection that cannot open stops the start', async () => {
-    mqttTesting.loadConfig();
-    const main = FlakyMqtt.flaky('main').configure({}).attach();
-    main.failOpen = new MqttUnavailableError({ mqtt: 'main', op: 'connect' });
-    await expect(new MqttHost().connect()).rejects.toBeInstanceOf(MqttUnavailableError);
-  });
-
   // Last: its subscriber and publisher stay in the registry, bound to the connection `devices`.
   it('[8.1.3] an optional connection that cannot open lets the start go on, fails fast, comes back and subscribes its subscribers', async () => {
     vi.useFakeTimers();
