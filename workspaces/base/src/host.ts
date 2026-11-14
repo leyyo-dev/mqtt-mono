@@ -82,12 +82,17 @@ export class MqttHost {
     }
   }
 
-  /** Stops the subscribers, then closes every connection; one that fails to close keeps no other open. */
+  /**
+   * Closes every connection, then forgets the subscribers; one that fails to close keeps no other
+   * open. The connections close first, without unsubscribing: a persistent session (`clean:
+   * false`) keeps its subscriptions on the server and the messages queued for them while the
+   * service is away. Each close still waits for the messages its subscribers are handling.
+   */
   @OnShutdown()
   async close(): Promise<void> {
     connections.stop('mqtt');
-    await mqttSubscribers.stop();
     await Promise.allSettled(mqttPool.list().map((c) => c.close()));
+    await mqttSubscribers.stop();
   }
 
   /**

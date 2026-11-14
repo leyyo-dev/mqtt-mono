@@ -130,19 +130,18 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       reconnectPeriod: rest.reconnectPeriodMs,
       socksProxy: rest.socksProxy,
     };
-    const given = Object.fromEntries(
-      Object.entries(own).filter(([, value]) => value !== undefined),
-    ) as IClientOptions;
+    const given = this.definedOf(own) as IClientOptions;
     // MQTT.js lets its options win over the URL, so the server's parts of `.native(...)` are left out.
-    const library = Object.fromEntries(
-      Object.entries(this._library).filter(([key, value]) => {
-        const isOverridden = value !== undefined && (key in given || URL_KEYS.includes(key));
-        if (isOverridden) {
-          log.warn(`${key} of .native(...) is overridden by the options`, { mqtt: this.name });
-        }
-        return !isOverridden;
-      }),
-    ) as IClientOptions;
+    const library = this.nativeWithout(this._library, [
+      ...Object.keys(given),
+      ...URL_KEYS,
+    ]) as IClientOptions;
+    // A client that lost its connection may still be reconnecting: it is ended first, so there is
+    // never a second client (two sessions with one client id throw each other out).
+    const isReplacing = this._client !== undefined;
+    if (isReplacing) {
+      await this.disconnect();
+    }
     const client = connect(url, { protocolVersion: 5, ...library, ...given });
     client.handleMessage = (packet, done) => {
       void this.receive({
@@ -185,6 +184,10 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       client.once('close', onClose);
     });
     this._client = client;
+    if (isReplacing) {
+      // A new client: the server knows the subscriptions only when it kept the session.
+      await this.resubscribe();
+    }
   }
 
   protected async disconnect(): Promise<void> {

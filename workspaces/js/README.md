@@ -42,7 +42,9 @@ MqttJs.create('devices')
   will, properties, ...). The URL and the options win over it, with a warning.
 - MQTT 5 by default; `protocolVersion: 4` for MQTT 3.1.1, without headers.
 - The first connect fails with `MqttUnavailableError` when the server cannot be reached; after
-  that the client reconnects and subscribes again on its own.
+  that the client reconnects and subscribes again on its own. An open while it reconnects (the
+  host's probe of a connection that is down) ends that client first, so there is never a second
+  client with the same client id; the new client subscribes every subscriber again.
 - A message is acknowledged once its handlers ran; MQTT.js handles the messages of a connection
   one at a time, so a slow handler holds the others. Busy subscribers get a connection of their
   own.
@@ -53,19 +55,20 @@ MqttJs.create('devices')
 
 ## Keys
 
-| Key                           | Field               | Notes                                  |
-| ----------------------------- | ------------------- | -------------------------------------- |
-| `MQTT_JS_URL`                 | `url`               | required; `mqtt`, `mqtts`, `ws`, `wss` |
-| `MQTT_JS_USERNAME`            | `username`          |                                        |
-| `MQTT_JS_PASSWORD`            | `password`          | secret                                 |
-| `MQTT_JS_CLIENT_ID`           | `clientId`          | random by default                      |
-| `MQTT_JS_PROTOCOL_VERSION`    | `protocolVersion`   | 3, 4 or 5; 5 by default                |
-| `MQTT_JS_KEEPALIVE_SECONDS`   | `keepaliveSeconds`  | 60 by default                          |
-| `MQTT_JS_CLEAN`               | `clean`             | true by default                        |
-| `MQTT_JS_CONNECT_TIMEOUT_MS`  | `connectTimeoutMs`  | 30 000 by default                      |
-| `MQTT_JS_RECONNECT_PERIOD_MS` | `reconnectPeriodMs` | 1000 by default, 0 for none            |
-| `MQTT_JS_SOCKS_PROXY`         | `socksProxy`        | alias `MQTTJS_SOCKS_PROXY` of MQTT.js  |
-| `MQTT_JS_PREFIX`              | `prefix`            | a first topic segment on the wire      |
+| Key                           | Field               | Notes                                                                |
+| ----------------------------- | ------------------- | -------------------------------------------------------------------- |
+| `MQTT_JS_URL`                 | `url`               | required; `mqtt`, `mqtts`, `ws`, `wss`; secret (may hold a password) |
+| `MQTT_JS_USERNAME`            | `username`          |                                                                      |
+| `MQTT_JS_PASSWORD`            | `password`          | secret                                                               |
+| `MQTT_JS_CLIENT_ID`           | `clientId`          | random by default                                                    |
+| `MQTT_JS_PROTOCOL_VERSION`    | `protocolVersion`   | 3, 4 or 5; 5 by default                                              |
+| `MQTT_JS_KEEPALIVE_SECONDS`   | `keepaliveSeconds`  | 60 by default                                                        |
+| `MQTT_JS_CLEAN`               | `clean`             | true by default                                                      |
+| `MQTT_JS_CONNECT_TIMEOUT_MS`  | `connectTimeoutMs`  | 30 000 by default                                                    |
+| `MQTT_JS_RECONNECT_PERIOD_MS` | `reconnectPeriodMs` | 1000 by default, 0 for none                                          |
+| `MQTT_JS_SOCKS_PROXY`         | `socksProxy`        | alias `MQTTJS_SOCKS_PROXY` of MQTT.js                                |
+| `MQTT_JS_PREFIX`              | `prefix`            | a first topic segment on the wire                                    |
+| `MQTT_JS_IS_BAGGAGE_TRUSTED`  | `isBaggageTrusted`  | received baggage enters the context; false by default                |
 
 ## Tests
 

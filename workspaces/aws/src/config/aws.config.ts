@@ -73,4 +73,6 @@ export class MqttAwsConfig implements MqttAwsConf {
   @Field('text | undefined') @Secret() password: string | undefined;
   /** `MQTT_AWS_PREFIX`: a first segment before every topic on the wire. */
   @Field('text | undefined') prefix: string | undefined;
+  /** `MQTT_AWS_IS_BAGGAGE_TRUSTED`: whether received baggage enters the context; false by default. */
+  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

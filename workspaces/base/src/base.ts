@@ -2,6 +2,7 @@ import {
   asl,
   BaseError,
   connections,
+  correlation,
   DeveloperError,
   logger,
   messaging,
@@ -35,6 +36,12 @@ export interface MqttOptions {
    * so several environments or applications can share one server. Kebab-case; none by default.
    */
   readonly prefix?: string | undefined;
+  /**
+   * Whether the context fields of a received message's W3C `baggage` (tenant, user, ...) are taken
+   * into the handler's context; false by default. MQTT messages often come from devices, which
+   * could set any field, so turn it on only when every publisher on the server is trusted.
+   */
+  readonly isBaggageTrusted?: boolean | undefined;
 }
 
 /**
@@ -127,7 +134,8 @@ export interface MqttSubscribeOptions<D = unknown> {
   /**
    * Runs for each message in a context of its own, with the message's correlation id. Messages of
    * one subscription are handled one after the other, in the order they came; a failure is logged
-   * and the message is dropped.
+   * and the message is dropped. A message with an empty payload clears a retained message (the
+   * broker forwards it to the subscribers) and never reaches the handler.
    */
   readonly handler: (message: MqttMessage<D>) => Promise<void>;
 }
@@ -206,7 +214,12 @@ interface Running {
   /** The endpoint of each filter, as reported; the hub pauses a subscriber by them. */
   readonly endpoints: readonly MessagingEndpointInput[];
   chain: Promise<void>;
+  /** The messages that came for it while paused, handled when it resumes (`MAX_HELD` at most). */
+  held: { readonly topic: string; readonly filter: string; readonly wire: MqttWireIncoming }[];
 }
+
+/** The most messages a paused subscriber keeps for its resume; more are dropped, with a warning. */
+const MAX_HELD = 1000;
 
 /**
  * A named connection to an MQTT server. Drivers extend it and implement the protected methods;
@@ -334,6 +347,34 @@ export abstract class MqttBase<
     return values as unknown as O;
   }
 
+  /** The fields of `values` that have a value; drivers pass only these to their library. */
+  protected definedOf<T extends object>(values: T): Partial<T> {
+    return Object.fromEntries(
+      Object.entries(values).filter(([, value]) => value !== undefined),
+    ) as Partial<T>;
+  }
+
+  /**
+   * The options of `.native(...)` without the fields that the options set too (`dsr.4.3`: the
+   * options win), with a warning for each of them that `.native(...)` set. `path` names nested
+   * fields in the warning (`connectProperties.`).
+   */
+  protected nativeWithout<T extends object>(
+    library: T,
+    keys: Iterable<string>,
+    path = '',
+  ): Partial<T> {
+    const dropped = new Set(keys);
+    for (const [key, value] of Object.entries(library)) {
+      if (dropped.has(key) && value !== undefined) {
+        log.warn(`${path}${key} of .native(...) is overridden by the options`, { mqtt: this.name });
+      }
+    }
+    return Object.fromEntries(
+      Object.entries(library).filter(([key]) => !dropped.has(key)),
+    ) as Partial<T>;
+  }
+
   /**
    * The client of the driver's library, for what Leyyo does not offer.
    * @throws {DeveloperError} `leyyo.mqtt.not-open` before the connection is open.
@@ -392,6 +433,9 @@ export abstract class MqttBase<
     this._isClosing = true;
     try {
       await Promise.allSettled(running.map((r) => r.chain));
+      this._paused.forEach((r) => {
+        this._dropHeld(r, 'closed');
+      });
       this._running.clear();
       this._paused.clear();
       await this.disconnect();
@@ -473,7 +517,8 @@ export abstract class MqttBase<
 
   /**
    * Removes the retained message of a topic (by itself or by its policy): an empty retained
-   * message, which the broker does not deliver.
+   * message. The broker forwards it to the current subscribers; the connection skips it, so
+   * handlers never see it.
    * @throws {DeveloperError} `leyyo.mqtt.invalid-topic`.
    * @throws {MqttUnavailableError} When the server does not take it.
    */
@@ -586,6 +631,7 @@ export abstract class MqttBase<
       readers,
       endpoints,
       chain: Promise.resolve(),
+      held: [],
     };
     // A pause of the hub that holds one of its filters: it starts paused, unknown to the server.
     const held = this._pauseOf(running);
@@ -607,6 +653,7 @@ export abstract class MqttBase<
       group,
       stop: async () => {
         if (this._paused.delete(running)) {
+          this._dropHeld(running, 'stopped');
           await running.chain;
         } else if (this._running.delete(running)) {
           try {
@@ -637,6 +684,26 @@ export abstract class MqttBase<
     const topic = wire.topic.slice(prefix.length);
     const handled: Promise<void>[] = [];
     const { subscriptionIds: ids } = wire;
+    // A message the server sent before it took the unsubscribe of a pause is kept for the resume,
+    // never dropped. It is acknowledged now: a client that holds a message unacknowledged (MQTT.js
+    // handles one packet after the other) would stop taking the messages of every subscriber.
+    for (const running of this._paused) {
+      if (ids !== undefined && !ids.includes(running.id)) {
+        continue;
+      }
+      const filter = running.filters.find((f) => mqttTopic.matches(f, topic));
+      if (filter !== undefined) {
+        if (running.held.length < MAX_HELD) {
+          running.held.push({ topic, filter, wire });
+        } else {
+          log.warn('a paused MQTT subscriber holds too many messages; one is dropped', {
+            mqtt: this.name,
+            filter,
+            held: MAX_HELD,
+          });
+        }
+      }
+    }
     for (const running of this._running) {
       // A server sends overlapping subscriptions a copy each, or one copy naming them all.
       if (ids !== undefined && !ids.includes(running.id)) {
@@ -673,7 +740,7 @@ export abstract class MqttBase<
         continue;
       }
       // Out of `_running` first: a message the server sends before it takes the unsubscribe is
-      // dropped, like the ones sent while paused.
+      // kept for the resume (`receive`).
       this._running.delete(running);
       this._paused.add(running);
       try {
@@ -717,7 +784,44 @@ export abstract class MqttBase<
         });
         continue;
       }
+      // What came while it paused goes first, in the order it came.
+      for (const { topic, filter, wire } of running.held.splice(0)) {
+        running.readers.get(filter)?.();
+        running.chain = running.chain.then(() => this._handle(running, topic, filter, wire));
+      }
       this._tellPaused(running, command, false);
+    }
+  }
+
+  /**
+   * Subscribes every running subscriber again, with its filters and subscription identifier. A
+   * driver calls it when the server knows none of them: a new session after a reconnect
+   * (`sessionPresent` false), or a new client in place of one that was lost. A subscriber that
+   * fails is logged and stays; the next call tries it again.
+   */
+  protected async resubscribe(): Promise<void> {
+    for (const running of [...this._running]) {
+      try {
+        await this.subscribeWire(running.wire, running.id);
+      } catch (e) {
+        log.error('an MQTT subscriber could not be subscribed again', e, {
+          mqtt: this.name,
+          filters: running.filters,
+        });
+      }
+    }
+  }
+
+  /** Forgets the messages a paused subscriber kept, logged once when there were any. */
+  private _dropHeld(running: Running, why: 'stopped' | 'closed'): void {
+    const count = running.held.splice(0).length;
+    if (count > 0) {
+      log.warn('a paused MQTT subscriber ended; the messages kept for its resume are dropped', {
+        mqtt: this.name,
+        filters: running.filters,
+        count,
+        why,
+      });
     }
   }
 
@@ -856,13 +960,10 @@ export abstract class MqttBase<
       );
     }
     const format = input.format ?? 'json';
-    const correlationId = asl.correlationId;
     const headers: Record<string, string> = {};
     if (this.hasProperties) {
-      Object.assign(headers, own, {
-        'data-version': String(dataVersion),
-        ...(correlationId === undefined ? {} : { 'correlation-id': correlationId }),
-      });
+      Object.assign(headers, own, { 'data-version': String(dataVersion) });
+      correlation.toEvent(headers);
       // The context fields marked `propagate`, in the W3C `baggage` property, after own entries.
       propagation.toHeaders(headers);
     }
@@ -921,6 +1022,11 @@ export abstract class MqttBase<
     filter: string,
     wire: MqttWireIncoming,
   ): Promise<void> {
+    if (wire.payload.length === 0) {
+      // An empty payload clears a retained message; it carries no data for the handler.
+      log.debug('an empty MQTT message (a retained message cleared) was skipped', { filter });
+      return;
+    }
     let message: MqttMessage;
     try {
       message = {
@@ -940,7 +1046,8 @@ export abstract class MqttBase<
     }
     const startedAt = performance.now();
     let result: MqttReceiveResult = 'ok';
-    const correlationId = wire.headers['correlation-id'];
+    const correlationId = correlation.fromEvent(wire.headers);
+    const isBaggageTrusted = this.resolved().isBaggageTrusted === true;
     const { group } = running;
     try {
       await asl.run(
@@ -957,8 +1064,11 @@ export abstract class MqttBase<
             isRetained: wire.isRetained,
             isDuplicate: wire.isDuplicate,
           });
-          // The fields the publisher propagated (W3C baggage), through their rules.
-          propagation.fromHeaders(wire.headers);
+          // The fields the publisher propagated (W3C baggage), through their rules, only when the
+          // publishers are trusted: devices could set any field.
+          if (isBaggageTrusted) {
+            propagation.fromHeaders(wire.headers);
+          }
           return running.handler(message);
         },
         correlationId === undefined ? {} : { correlationId },

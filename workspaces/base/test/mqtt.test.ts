@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { asl, defineAslRules, logger, messaging } from '@leyyo/core';
-import { mqtts } from '@leyyo/mqtt';
+import { mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
 afterEach(() => {
@@ -9,11 +9,21 @@ afterEach(() => {
 });
 
 /** A connected memory MQTT connection. */
-async function open(prefix?: string): Promise<MqttMemory> {
+async function open(prefix?: string, isBaggageTrusted?: boolean): Promise<MqttMemory> {
   const setup = MqttMemory.create();
-  const mqtt = setup.configure(prefix === undefined ? {} : { prefix }).attach();
+  const mqtt = setup
+    .configure({
+      ...(prefix === undefined ? {} : { prefix }),
+      ...(isBaggageTrusted === undefined ? {} : { isBaggageTrusted }),
+    })
+    .attach();
   await mqtt.connect();
   return mqtt;
+}
+
+/** Hands the connection a message as a device would send it, past the publisher's checks. */
+function receive(mqtt: MqttMemory, wire: MqttWireIncoming): Promise<void> {
+  return (mqtt as unknown as { receive(w: MqttWireIncoming): Promise<void> }).receive(wire);
 }
 
 describe('[5.1] prefix', () => {
@@ -147,11 +157,11 @@ describe('[5.3] publishing', () => {
 });
 
 describe('[5.4] propagation', () => {
-  it('[5.4.1] the propagated context fields reach the subscriber, in the baggage property', async () => {
+  it('[5.4.1] with isBaggageTrusted the propagated context fields reach the subscriber, in the baggage property', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Tenant', {
       tenantId: { type: 'text', propagate: true },
     });
-    const mqtt = await open();
+    const mqtt = await open(undefined, true);
     const seen: (string | undefined)[] = [];
     await mqtt.subscribe({
       filters: 'tenants/tenant-seen',
@@ -168,5 +178,104 @@ describe('[5.4] propagation', () => {
     expect(seen).toEqual(['t-9']);
     const [sent] = mqtt.native.published.get('tenants/tenant-seen') ?? [];
     expect(sent?.headers['baggage']).toBe('test.mqtt.Tenant.tenantId=%22t-9%22');
+  });
+
+  it('[5.4.2] the baggage of a received message is ignored by default', async () => {
+    const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Device', {
+      tenantId: { type: 'text', propagate: true },
+    });
+    const mqtt = await open();
+    const seen: (string | undefined)[] = [];
+    await mqtt.subscribe({
+      filters: 'tenants/tenant-seen',
+      handler: () => {
+        seen.push(tenant.tenantId);
+        return Promise.resolve();
+      },
+    });
+    await receive(mqtt, {
+      topic: 'tenants/tenant-seen',
+      payload: Buffer.from('1'),
+      qos: 1,
+      isRetained: false,
+      isDuplicate: false,
+      headers: { baggage: 'test.mqtt.Device.tenantId=%22forged%22' },
+    });
+    expect(seen).toEqual([undefined]);
+  });
+
+  it('[5.4.3] a malformed correlation id of a device is not taken, a well-formed one is', async () => {
+    const mqtt = await open();
+    const seen: (string | undefined)[] = [];
+    await mqtt.subscribe({
+      filters: 'devices/+/telemetry',
+      handler: () => {
+        seen.push(asl.correlationId);
+        return Promise.resolve();
+      },
+    });
+    const wire = (correlationId: string): MqttWireIncoming => ({
+      topic: 'devices/d1/telemetry',
+      payload: Buffer.from('1'),
+      qos: 1,
+      isRetained: false,
+      isDuplicate: false,
+      headers: { 'correlation-id': correlationId },
+    });
+    await receive(mqtt, wire('bad id\nwith a line break'));
+    await receive(mqtt, wire('corr-42'));
+    expect(seen[0]).not.toBe('bad id\nwith a line break');
+    expect(seen[1]).toBe('corr-42');
+  });
+});
+
+describe('[5.5] retained messages', () => {
+  it('[5.5.1] an empty retained message clears it, reaches the subscribers and is skipped', async () => {
+    const mqtt = await open();
+    const lines = logger.$testCapture();
+    const got: unknown[] = [];
+    await mqtt.publish('settings/level', { data: { level: 'debug' }, retain: true });
+    await mqtt.subscribe({
+      filters: 'settings/level',
+      handler: (m) => {
+        got.push(m.data);
+        return Promise.resolve();
+      },
+    });
+    await mqtt.drain();
+    const received = vi.spyOn(
+      mqtt as unknown as { receive(w: MqttWireIncoming): Promise<void> },
+      'receive',
+    );
+    await mqtt.clearRetained('settings/level');
+    await mqtt.drain();
+    // As on a server, the empty message goes to the current subscribers.
+    expect(received.mock.calls.map(([w]) => w.payload.length)).toEqual([0]);
+    expect(got).toEqual([{ level: 'debug' }]);
+    expect(mqtt.native.retained.has('settings/level')).toBe(false);
+    expect(lines.filter((l) => l.level === 'error')).toEqual([]);
+  });
+
+  it('[5.5.2] an empty payload never reaches a json handler and logs no error', async () => {
+    const mqtt = await open();
+    const lines = logger.$testCapture();
+    let calls = 0;
+    await mqtt.subscribe({
+      filters: 'settings/level',
+      handler: () => {
+        calls += 1;
+        return Promise.resolve();
+      },
+    });
+    await receive(mqtt, {
+      topic: 'settings/level',
+      payload: Buffer.alloc(0),
+      qos: 1,
+      isRetained: true,
+      isDuplicate: false,
+      headers: {},
+    });
+    expect(calls).toBe(0);
+    expect(lines.filter((l) => l.level === 'error')).toEqual([]);
   });
 });

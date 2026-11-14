@@ -1,27 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, ConfigLoadError, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import { config, ConfigLoadError, envSource, stereotypes } from '@leyyo/core';
 import { MqttUnavailableError, mqtts } from '@leyyo/mqtt';
+import { mqttTesting } from '@leyyo/mqtt/testing';
 import { MQTT_AWS_CONFIG, MqttAws } from '@leyyo/mqtt-aws';
 
 /** The endpoint of the tests; nothing connects to it. */
 const ENDPOINT = 'abc-ats.iot.eu-central-1.amazonaws.com';
-
-/** Loads the config from the given keys only. */
-function load(values: Readonly<Record<string, string>>): void {
-  config.load({
-    sources: [{ name: 'test', keys: () => Object.keys(values), get: (k) => values[k] }],
-  });
-}
-
-/** The key of a developer error, or `undefined` for anything else. */
-function codeOf(call: () => unknown): string | undefined {
-  try {
-    call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
 
 afterEach(() => {
   mqtts.$testReset();
@@ -34,18 +18,18 @@ describe('[3.1] setup', () => {
     const mqtt = MqttAws.create('early').configure({ endpoint: ENDPOINT }).attach();
     expect(mqtt.isConnected).toBe(false);
     expect(mqtt.hasProperties).toBe(true);
-    expect(codeOf(() => mqtt.native)).toBe('leyyo.mqtt.not-open');
+    expect(mqttTesting.codeOf(() => mqtt.native)).toBe('leyyo.mqtt.not-open');
   });
 
   it('[3.1.2] connecting without MQTT_AWS_ENDPOINT in the config fails on the config', async () => {
-    load({});
+    mqttTesting.loadConfig({});
     await expect(MqttAws.create().configure(MQTT_AWS_CONFIG).attach().connect()).rejects.toThrow(
       ConfigLoadError,
     );
   });
 
   it('[3.1.3] a certificate without its key is a developer error', async () => {
-    load({ MQTT_AWS_ENDPOINT: ENDPOINT, MQTT_AWS_CERT_PATH: 'c.pem' });
+    mqttTesting.loadConfig({ MQTT_AWS_ENDPOINT: ENDPOINT, MQTT_AWS_CERT_PATH: 'c.pem' });
     await expect(MqttAws.create().configure(MQTT_AWS_CONFIG).attach().connect()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.mqtt.aws.missing-key' }),
     );
@@ -122,18 +106,33 @@ describe('[3.2] config', () => {
     config.load({ sources: [envSource()] });
     expect(() => main.$leyyo.options()).toThrow(ConfigLoadError);
   });
+
+  it('[3.2.4] MQTT_AWS_IS_BAGGAGE_TRUSTED turns the received baggage on; off by default', () => {
+    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
+    vi.stubEnv('MQTT_AWS_TRUSTED_ENDPOINT', ENDPOINT);
+    vi.stubEnv('MQTT_AWS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
+    const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
+    const trusted = MqttAws.create('trusted').configure(MQTT_AWS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    expect(main.$leyyo.options().isBaggageTrusted).toBeUndefined();
+    expect(trusted.$leyyo.options().isBaggageTrusted).toBe(true);
+  });
 });
 
 describe('[3.3] setup methods', () => {
   it('[3.3.1] .configure(...) is required and called once', () => {
-    expect(codeOf(() => MqttAws.create('bare').attach())).toBe('leyyo.mqtt.missing-options');
+    expect(mqttTesting.codeOf(() => MqttAws.create('bare').attach())).toBe(
+      'leyyo.mqtt.missing-options',
+    );
     const setup = MqttAws.create('twice').configure({ endpoint: ENDPOINT });
-    expect(codeOf(() => setup.configure(MQTT_AWS_CONFIG))).toBe('leyyo.mqtt.repeated-option');
+    expect(mqttTesting.codeOf(() => setup.configure(MQTT_AWS_CONFIG))).toBe(
+      'leyyo.mqtt.repeated-option',
+    );
   });
 
   it('[3.3.2] .native(...) is optional and called once', () => {
     const setup = MqttAws.create('lib').native({ disableMetrics: true });
-    expect(codeOf(() => setup.native({}))).toBe('leyyo.mqtt.repeated-option');
+    expect(mqttTesting.codeOf(() => setup.native({}))).toBe('leyyo.mqtt.repeated-option');
     const mqtt = setup.configure({ endpoint: ENDPOINT }).attach();
     expect(mqtt.$leyyo.library).toEqual({ disableMetrics: true });
   });

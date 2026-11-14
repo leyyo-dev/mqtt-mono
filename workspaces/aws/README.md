@@ -62,8 +62,10 @@ MqttAws.create('things')
 - Always MQTT 5: headers travel as user properties, overlapping subscriptions are told apart by
   their subscription identifiers. AWS IoT has no QoS 2; it refuses it.
 - A QoS 1 message is acknowledged once its handlers ran (aws-crt's acknowledgement handle).
-- The first connect fails with `MqttUnavailableError`; after that the client reconnects and
-  subscribes again on its own.
+- The first connect fails with `MqttUnavailableError`; after that the client reconnects on its
+  own. After a reconnect into a new session (`sessionPresent` false: the session is clean by
+  default) every subscriber is subscribed again, since aws-crt does not do it. An open while the
+  client reconnects (the host's probe) ends that client first and subscribes on the new one.
 - A message the policy refuses is a `MqttPublishRefusedError` (with the reason code), a refused
   filter a `MqttSubscriptionRefusedError`, a message over the negotiated packet size a
   `MqttMessageTooLargeError`.
@@ -74,20 +76,21 @@ MqttAws.create('things')
 
 ## Keys
 
-| Key                           | Field              | Notes                                        |
-| ----------------------------- | ------------------ | -------------------------------------------- |
-| `MQTT_AWS_ENDPOINT`           | `endpoint`         | required; the data endpoint, or a host       |
-| `MQTT_AWS_PORT`               | `port`             | 8883, 443 or 1883 by the auth                |
-| `MQTT_AWS_AUTH`               | `auth`             | `x509`, `sigv4` or `none`                    |
-| `MQTT_AWS_CLIENT_ID`          | `clientId`         | the client id the policy allows              |
-| `MQTT_AWS_CERT_PATH`          | `certPath`         | the device certificate, PEM                  |
-| `MQTT_AWS_KEY_PATH`           | `keyPath`          | its private key, PEM; a mounted secret file  |
-| `MQTT_AWS_CA_PATH`            | `caPath`           | the Amazon root CA, when the system lacks it |
-| `MQTT_AWS_REGION`             | `region`           | alias `AWS_REGION`                           |
-| `MQTT_AWS_KEEP_ALIVE_SECONDS` | `keepAliveSeconds` | 60 by default; 30 to 1200 on AWS IoT         |
-| `MQTT_AWS_USERNAME`           | `username`         | of the CONNECT packet                        |
-| `MQTT_AWS_PASSWORD`           | `password`         | secret                                       |
-| `MQTT_AWS_PREFIX`             | `prefix`           | a first topic segment on the wire            |
+| Key                           | Field              | Notes                                                 |
+| ----------------------------- | ------------------ | ----------------------------------------------------- |
+| `MQTT_AWS_ENDPOINT`           | `endpoint`         | required; the data endpoint, or a host                |
+| `MQTT_AWS_PORT`               | `port`             | 8883, 443 or 1883 by the auth                         |
+| `MQTT_AWS_AUTH`               | `auth`             | `x509`, `sigv4` or `none`                             |
+| `MQTT_AWS_CLIENT_ID`          | `clientId`         | the client id the policy allows                       |
+| `MQTT_AWS_CERT_PATH`          | `certPath`         | the device certificate, PEM                           |
+| `MQTT_AWS_KEY_PATH`           | `keyPath`          | its private key, PEM; a mounted secret file           |
+| `MQTT_AWS_CA_PATH`            | `caPath`           | the Amazon root CA, when the system lacks it          |
+| `MQTT_AWS_REGION`             | `region`           | alias `AWS_REGION`                                    |
+| `MQTT_AWS_KEEP_ALIVE_SECONDS` | `keepAliveSeconds` | 60 by default; 30 to 1200 on AWS IoT                  |
+| `MQTT_AWS_USERNAME`           | `username`         | of the CONNECT packet                                 |
+| `MQTT_AWS_PASSWORD`           | `password`         | secret                                                |
+| `MQTT_AWS_PREFIX`             | `prefix`           | a first topic segment on the wire                     |
+| `MQTT_AWS_IS_BAGGAGE_TRUSTED` | `isBaggageTrusted` | received baggage enters the context; false by default |
 
 ## Tests
 

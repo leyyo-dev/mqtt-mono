@@ -1,17 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { DeveloperError, stereotypes } from '@leyyo/core';
+import { stereotypes } from '@leyyo/core';
 import { mqtts, MqttHost } from '@leyyo/mqtt';
-import { MqttMemory } from '@leyyo/mqtt/testing';
-
-/** The key of a developer error, or `undefined` for anything else. */
-function codeOf(call: () => unknown): string | undefined {
-  try {
-    call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
+import { MqttMemory, mqttTesting } from '@leyyo/mqtt/testing';
 
 afterEach(() => {
   mqtts.$testReset();
@@ -31,12 +21,12 @@ describe('[3.1] pool', () => {
   });
 
   it('[3.1.2] get throws for a missing name', () => {
-    expect(codeOf(() => mqtts.get('other'))).toBe('leyyo.mqtt.not-found');
+    expect(mqttTesting.codeOf(() => mqtts.get('other'))).toBe('leyyo.mqtt.not-found');
   });
 
   it('[3.1.3] refuses a second connection of the same name', () => {
     MqttMemory.create('main').configure({}).attach();
-    expect(codeOf(() => MqttMemory.create('main').configure({}).attach())).toBe(
+    expect(mqttTesting.codeOf(() => MqttMemory.create('main').configure({}).attach())).toBe(
       'leyyo.mqtt.duplicate-name',
     );
   });
@@ -45,33 +35,37 @@ describe('[3.1] pool', () => {
 describe('[3.2] setup', () => {
   it('[3.2.1] each setup method is called once and a setup is attached once', () => {
     const setup = MqttMemory.create('a').configure({ prefix: 'dev' });
-    expect(codeOf(() => setup.configure({ prefix: 'prod' }))).toBe('leyyo.mqtt.repeated-option');
+    expect(mqttTesting.codeOf(() => setup.configure({ prefix: 'prod' }))).toBe(
+      'leyyo.mqtt.repeated-option',
+    );
     setup.attach();
-    expect(codeOf(() => setup.attach())).toBe('leyyo.mqtt.attached');
+    expect(mqttTesting.codeOf(() => setup.attach())).toBe('leyyo.mqtt.attached');
   });
 
   it('[3.2.2] checks the name and the prefix', () => {
-    expect(codeOf(() => MqttMemory.create('Main').configure({}).attach())).toBe(
+    expect(mqttTesting.codeOf(() => MqttMemory.create('Main').configure({}).attach())).toBe(
       'leyyo.mqtt.invalid-name',
     );
-    expect(codeOf(() => MqttMemory.create('b').configure({ prefix: 'a/b' }).attach())).toBe(
-      'leyyo.mqtt.invalid-prefix',
-    );
+    expect(
+      mqttTesting.codeOf(() => MqttMemory.create('b').configure({ prefix: 'a/b' }).attach()),
+    ).toBe('leyyo.mqtt.invalid-prefix');
   });
 
   it('[3.2.3] .configure(...) is required', () => {
-    expect(codeOf(() => MqttMemory.create('bare').attach())).toBe('leyyo.mqtt.missing-options');
+    expect(mqttTesting.codeOf(() => MqttMemory.create('bare').attach())).toBe(
+      'leyyo.mqtt.missing-options',
+    );
   });
 
   it('[3.2.4] the memory connection has no config: a config source is refused', () => {
-    expect(codeOf(() => MqttMemory.create('conf').configure('leyyo.mqtt.Nothing').attach())).toBe(
-      'leyyo.mqtt.no-config',
-    );
+    expect(
+      mqttTesting.codeOf(() => MqttMemory.create('conf').configure('leyyo.mqtt.Nothing').attach()),
+    ).toBe('leyyo.mqtt.no-config');
   });
 
   it('[3.2.5] create() and create("main") are the same name', () => {
     MqttMemory.create().configure({}).attach();
-    expect(codeOf(() => MqttMemory.create('main').configure({}).attach())).toBe(
+    expect(mqttTesting.codeOf(() => MqttMemory.create('main').configure({}).attach())).toBe(
       'leyyo.mqtt.duplicate-name',
     );
   });

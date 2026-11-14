@@ -1,4 +1,4 @@
-import { describe } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mqttSuite } from '@leyyo/mqtt/testing';
 import { MqttAws, MqttAwsAuthItems, type MqttAwsAuth } from '@leyyo/mqtt-aws';
 
@@ -25,5 +25,68 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
       .attach();
     await mqtt.connect();
     return { mqtt };
+  });
+
+  describe('[2.4] reconnecting', () => {
+    /** A connection of its own on the server of the run. */
+    function create(name: string): MqttAws {
+      const port = env['MQTT_AWS_PORT'];
+      return MqttAws.create(name)
+        .configure({
+          endpoint: endpoint ?? '',
+          auth,
+          port: port === undefined ? undefined : Number(port),
+          username: env['MQTT_AWS_USERNAME'],
+          password: env['MQTT_AWS_PASSWORD'],
+        })
+        .native({ disableMetrics: true })
+        .attach();
+    }
+
+    it('[2.4.1] a reconnect into a new session subscribes the subscribers again', async () => {
+      const prefix = `s${String(process.pid)}x${String(Date.now())}`;
+      const mqtt = create(prefix);
+      await mqtt.connect();
+      const subscribe = vi.spyOn(
+        mqtt as unknown as { subscribeWire: (...args: unknown[]) => Promise<void> },
+        'subscribeWire',
+      );
+      const subscription = await mqtt.subscribe({
+        filters: `${prefix}/+/telemetry`,
+        handler: () => Promise.resolve(),
+      });
+      try {
+        expect(subscribe).toHaveBeenCalledTimes(1);
+        // The client tells that it connected again, into a session the server did not keep.
+        mqtt.native.emit('connectionSuccess', {
+          connack: { sessionPresent: false },
+          settings: {},
+        });
+        await vi.waitFor(() => {
+          expect(subscribe).toHaveBeenCalledTimes(2);
+        });
+      } finally {
+        await subscription.stop();
+        await mqtt.close();
+      }
+    }, 30_000);
+
+    it('[2.4.2] an open while the client reconnects ends that client first', async () => {
+      const prefix = `o${String(process.pid)}x${String(Date.now())}`;
+      const mqtt = create(prefix);
+      await mqtt.connect();
+      const first = mqtt.native;
+      const stop = vi.spyOn(first, 'stop');
+      try {
+        // Taken as lost, as while the client reconnects on its own.
+        (mqtt as unknown as { _isConnected: boolean })._isConnected = false;
+        await mqtt.connect();
+        expect(mqtt.native).not.toBe(first);
+        expect(stop).toHaveBeenCalled();
+        expect(mqtt.isConnected).toBe(true);
+      } finally {
+        await mqtt.close();
+      }
+    }, 30_000);
   });
 });

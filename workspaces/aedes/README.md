@@ -38,8 +38,14 @@ AedesProvider.create()
   .attach();
 ```
 
-- `.broker({ port, host })` takes the Leyyo options (1883 and `0.0.0.0` by default; port 0 picks a
-  free one), `.aedes(...)` the options of Aedes as they are.
+- `.broker({ port, host, isAnonymousAllowed })` takes the Leyyo options (1883 and `127.0.0.1` by
+  default; port 0 picks a free one), `.aedes(...)` the options of Aedes as they are.
+- On a host other than loopback (`0.0.0.0`) the broker refuses to start without `authenticate`
+  (`leyyo.mqtt.unauthenticated-broker`): anyone who reaches the port could publish and subscribe.
+  Only for local development, `.broker({ host: '0.0.0.0', isAnonymousAllowed: true })` lets
+  anonymous clients in.
+- An error of the TCP server after the start (`EMFILE`, ...) is logged and the broker keeps
+  running; client errors are logged without the client id, which names a device.
 - `MqttBrokerHost` of `@leyyo/mqtt` starts it at bootstrap and closes it at shutdown.
 - `native` is the Aedes instance; `Aedes` and its types are re-exported, so applications never
   install the library.

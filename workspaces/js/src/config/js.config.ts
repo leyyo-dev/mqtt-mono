@@ -12,7 +12,7 @@ export type MqttJsProtocolVersion = 3 | 4 | 5;
  * and the other options of MQTT.js go to `.native(...)`.
  */
 export interface MqttJsOptions extends MqttOptions {
-  /** The server: `mqtt://host:1883`, `mqtts://`, `ws://` or `wss://`. */
+  /** The server: `mqtt://host:1883`, `mqtts://`, `ws://` or `wss://`; a secret in the config. */
   readonly url: string;
   /** The user name. */
   readonly username?: string | undefined;
@@ -41,8 +41,11 @@ export interface MqttJsOptions extends MqttOptions {
  */
 @Config(MQTT_JS_CONFIG, { prefix: 'MQTT_JS', onDemand: true })
 export class MqttJsConfig implements MqttJsOptions {
-  /** `MQTT_JS_URL`: the server, `mqtt://`, `mqtts://`, `ws://` or `wss://` with host and port. */
-  @Field('text') @Url({ protocols: ['mqtt', 'mqtts', 'ws', 'wss'] }) url!: string;
+  /**
+   * `MQTT_JS_URL`: the server, `mqtt://`, `mqtts://`, `ws://` or `wss://` with host and port. A
+   * secret: it may carry the user and the password (`mqtts://user:pass@host`).
+   */
+  @Field('text') @Url({ protocols: ['mqtt', 'mqtts', 'ws', 'wss'] }) @Secret() url!: string;
   /** `MQTT_JS_USERNAME`: the user name. */
   @Field('text | undefined') username: string | undefined;
   /** `MQTT_JS_PASSWORD`: the password of the user. */
@@ -63,4 +66,6 @@ export class MqttJsConfig implements MqttJsOptions {
   @Field('text | undefined') @Alias('MQTTJS_SOCKS_PROXY') socksProxy: string | undefined;
   /** `MQTT_JS_PREFIX`: a first segment before every topic on the wire. */
   @Field('text | undefined') prefix: string | undefined;
+  /** `MQTT_JS_IS_BAGGAGE_TRUSTED`: whether received baggage enters the context; false by default. */
+  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

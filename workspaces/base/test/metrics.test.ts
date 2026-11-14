@@ -9,7 +9,7 @@ import {
   publishedTopic,
   type PublishTopicOptions,
 } from '@leyyo/mqtt';
-import { MqttMemory } from '@leyyo/mqtt/testing';
+import { MqttMemory, mqttTesting } from '@leyyo/mqtt/testing';
 
 @MqttPublisher({ mqtt: 'main' })
 class MeteredPublisher {
@@ -27,7 +27,7 @@ afterEach(() => {
 
 describe('[12.1] metrics', () => {
   it('[12.1.1] messages are labelled by template and filter, never by the filled topic', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    mqttTesting.loadConfig();
     const service = new MetricsService();
     mqttMetrics.attach(service);
     mqttMetrics.attach(service);

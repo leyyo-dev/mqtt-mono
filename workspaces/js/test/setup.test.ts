@@ -1,26 +1,17 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   config,
   ConfigLoadError,
-  DeveloperError,
   envSource,
+  logger,
   sourceHookTool,
   stereotypes,
   type SourceOpened,
 } from '@leyyo/core';
 import { MqttSubscriptionRefusedError, MqttUnavailableError, mqtts } from '@leyyo/mqtt';
+import { mqttTesting } from '@leyyo/mqtt/testing';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
 import { MQTT_JS_CONFIG, MqttJs, MqttJsConfig } from '@leyyo/mqtt-js';
-
-/** The key of a developer error, or `undefined` for anything else. */
-function codeOf(call: () => unknown): string | undefined {
-  try {
-    call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
 
 let url = '';
 const broker = AedesProvider.create()
@@ -44,6 +35,7 @@ afterAll(async () => {
 afterEach(() => {
   mqtts.$testReset();
   config.$testReset();
+  logger.$testReset();
   vi.unstubAllEnvs();
 });
 
@@ -52,11 +44,11 @@ describe('[4.1] setup', () => {
     const mqtt = MqttJs.create('early').configure({ url: 'mqtt://127.0.0.1:1' }).attach();
     expect(mqtt.isConnected).toBe(false);
     expect(mqtt.hasProperties).toBe(true);
-    expect(codeOf(() => mqtt.native)).toBe('leyyo.mqtt.not-open');
+    expect(mqttTesting.codeOf(() => mqtt.native)).toBe('leyyo.mqtt.not-open');
   });
 
   it('[4.1.2] connecting without MQTT_JS_URL in the config fails on the config', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    mqttTesting.loadConfig();
     await expect(MqttJs.create().configure(MQTT_JS_CONFIG).attach().connect()).rejects.toThrow(
       ConfigLoadError,
     );
@@ -92,15 +84,16 @@ describe('[4.2] the server', () => {
   it('[4.2.1] a refused subscription is a MqttSubscriptionRefusedError', async () => {
     const mqtt = MqttJs.create('refusing').configure({ url, protocolVersion: 4 }).attach();
     await mqtt.connect();
+    onTestFinished(() => mqtt.close());
     await expect(
       mqtt.subscribe({ filters: 'secret/keys', handler: () => Promise.resolve() }),
     ).rejects.toThrow(MqttSubscriptionRefusedError);
-    await mqtt.close();
   });
 
   it('[4.2.2] a message is acknowledged once its handler ran', async () => {
     const mqtt = MqttJs.create('acking').configure({ url, protocolVersion: 4 }).attach();
     await mqtt.connect();
+    onTestFinished(() => mqtt.close());
     const events: string[] = [];
     broker.native.on('ack', () => events.push('ack'));
     await mqtt.subscribe({
@@ -125,12 +118,13 @@ describe('[4.2] the server', () => {
         },
       );
     });
-    const end = Date.now() + 2000;
-    while (events.length < 2 && Date.now() < end) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await vi.waitFor(
+      () => {
+        expect(events).toHaveLength(2);
+      },
+      { timeout: 2000, interval: 10 },
+    );
     expect(events).toEqual(['handled', 'ack']);
-    await mqtt.close();
   });
 });
 
@@ -191,20 +185,45 @@ describe('[4.3] config', () => {
     vi.stubEnv('MQTT_JS_PREFIX', 'a/b');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(codeOf(() => main.$leyyo.options())).toBe('leyyo.mqtt.invalid-prefix');
+    expect(mqttTesting.codeOf(() => main.$leyyo.options())).toBe('leyyo.mqtt.invalid-prefix');
+  });
+
+  it('[4.3.5] the url is a secret: it may hold a password, so it leaves the environment after the load', () => {
+    vi.stubEnv('MQTT_JS_URL', 'mqtts://yelmer:secret@devices:8883');
+    const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    expect(main.$leyyo.options().url).toBe('mqtts://yelmer:secret@devices:8883');
+    expect(process.env['MQTT_JS_URL']).toBeUndefined();
+  });
+
+  it('[4.3.6] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; off by default', () => {
+    vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
+    vi.stubEnv('MQTT_JS_TRUSTED_URL', 'mqtt://trusted:1883');
+    vi.stubEnv('MQTT_JS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
+    const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
+    const trusted = MqttJs.create('trusted').configure(MQTT_JS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    expect(main.$leyyo.options().isBaggageTrusted).toBeUndefined();
+    expect(trusted.$leyyo.options().isBaggageTrusted).toBe(true);
   });
 });
 
 describe('[4.4] setup methods', () => {
   it('[4.4.1] .configure(...) is required and called once', () => {
-    expect(codeOf(() => MqttJs.create('bare').attach())).toBe('leyyo.mqtt.missing-options');
+    expect(mqttTesting.codeOf(() => MqttJs.create('bare').attach())).toBe(
+      'leyyo.mqtt.missing-options',
+    );
     const setup = MqttJs.create('twice').configure({ url });
-    expect(codeOf(() => setup.configure(MQTT_JS_CONFIG))).toBe('leyyo.mqtt.repeated-option');
+    expect(mqttTesting.codeOf(() => setup.configure(MQTT_JS_CONFIG))).toBe(
+      'leyyo.mqtt.repeated-option',
+    );
   });
 
   it('[4.4.2] .native(...) is optional and called once', () => {
     const setup = MqttJs.create('lib').native({ keepalive: 5 });
-    expect(codeOf(() => setup.native({ keepalive: 10 }))).toBe('leyyo.mqtt.repeated-option');
+    expect(mqttTesting.codeOf(() => setup.native({ keepalive: 10 }))).toBe(
+      'leyyo.mqtt.repeated-option',
+    );
     expect(setup.configure({ url }).attach().$leyyo.library).toEqual({ keepalive: 5 });
   });
 
@@ -214,13 +233,13 @@ describe('[4.4] setup methods', () => {
       .native({ clientId: 'lib', host: 'elsewhere', port: 1, keepalive: 5 })
       .attach();
     await mqtt.connect();
+    onTestFinished(() => mqtt.close());
     expect(mqtt.native.options).toMatchObject({
       clientId: 'own',
       hostname: '127.0.0.1',
       keepalive: 5,
       protocolVersion: 4,
     });
-    await mqtt.close();
   });
 
   it('[4.4.4] a protocol version other than 3, 4 or 5 is a developer error', async () => {
@@ -230,6 +249,20 @@ describe('[4.4] setup methods', () => {
     await expect(mqtt.connect()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.mqtt.js.invalid-protocol-version' }),
     );
+  });
+
+  it('[4.4.5] every field of .native(...) that the options or the URL override is warned once', async () => {
+    const mqtt = MqttJs.create('warned')
+      .configure({ url, protocolVersion: 4, clientId: 'own' })
+      .native({ clientId: 'lib', host: 'elsewhere', keepalive: 5 })
+      .attach();
+    const lines = logger.$testCapture();
+    await mqtt.connect();
+    onTestFinished(() => mqtt.close());
+    expect(lines.map((l) => l.message).filter((m) => m.includes('.native(...)'))).toEqual([
+      'clientId of .native(...) is overridden by the options',
+      'host of .native(...) is overridden by the options',
+    ]);
   });
 });
 
@@ -249,8 +282,10 @@ describe('[4.5] hooks', () => {
       tech: 'js',
       name: 'hooked',
       given: 'options',
-      fields: { url, username: 'ada' },
+      fields: { username: 'ada' },
     });
+    // The url is a secret too: it may carry the user and the password.
+    expect(opened[0]?.fields['url']).toEqual(sourceHookTool.digest(url, key));
     expect(opened[0]?.fields['password']).toEqual(sourceHookTool.digest('Fener77!!', key));
     expect(JSON.stringify(opened)).not.toContain('Fener77');
   });

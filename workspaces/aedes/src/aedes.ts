@@ -29,7 +29,8 @@ const log = logger.named('leyyo.mqtt.AedesProvider');
 /**
  * An MQTT broker inside the process, on Aedes, over TCP:
  * `AedesProvider.create().aedes({ authenticate }).broker({ port: 1883 }).attach()`. It speaks MQTT
- * 3.1 and 3.1.1; clients on MQTT 5 are refused. `native` is the Aedes instance.
+ * 3.1 and 3.1.1; clients on MQTT 5 are refused. `native` is the Aedes instance. It listens on
+ * `127.0.0.1` by default; another host needs `authenticate` (or `isAnonymousAllowed`).
  */
 export class AedesProvider extends MqttBrokerProvider<Aedes> {
   readonly native: Aedes;
@@ -43,13 +44,30 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     return new AedesSetup(name, factory);
   }
 
+  /**
+   * Takes the options of the setup.
+   * @throws {DeveloperError} `leyyo.mqtt.unauthenticated-broker` on a host other than loopback
+   * without `authenticate` and without `isAnonymousAllowed`.
+   */
   protected constructor(name: string | undefined, options: Readonly<AedesSetupOptions>) {
     super('aedes', name, options.broker);
+    this.assertAuthenticated(options.aedes?.authenticate !== undefined);
     this.native = new Aedes(options.aedes);
-    this.native.on('clientError', (client, e) => {
-      log.warn('an MQTT client failed', e, { clientId: client.id });
+    // The client id names a device (personal data), so it is not logged.
+    this.native.on('clientError', (_client, e) => {
+      log.warn('an MQTT client failed', e);
     });
     this._server = createServer((socket) => this.native.handle(socket));
+    // Errors after the start (EMFILE, ...) are logged; without a listener they would stop the process.
+    this._server.on('error', (e) => {
+      if (this._address !== undefined) {
+        log.error('the MQTT broker server failed', e, {
+          host: this.host,
+          port: this._address.port,
+          isListening: this._server.listening,
+        });
+      }
+    });
   }
 
   /** The address once it listens. */

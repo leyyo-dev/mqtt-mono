@@ -78,8 +78,9 @@ function bufferOf(payload: mqtt5.Payload | undefined): Buffer {
  * `MqttAws.create().configure(MQTT_AWS_CONFIG).attach()` reads `MQTT_AWS_*` (the endpoint and,
  * for X.509, `MQTT_AWS_CERT_PATH` and `MQTT_AWS_KEY_PATH`; SigV4 over WebSocket without them),
  * `.configure({ endpoint, certPath, keyPath })` takes the options. With the auth `none` it works
- * with any MQTT 5 server, too. The client reconnects and subscribes again on its own; a QoS 1
- * message is acknowledged once its handlers ran. AWS IoT has no QoS 2.
+ * with any MQTT 5 server, too. The client reconnects on its own; after a reconnect into a new
+ * session (clean, the default) the subscribers are subscribed again. A QoS 1 message is
+ * acknowledged once its handlers ran. AWS IoT has no QoS 2.
  */
 export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAwsConf> {
   private readonly _library: MqttAwsNative;
@@ -146,7 +147,14 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
    * @throws {MqttUnavailableError} When the first attempt fails.
    */
   protected async open(): Promise<void> {
+    // A client that lost its connection may still be trying to reconnect: it is ended first, so
+    // there is never a second client (two sessions with one client id throw each other out).
+    const isReplacing = this._client !== undefined;
+    if (isReplacing) {
+      await this.disconnect();
+    }
     const client = new mqtt5.Mqtt5Client(this._clientConfig());
+    let hasConnected = false;
     client.on('messageReceived', (event) => {
       // Taken while the event is emitted, or aws-crt acknowledges the message itself.
       const handle = event.acknowledgementControl?.acquireHandle() ?? null;
@@ -171,6 +179,11 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     client.on('connectionSuccess', (event) => {
       this._isConnected = true;
       this._limitBytes = event.settings.maximumPacketSizeToServer;
+      // A reconnect into a new session (clean by default): the server knows no subscription.
+      if (hasConnected && !event.connack.sessionPresent) {
+        void this.resubscribe();
+      }
+      hasConnected = true;
     });
     client.on('disconnection', (event) => {
       this._isConnected = false;
@@ -195,6 +208,9 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       client.start();
     });
     this._client = client;
+    if (isReplacing) {
+      await this.resubscribe();
+    }
   }
 
   protected async disconnect(): Promise<void> {
@@ -304,18 +320,21 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       builder.withCertificateAuthorityFromPath(undefined, options.caPath);
     }
     const transport: Partial<mqtt5.Mqtt5ClientConfig> = builder?.build() ?? { port: PLAIN_PORT };
-    const library = this._library;
-    const ownConnect = this._defined({
+    const ownConnect = this.definedOf({
       keepAliveIntervalSeconds: options.keepAliveSeconds,
       clientId: options.clientId,
       username: options.username,
       password: options.password,
     });
-    const own = this._defined({ hostName: endpoint, port: options.port });
+    const own = this.definedOf({ hostName: endpoint, port: options.port });
     // The connect properties are merged field by field below.
-    const fields = this._defined({ ...transport, ...own, connectProperties: undefined });
-    this._warnOverridden(library, fields, '');
-    this._warnOverridden(library.connectProperties ?? {}, ownConnect, 'connectProperties.');
+    const fields = this.definedOf({ ...transport, ...own, connectProperties: undefined });
+    const library = this.nativeWithout(this._library, Object.keys(fields));
+    const libraryConnect = this.nativeWithout(
+      this._library.connectProperties ?? {},
+      Object.keys(ownConnect),
+      'connectProperties.',
+    );
     return {
       ...library,
       ...transport,
@@ -323,25 +342,9 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       connectProperties: {
         ...transport.connectProperties,
         keepAliveIntervalSeconds: KEEP_ALIVE_SECONDS,
-        ...library.connectProperties,
+        ...libraryConnect,
         ...ownConnect,
       },
     } as mqtt5.Mqtt5ClientConfig;
-  }
-
-  /** The fields that have a value. */
-  private _defined<T extends object>(values: T): Partial<T> {
-    return Object.fromEntries(
-      Object.entries(values).filter(([, value]) => value !== undefined),
-    ) as Partial<T>;
-  }
-
-  /** Logs every field of `.native(...)` that the options override. */
-  private _warnOverridden(library: object, own: object, path: string): void {
-    for (const key of Object.keys(own)) {
-      if ((library as Record<string, unknown>)[key] !== undefined) {
-        log.warn(`${path}${key} of .native(...) is overridden by the options`, { mqtt: this.name });
-      }
-    }
   }
 }

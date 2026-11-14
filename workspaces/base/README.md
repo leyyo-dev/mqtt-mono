@@ -29,6 +29,10 @@ npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-js
 MQTT client connections are data sources (the leyyo `dsr` rule). A driver package gives the
 connection (`MqttJs` of `@leyyo/mqtt-js`, `MqttAws` of `@leyyo/mqtt-aws`), each extending
 `MqttBase`; `MqttHost` opens every attached connection at bootstrap and closes it at shutdown.
+At shutdown the connections close first, without unsubscribing: a persistent session (`clean:
+false`) keeps its subscriptions on the server, with the messages queued for them while the
+service is away. A message that comes while a connection closes is not acknowledged, so the
+server sends it again to the next session.
 In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the connections open and the
 publishers are declared, but no subscriber is subscribed; the in-process broker of
 `@leyyo/mqtt-aedes` still listens, so the process's own connections reach it.
@@ -65,10 +69,16 @@ await devices.subscribe({
   bytes, for devices with payloads of their own.
 - QoS is 1 by default. A received message is acknowledged once its handlers ran, also when one
   failed (logged); messages of one subscription are handled one after the other.
-- `retain: true` keeps the message for new subscribers; `clearRetained(topic)` removes it.
+- `retain: true` keeps the message for new subscribers; `clearRetained(topic)` removes it. The
+  broker forwards the empty message that clears it to the current subscribers; a message with an
+  empty payload never reaches a handler (so an empty `text` or `binary` payload is not delivered
+  either).
 - On MQTT 5 the correlation id, the data version, own headers and the context fields marked
   `propagate` (the W3C `baggage` property, `propagation` of `@leyyo/core`, as on a broker) travel
-  as user properties, and the subscriber's context takes them back. On MQTT 3.1.1
+  as user properties, and the subscriber's context takes the correlation id back (when it is
+  well-formed). The baggage is taken back only with `isBaggageTrusted` (`MqttOptions`, a field of
+  every driver's options and config, false by default): MQTT messages often come from devices,
+  which could set any context field (a tenant, a user). On MQTT 3.1.1
   (`hasProperties` false) nothing travels and own headers are refused.
 - Every message runs in an `event` context: `messaging.system` is `mqtt`, `messaging.destination`
   the filter that matched, `messaging.group` the shared group; `mqttCall` holds the topic (marked
@@ -192,7 +202,11 @@ While paused, the server has no subscription for the filters, so it keeps nothin
 QoS and also in a persistent session: the messages published meanwhile are lost for this
 subscriber. Of a shared group, the other subscribers still get them; when every one of them is
 paused, they are lost too. On a resume the server sends the retained messages of the filters
-again, as to any new subscription.
+again, as to any new subscription. A message the server sent before it took the unsubscribe of
+the pause is kept (at most 1000 per subscriber) and handled first on the resume; it is
+acknowledged when it comes, since a client that holds a message back (MQTT.js handles one packet
+after the other) would stop taking the messages of every subscriber. A subscriber stopped or
+closed while paused drops what it kept, with a warning.
 
 A hook is attached at three levels (section 1.1 of `docs/hooks.md` of leyyo/common-mono):
 `sourceHooks.hook(h)` of `@leyyo/core` for every data source of the process, `mqtts.hook(h)` for

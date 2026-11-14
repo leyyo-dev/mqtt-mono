@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { provider, stereotypes, type ProviderFactory } from '@leyyo/core';
+import { provider, stereotypes, testResets, type ProviderFactory } from '@leyyo/core';
 import {
   MqttBrokerHost,
   MqttBrokerProvider,
@@ -80,5 +80,18 @@ describe('[10.1] mqtt-broker area', () => {
     await brokerHost.stop();
     expect(calls).toEqual(['broker:listen', 'broker:close']);
     expect(mqtt.isConnected).toBe(false);
+  });
+
+  it('[10.1.4] the broker listens on 127.0.0.1 by default and knows loopback hosts', async () => {
+    await testResets.$testRun();
+    const broker = FakeBrokerProvider.create().broker({ port: 0 }).attach();
+    expect([broker.host, broker.isLoopback, broker.isAnonymousAllowed]).toEqual([
+      '127.0.0.1',
+      true,
+      false,
+    ]);
+    await testResets.$testRun();
+    const exposed = FakeBrokerProvider.create().broker({ port: 0, host: '0.0.0.0' }).attach();
+    expect(exposed.isLoopback).toBe(false);
   });
 });

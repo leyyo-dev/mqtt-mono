@@ -1,4 +1,4 @@
-import { describe } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mqttSuite } from '@leyyo/mqtt/testing';
 import { MqttJs } from '@leyyo/mqtt-js';
 
@@ -18,5 +18,47 @@ describe.skipIf(url === undefined)('[3] mqtt.js on a server', () => {
       .attach();
     await mqtt.connect();
     return { mqtt };
+  });
+
+  describe('[3.4] reconnecting', () => {
+    it('[3.4.1] an open while the client reconnects ends that client first, and the subscribers listen on the new one', async () => {
+      const prefix = `r${String(process.pid)}x${String(Date.now())}`;
+      const mqtt = MqttJs.create(prefix)
+        .configure({
+          url: url ?? '',
+          username: process.env['MQTT_JS_USERNAME'],
+          password: process.env['MQTT_JS_PASSWORD'],
+          reconnectPeriodMs: 60_000,
+        })
+        .attach();
+      await mqtt.connect();
+      const got: unknown[] = [];
+      const subscription = await mqtt.subscribe({
+        filters: `${prefix}/+/telemetry`,
+        handler: (message) => {
+          got.push(message.data);
+          return Promise.resolve();
+        },
+      });
+      const first = mqtt.native;
+      try {
+        // The connection is lost; the client would reconnect only in a minute.
+        first.stream.destroy();
+        await vi.waitFor(() => {
+          expect(mqtt.isConnected).toBe(false);
+        });
+        // The host's probe of a connection that is down.
+        await mqtt.connect();
+        expect(mqtt.native).not.toBe(first);
+        expect(first.disconnected || first.disconnecting).toBe(true);
+        await mqtt.publish(`${prefix}/a1/telemetry`, { data: { id: 1 } });
+        await vi.waitFor(() => {
+          expect(got).toEqual([{ id: 1 }]);
+        });
+      } finally {
+        await subscription.stop();
+        await mqtt.close();
+      }
+    }, 30_000);
   });
 });

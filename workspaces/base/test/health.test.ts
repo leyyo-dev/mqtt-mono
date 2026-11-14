@@ -14,7 +14,7 @@ import {
   PublishTopic,
   publishedTopic,
 } from '@leyyo/mqtt';
-import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
+import { MqttMemory, mqttTesting, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 
 /** A memory MQTT connection whose open fails while `failOpen` is set. */
 class FlakyMqtt extends MqttMemory {
@@ -46,7 +46,7 @@ afterEach(async () => {
 
 describe('[8.1] health checks', () => {
   it('[8.1.1] every connection gets a non-critical check once @leyyo/app-infra is loaded', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    mqttTesting.loadConfig();
     const main = MqttMemory.create('main').configure({}).attach();
     const host = new MqttHost();
     await host.connect();
@@ -57,7 +57,7 @@ describe('[8.1] health checks', () => {
   });
 
   it('[8.1.2] a required connection that cannot open stops the start', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    mqttTesting.loadConfig();
     const main = FlakyMqtt.flaky('main').configure({}).attach();
     main.failOpen = new MqttUnavailableError({ mqtt: 'main', op: 'connect' });
     await expect(new MqttHost().connect()).rejects.toBeInstanceOf(MqttUnavailableError);
@@ -66,7 +66,7 @@ describe('[8.1] health checks', () => {
   // Last: its subscriber and publisher stay in the registry, bound to the connection `devices`.
   it('[8.1.3] an optional connection that cannot open lets the start go on, fails fast, comes back and subscribes its subscribers', async () => {
     vi.useFakeTimers();
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    mqttTesting.loadConfig();
     const got: unknown[] = [];
     @MqttSubscriber({ mqtt: 'devices' })
     class TelemetrySubscriber {
@@ -111,7 +111,7 @@ describe('[8.1] health checks', () => {
 describe('[8.2] tasks of leyyo run', () => {
   // After [8.1.3]: its subscriber and publisher stay in the registry, bound to the connection `devices`.
   it('[8.2.1] a task run opens the connection and declares the publishers but subscribes no subscriber', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    mqttTesting.loadConfig();
     const got: unknown[] = [];
     @MqttSubscriber({ mqtt: 'devices' })
     class AlarmSubscriber {

@@ -92,11 +92,12 @@ export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
     list.push(message);
     this._state.published.set(topic, list);
     if (message.retain) {
+      // An empty retained message clears the kept one and still goes to the subscribers (the spec).
       if (message.payload.length === 0) {
         this._state.retained.delete(topic);
-        return Promise.resolve();
+      } else {
+        this._state.retained.set(topic, message);
       }
-      this._state.retained.set(topic, message);
     }
     // Not awaited, as on a server: a handler that publishes again never waits for itself.
     const ids = this._idsFor(topic);

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { DeveloperError, provider, Provider, ProviderSetup } from '@leyyo/core';
 
 /** Where the broker listens once it started. */
@@ -10,8 +11,16 @@ export interface MqttBrokerAddress {
 export interface MqttBrokerOptions {
   /** 1883 by default; 0 picks a free port. */
   readonly port?: number;
-  /** `0.0.0.0` by default. */
+  /**
+   * `127.0.0.1` by default: only clients of the same machine reach it. Another host (`0.0.0.0`)
+   * needs a broker that authenticates its clients, or `isAnonymousAllowed`.
+   */
   readonly host?: string;
+  /**
+   * Lets the broker listen on a host other than loopback without authenticating its clients; false
+   * by default. Only for local development: anyone who reaches the port can publish and subscribe.
+   */
+  readonly isAnonymousAllowed?: boolean;
 }
 
 /** Options an MQTT broker setup collects, by setup method. */
@@ -39,9 +48,11 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
   readonly area = 'mqtt-broker';
   readonly port: number;
   readonly host: string;
+  /** Whether it may listen beyond loopback without authenticating its clients. */
+  readonly isAnonymousAllowed: boolean;
 
   /**
-   * Takes the technology, the name and the options every broker shares.
+   * Takes the technology, the name and the options every broker shares; `127.0.0.1` by default.
    * @throws {DeveloperError} `leyyo.mqtt.invalid-options`.
    */
   protected constructor(tech: string, name: string | undefined, options: MqttBrokerOptions = {}) {
@@ -60,7 +71,37 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
       );
     }
     this.port = port;
-    this.host = options.host ?? '0.0.0.0';
+    this.host = options.host ?? '127.0.0.1';
+    this.isAnonymousAllowed = options.isAnonymousAllowed ?? false;
+  }
+
+  /** Whether the host reaches only the same machine (`localhost`, `127.x.x.x`, `::1`). */
+  get isLoopback(): boolean {
+    const host = this.host.toLowerCase();
+    if (host === 'localhost' || host === '::1' || host === '[::1]') {
+      return true;
+    }
+    return isIP(host) === 4 && host.startsWith('127.');
+  }
+
+  /**
+   * Refuses a broker that would let anyone on the network in: a host other than loopback, without
+   * authentication and without `isAnonymousAllowed`. A broker calls it in its constructor.
+   * @throws {DeveloperError} `leyyo.mqtt.unauthenticated-broker`.
+   */
+  protected assertAuthenticated(isAuthenticated: boolean): void {
+    if (isAuthenticated || this.isAnonymousAllowed || this.isLoopback) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.mqtt.unauthenticated-broker',
+      `The MQTT broker would listen on ${this.host} without authenticating its clients`,
+      {
+        host: this.host,
+        hint: 'On a host other than loopback every client that reaches the port could publish and subscribe to any topic.',
+        fix: "Authenticate the clients (.aedes({ authenticate, authorizePublish, authorizeSubscribe })), listen on loopback (.broker({ host: '127.0.0.1' })), or, only for local development, .broker({ isAnonymousAllowed: true }).",
+      },
+    );
   }
 
   /** The address once it listens, else `undefined`. */
