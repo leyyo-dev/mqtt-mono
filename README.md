@@ -27,7 +27,7 @@ process. An MQTT connection is named, opens at bootstrap and closes at shutdown.
 topics (`devices/42/telemetry`), filters take `+` and `#`; QoS 0, 1 and 2, retained messages and
 shared subscriptions are part of the base. On MQTT 5 publishing writes the correlation id and the
 data version as user properties; every received message runs in a context of its own and is
-acknowledged once its handlers ran. All workspaces share one version.
+acknowledged once its handlers ran. Each workspace versions on its own.
 
 | Workspace | Folder             | Package             | What it is                                                        |
 | --------- | ------------------ | ------------------- | ----------------------------------------------------------------- |
