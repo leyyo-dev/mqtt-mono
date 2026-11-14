@@ -54,6 +54,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   stands for one segment and `#` for the rest, only in filters. Topics never carry a version
   (`dataVersion` travels as a user property).
 - The `prefix` of a connection is a first segment on the wire only; handlers never see it.
+- The fields of a client's config class that say where and as whom it connects (URLs, endpoints,
+  ports, the client id, the auth and its files, credentials, the protocol version, the clean
+  session, the proxy, the prefix) are `@Sealed()` (`dsr.9.1`): they never change while running;
+  only keep-alive, timeouts, the reconnect period and the baggage trust stay open. Each client's
+  `setup.test.ts` lists its sealed fields.
 - A shared subscription is a `group` option, never a `$share/...` filter written by hand.
 - On MQTT 5 every subscription has a subscription identifier, and a message goes only to the
   subscriptions the server names in it (servers send overlapping subscriptions a copy each, or one

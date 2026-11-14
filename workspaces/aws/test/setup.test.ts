@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, ConfigLoadError, envSource, stereotypes } from '@leyyo/core';
+import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { MqttUnavailableError, mqtts } from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
-import { MQTT_AWS_CONFIG, MqttAws } from '@leyyo/mqtt-aws';
+import { MQTT_AWS_CONFIG, MqttAws, MqttAwsConfig } from '@leyyo/mqtt-aws';
 
 /** The endpoint of the tests; nothing connects to it. */
 const ENDPOINT = 'abc-ats.iot.eu-central-1.amazonaws.com';
@@ -135,5 +135,27 @@ describe('[3.3] setup methods', () => {
     expect(mqttTesting.codeOf(() => setup.native({}))).toBe('leyyo.mqtt.repeated-option');
     const mqtt = setup.configure({ endpoint: ENDPOINT }).attach();
     expect(mqtt.$leyyo.library).toEqual({ disableMetrics: true });
+  });
+});
+
+describe('[3.4] sealed fields', () => {
+  it('[3.4.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(MqttAwsConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual([
+      'auth',
+      'caPath',
+      'certPath',
+      'clientId',
+      'endpoint',
+      'keyPath',
+      'password',
+      'port',
+      'prefix',
+      'region',
+      'username',
+    ]);
   });
 });

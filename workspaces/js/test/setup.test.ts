@@ -4,9 +4,11 @@ import {
   ConfigLoadError,
   envSource,
   logger,
+  registry,
+  Sealed,
   sourceHookTool,
-  stereotypes,
   type SourceOpened,
+  stereotypes,
 } from '@leyyo/core';
 import { MqttSubscriptionRefusedError, MqttUnavailableError, mqtts } from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
@@ -288,5 +290,24 @@ describe('[4.5] hooks', () => {
     expect(opened[0]?.fields['url']).toEqual(sourceHookTool.digest(url, key));
     expect(opened[0]?.fields['password']).toEqual(sourceHookTool.digest('Fener77!!', key));
     expect(JSON.stringify(opened)).not.toContain('Fener77');
+  });
+});
+
+describe('[4.6] sealed fields', () => {
+  it('[4.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(MqttJsConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual([
+      'clean',
+      'clientId',
+      'password',
+      'prefix',
+      'protocolVersion',
+      'socksProxy',
+      'url',
+      'username',
+    ]);
   });
 });
