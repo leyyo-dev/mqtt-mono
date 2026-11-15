@@ -41,6 +41,9 @@ MqttJs.create('devices')
 - `.native(...)` is optional, once: the client options of MQTT.js (`IClientOptions`: TLS, the last
   will, properties, ...). The URL and the options win over it, with a warning.
 - MQTT 5 by default; `protocolVersion: 4` for MQTT 3.1.1, without headers.
+- A publish or a filter the server refused for a quota (MQTT 5 reason code 0x97) is a
+  `MqttQuotaError` (429), which does not mark the connection down; other refusals are
+  `MqttPublishRefusedError` / `MqttSubscriptionRefusedError`.
 - The first connect fails with `MqttUnavailableError` when the server cannot be reached; after
   that the client reconnects and subscribes again on its own. An open while it reconnects (the
   host's probe of a connection that is down) ends that client first, so there is never a second

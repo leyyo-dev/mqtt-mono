@@ -1,22 +1,24 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
-import { config, connections, tasks } from '@leyyo/core';
+import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
   MqttHost,
   MqttPublisher,
+  MqttQuotaError,
   mqtts,
   MqttSubscriber,
   mqttSubscribers,
+  MqttTimeoutError,
   MqttUnavailableError,
   OnTopic,
   PublishTopic,
   publishedTopic,
 } from '@leyyo/mqtt';
 import { MqttMemory, mqttTesting } from '@leyyo/mqtt/testing';
-import { FlakyMqtt } from './fixtures/flaky.ts';
+import { FlakyMqtt, RefusingMqtt } from './fixtures/flaky.ts';
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -104,6 +106,36 @@ describe('[8.2] tasks of leyyo run', () => {
       await host.close();
     } finally {
       tasks.$testReset();
+    }
+  });
+});
+
+describe('[8.3] what a failed call tells of the connection', () => {
+  // After [8.2.1]: its subscribers stay in the registry, bound to the connection `devices`.
+  test('[8.3.1] a throttled or timed-out publish fails that call only; a failed ping marks the connection down', async () => {
+    mqttTesting.loadConfig();
+    const devices = RefusingMqtt.refusing('devices').configure({}).optional().attach();
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      devices.failSend = Object.assign(new Error('quota exceeded'), { code: 'quota' });
+      const busy = await devices
+        .publish('devices/d-1/telemetry', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(busy instanceof MqttQuotaError);
+      assert.equal(busy.params['$status'], 429);
+      assert.ok(!(busy instanceof ServiceUnavailableError));
+      devices.failSend = Object.assign(new Error('timed out'), { code: 'timeout' });
+      const late = await devices
+        .publish('devices/d-1/telemetry', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(late instanceof MqttTimeoutError);
+      assert.equal(late.params['$status'], 504);
+      assert.equal(connections.find('mqtt', 'devices')?.isUp, true);
+      await assert.rejects(devices.ping(), MqttUnavailableError);
+      assert.equal(connections.find('mqtt', 'devices')?.isUp, false);
+    } finally {
+      await host.close();
     }
   });
 });

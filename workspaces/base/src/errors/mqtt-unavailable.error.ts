@@ -1,6 +1,9 @@
 import { ErrorDef, ServiceUnavailableError } from '@leyyo/core';
 import { FQN } from '../fqn.ts';
 
-/** The MQTT server could not be reached or refused a call; retrying later may help. */
+/**
+ * The MQTT server could not be reached, the connection broke or it failed a call; retrying later
+ * may help. The only class of the area that marks an optional connection down (503, `dsr.10.1`).
+ */
 @ErrorDef({ message: 'MQTT {{mqtt}} is unavailable ({{op}})', fqn: FQN.of('MqttUnavailableError') })
 export class MqttUnavailableError extends ServiceUnavailableError {}

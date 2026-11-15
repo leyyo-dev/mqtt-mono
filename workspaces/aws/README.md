@@ -68,7 +68,9 @@ MqttAws.create('things')
   client reconnects (the host's probe) ends that client first and subscribes on the new one.
 - A message the policy refuses is a `MqttPublishRefusedError` (with the reason code), a refused
   filter a `MqttSubscriptionRefusedError`, a message over the negotiated packet size a
-  `MqttMessageTooLargeError`.
+  `MqttMessageTooLargeError`. A publish or a filter refused for a quota (reason code 0x97) is a
+  `MqttQuotaError` (429), an operation whose acknowledgement did not come in time
+  (`AWS_ERROR_MQTT…TIMEOUT`) a `MqttTimeoutError` (504); neither marks the connection down.
 - aws-crt ships native binaries for macOS, Linux (glibc and musl) and Windows; its install script
   only builds from source when none fits, so it stays off (`allowScripts`).
 - `native` is the aws-crt client (`leyyo.mqtt.not-open` before it is open); the library is

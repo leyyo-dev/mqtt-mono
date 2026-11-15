@@ -124,12 +124,17 @@ after them.
 
 ## Errors
 
-| Error                          | Status | When                                           |
-| ------------------------------ | ------ | ---------------------------------------------- |
-| `MqttUnavailableError`         | 503    | the server cannot be reached or refused a call |
-| `MqttMessageTooLargeError`     | 413    | a message is over the server's packet limit    |
-| `MqttPublishRefusedError`      | 403    | the server refused a message                   |
-| `MqttSubscriptionRefusedError` | 403    | the server refused a filter                    |
+| Error                          | Status | When                                                                     |
+| ------------------------------ | ------ | ------------------------------------------------------------------------ |
+| `MqttUnavailableError`         | 503    | the server cannot be reached or refused a call                           |
+| `MqttMessageTooLargeError`     | 413    | a message is over the server's packet limit                              |
+| `MqttPublishRefusedError`      | 403    | the server refused a message                                             |
+| `MqttSubscriptionRefusedError` | 403    | the server refused a filter                                              |
+| `MqttQuotaError`               | 429    | the server refused a call for a quota (reason code 0x97) or throttled it |
+| `MqttTimeoutError`             | 504    | an acknowledgement did not come in time                                  |
+
+Only `MqttUnavailableError` marks an optional connection down (`dsr.10.1`); each driver maps its
+library's errors to the others (`errorClassOf`). A failed ping is always `MqttUnavailableError`.
 
 ## Tests
 
@@ -243,7 +248,8 @@ MqttJs.named('devices').configure(MQTT_JS_CONFIG).optional();
 
 When it cannot open, it is logged once as down (`connections` of `@leyyo/core`) and tried again
 in the background; its publishes fail at once with `MqttUnavailableError` until it is back, logged
-once too. A call that fails with `MqttUnavailableError` marks it down the same way. Its
+once too. A call that fails with `MqttUnavailableError` marks it down the same way; a quota or a
+timeout (`MqttQuotaError`, `MqttTimeoutError`) fails that call only. Its
 subscribers do not stop the start: they subscribe once the connection is back. Its health check
 shows `required: false`, and `usedBy` lists its `@MqttSubscriber` and `@MqttPublisher` classes.
 

@@ -20,12 +20,18 @@ import {
   type SourceSettings,
   propagation,
 } from '@leyyo/core';
+import type { MqttQuotaError } from './errors/mqtt-quota.error.ts';
+import type { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqttTopic } from './topic.ts';
+
+/** The error classes a driver maps an error of its library to (`MqttBase.errorClassOf`). */
+export type MqttErrorClass =
+  typeof MqttUnavailableError | typeof MqttQuotaError | typeof MqttTimeoutError;
 
 /** The name of an MQTT connection created without one. */
 export const MQTT_DEFAULT_NAME = 'main';
@@ -869,6 +875,28 @@ export abstract class MqttBase<
     }
   }
 
+  /**
+   * The error class of an error of the library: `MqttQuotaError` (429) for a call the server
+   * throttled or a limit it reached, `MqttTimeoutError` (504) for a call that ran out of time
+   * (`dsr.10.2`). `undefined` (and a driver without it) is `MqttUnavailableError`, the only class
+   * that marks an optional connection down (`dsr.10.1`). Not asked for a failed ping: the ping
+   * tells whether the server answers, so any failure of it is `MqttUnavailableError`.
+   */
+  protected errorClassOf?(e: unknown): MqttErrorClass | undefined;
+
+  /**
+   * The error of the connection for an error of `op`: an error of the org stays as it is, any other
+   * becomes the class of `errorClassOf` (`MqttUnavailableError` for a ping), with the error as its
+   * cause.
+   */
+  protected mapError(e: unknown, op: string): BaseError {
+    if (e instanceof BaseError) {
+      return e;
+    }
+    const cls = (op === 'ping' ? undefined : this.errorClassOf?.(e)) ?? MqttUnavailableError;
+    return cls.from(e, { mqtt: this.name, op });
+  }
+
   /** Opens the connection from the resolved options; fails when the first attempt fails. */
   protected abstract open(): Promise<void>;
   /** Checks that the connection answers. */
@@ -1192,7 +1220,8 @@ export abstract class MqttBase<
   /**
    * Runs a call of the connection: an optional connection known to be down fails at once (not the
    * ping, which tells whether it is back), and the result of the call tells its state
-   * (`connections` of `@leyyo/core`).
+   * (`connections` of `@leyyo/core`). An error of the library becomes the class of
+   * `errorClassOf`; only `MqttUnavailableError` marks the connection down.
    */
   private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
     const connection = connections.find('mqtt', this.name);
@@ -1207,8 +1236,7 @@ export abstract class MqttBase<
       connection?.report();
       return result;
     } catch (e) {
-      const error =
-        e instanceof BaseError ? e : MqttUnavailableError.from(e, { mqtt: this.name, op });
+      const error = this.mapError(e, op);
       connection?.report(error);
       throw error;
     }

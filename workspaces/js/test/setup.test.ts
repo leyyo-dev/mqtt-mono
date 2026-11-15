@@ -12,10 +12,17 @@ import {
   stereotypes,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { MqttSubscriptionRefusedError, MqttUnavailableError, mqtts } from '@leyyo/mqtt';
+import {
+  MqttPublishRefusedError,
+  MqttQuotaError,
+  MqttSubscriptionRefusedError,
+  MqttUnavailableError,
+  mqtts,
+} from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
 import { MQTT_JS_CONFIG, MqttJs, MqttJsConfig } from '@leyyo/mqtt-js';
+import { ErrorWithReasonCode, ErrorWithSubackPacket } from 'mqtt';
 
 let url = '';
 const broker = AedesProvider.create()
@@ -326,5 +333,35 @@ describe('[4.6] sealed fields', () => {
       'url',
       'username',
     ]);
+  });
+});
+
+describe('[4.7] refusals for a quota', () => {
+  test('[4.7.1] a PUBACK or SUBACK refused for a quota (0x97) is MqttQuotaError, which keeps the connection up; other refusals stay as they were', () => {
+    const js = MqttJs.create('quota').configure({ url: 'mqtt://localhost:1' }).attach();
+    const inner = js as unknown as {
+      _publishError(e: Error, topic: string): Error;
+      _subscribeError(
+        e: Error | undefined,
+        grants: readonly { readonly qos: number }[] | undefined,
+        params: { readonly mqtt: string; readonly filter: string },
+      ): Error | undefined;
+    };
+    const busy = inner._publishError(new ErrorWithReasonCode('Quota exceeded', 0x97), 'a/b');
+    assert.ok(busy instanceof MqttQuotaError);
+    assert.equal(busy.params['$status'], 429);
+    assert.ok(
+      inner._publishError(new ErrorWithReasonCode('Not authorized', 0x87), 'a/b') instanceof
+        MqttPublishRefusedError,
+    );
+    const params = { mqtt: 'quota', filter: 'a/#' };
+    const suback = (granted: number[]): Error =>
+      new ErrorWithSubackPacket('refused', { cmd: 'suback', messageId: 1, granted });
+    assert.ok(inner._subscribeError(suback([0x97]), undefined, params) instanceof MqttQuotaError);
+    assert.ok(
+      inner._subscribeError(suback([0x87]), undefined, params) instanceof
+        MqttSubscriptionRefusedError,
+    );
+    assert.ok(inner._subscribeError(undefined, [{ qos: 0x97 }], params) instanceof MqttQuotaError);
   });
 });

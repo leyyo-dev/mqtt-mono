@@ -2,7 +2,13 @@ import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
 import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
-import { MqttUnavailableError, mqtts } from '@leyyo/mqtt';
+import {
+  MqttPublishRefusedError,
+  MqttQuotaError,
+  MqttTimeoutError,
+  MqttUnavailableError,
+  mqtts,
+} from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
 import { MQTT_AWS_CONFIG, MqttAws, MqttAwsConfig } from '@leyyo/mqtt-aws';
 
@@ -167,5 +173,54 @@ describe('[3.4] sealed fields', () => {
       'region',
       'username',
     ]);
+  });
+});
+
+describe('[3.5] refusals and timeouts', () => {
+  test('[3.5.1] a PUBACK or SUBACK refused for a quota is MqttQuotaError, an operation timeout of aws-crt MqttTimeoutError; neither marks the connection down', async () => {
+    const mqtt = MqttAws.create('limits').configure({ endpoint: ENDPOINT }).attach();
+    let reasonCode = 0x97;
+    const inner = mqtt as unknown as {
+      _client: unknown;
+      send(topic: string, message: object): Promise<void>;
+      subscribeWire(filters: readonly object[], id: number): Promise<void>;
+      mapError(e: unknown, op: string): unknown;
+    };
+    inner._client = {
+      publish: () => Promise.resolve({ reasonCode }),
+      subscribe: () => Promise.resolve({ reasonCodes: [reasonCode] }),
+    };
+    const outgoing = {
+      payload: Buffer.from('{}'),
+      qos: 1,
+      retain: false,
+      contentType: 'application/json',
+      headers: {},
+    };
+    try {
+      const busy = await inner.send('devices/d-1/telemetry', outgoing).catch((e: unknown) => e);
+      assert.ok(busy instanceof MqttQuotaError);
+      assert.equal(busy.params['$status'], 429);
+      await assert.rejects(
+        inner.subscribeWire([{ filter: 'devices/+/telemetry', qos: 1 }], 1),
+        MqttQuotaError,
+      );
+      reasonCode = 0x87;
+      await assert.rejects(inner.send('devices/d-1/telemetry', outgoing), MqttPublishRefusedError);
+    } finally {
+      inner._client = undefined;
+    }
+    const late = inner.mapError(
+      Object.assign(new Error('timed out'), { error_name: 'AWS_ERROR_MQTT_TIMEOUT' }),
+      'publish',
+    );
+    assert.ok(late instanceof MqttTimeoutError);
+    assert.equal(late.params['$status'], 504);
+    assert.ok(
+      inner.mapError(
+        Object.assign(new Error('closed'), { error_name: 'AWS_ERROR_MQTT5_USER_REQUESTED_STOP' }),
+        'publish',
+      ) instanceof MqttUnavailableError,
+    );
   });
 });

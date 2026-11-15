@@ -4,7 +4,9 @@ import {
   MqttFormatItems,
   MqttMessageTooLargeError,
   MqttPublishRefusedError,
+  MqttQuotaError,
   MqttSubscriptionRefusedError,
+  MqttTimeoutError,
   MqttUnavailableError,
 } from '@leyyo/mqtt';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
@@ -20,6 +22,8 @@ describe('[4.1] en texts', () => {
       MqttPublishRefusedError,
       MqttSubscriptionRefusedError,
       MqttUnavailableError,
+      MqttQuotaError,
+      MqttTimeoutError,
     ]) {
       assert.equal(typeof errors[cls.name], 'string', cls.name);
     }

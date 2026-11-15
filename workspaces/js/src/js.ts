@@ -4,6 +4,7 @@ import {
   MqttBase,
   MqttMessageTooLargeError,
   MqttPublishRefusedError,
+  MqttQuotaError,
   MqttSetup,
   MqttSubscriptionRefusedError,
   MqttUnavailableError,
@@ -40,6 +41,8 @@ const URL_KEYS: readonly string[] = ['host', 'hostname', 'port', 'protocol', 'pa
 
 /** The reason code of a refused subscription in a SUBACK. */
 const REFUSED = 0x80;
+/** The reason code of a PUBACK or SUBACK refused for a quota of the server (MQTT 5). */
+const QUOTA_EXCEEDED = 0x97;
 
 /** The user properties of a packet as text, names in lower case. */
 function headersOf(packet: IPublishPacket): Record<string, string> {
@@ -380,9 +383,15 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     });
   }
 
-  /** The error of a failed publish: a refused PUBACK (MQTT 5) as `MqttPublishRefusedError`. */
+  /**
+   * The error of a failed publish: a PUBACK (MQTT 5) refused for a quota as `MqttQuotaError` (it
+   * does not mark the connection down), any other refused one as `MqttPublishRefusedError`.
+   */
   private _publishError(e: Error, topic: string): Error {
     // MQTT.js fails the call with the reason code of a refused PUBACK (MQTT 5).
+    if (e instanceof ErrorWithReasonCode && e.code === QUOTA_EXCEEDED) {
+      return MqttQuotaError.from(e, { mqtt: this.name, op: 'publish', reasonCode: e.code });
+    }
     if (e instanceof ErrorWithReasonCode && e.code >= REFUSED) {
       return MqttPublishRefusedError.from(e, {
         mqtt: this.name,
@@ -404,13 +413,17 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   ): Error | undefined {
     // MQTT.js fails the call with the SUBACK when the server refused a filter.
     if (e instanceof ErrorWithSubackPacket && e.packet.granted.some((g) => this._isRefused(g))) {
-      return MqttSubscriptionRefusedError.from(e, params);
+      return e.packet.granted.includes(QUOTA_EXCEEDED)
+        ? MqttQuotaError.from(e, { ...params, op: 'subscribe' })
+        : MqttSubscriptionRefusedError.from(e, params);
     }
     if (e !== undefined) {
       return e;
     }
     if (grants?.some((g) => this._isRefused(g.qos)) === true) {
-      return new MqttSubscriptionRefusedError(params);
+      return grants.some((g) => g.qos === QUOTA_EXCEEDED)
+        ? new MqttQuotaError({ ...params, op: 'subscribe' })
+        : new MqttSubscriptionRefusedError(params);
     }
     return undefined;
   }

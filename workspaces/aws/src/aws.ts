@@ -2,9 +2,12 @@ import { DeveloperError, logger, type HookSet } from '@leyyo/core';
 import {
   MqttBase,
   MqttMessageTooLargeError,
+  type MqttErrorClass,
   MqttPublishRefusedError,
+  MqttQuotaError,
   MqttSetup,
   MqttSubscriptionRefusedError,
+  MqttTimeoutError,
   MqttUnavailableError,
   type MqttQos,
   type MqttSettings,
@@ -32,6 +35,8 @@ const log = logger.named('leyyo.mqtt.aws');
 
 /** The first reason code of a refusal in a PUBACK or SUBACK. */
 const REFUSED = 0x80;
+/** The `error_name` of aws-crt for an operation whose acknowledgement did not come in time. */
+const TIMEOUT_NAME = /^AWS_ERROR_MQTT.*TIMEOUT/;
 
 /** The QoS of aws-crt for each QoS of Leyyo. */
 const QOS: Readonly<Record<MqttQos, mqtt5.QoS>> = {
@@ -233,6 +238,16 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     return Promise.resolve();
   }
 
+  /**
+   * An operation of aws-crt whose acknowledgement did not come in time (`AWS_ERROR_MQTT…TIMEOUT`)
+   * is `MqttTimeoutError`; the rest is `MqttUnavailableError`.
+   */
+  protected override errorClassOf(e: unknown): MqttErrorClass | undefined {
+    const name =
+      typeof e === 'object' && e !== null ? (e as { error_name?: unknown }).error_name : undefined;
+    return typeof name === 'string' && TIMEOUT_NAME.test(name) ? MqttTimeoutError : undefined;
+  }
+
   protected async send(topic: string, message: MqttWireOutgoing): Promise<void> {
     const limitBytes = this._limitBytes;
     const bytes = message.payload.byteLength;
@@ -251,6 +266,9 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         ? {}
         : { userProperties: headers.map(([name, value]) => ({ name, value })) }),
     });
+    if (result?.reasonCode === mqtt5.PubackReasonCode.QuotaExceeded) {
+      throw new MqttQuotaError({ mqtt: this.name, op: 'publish', reasonCode: result.reasonCode });
+    }
     if (result !== undefined && isRefused(result.reasonCode)) {
       throw new MqttPublishRefusedError({
         mqtt: this.name,
@@ -266,6 +284,14 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       subscriptionIdentifier: id,
     });
     const index = suback.reasonCodes.findIndex((code) => isRefused(code));
+    if (index >= 0 && suback.reasonCodes[index] === mqtt5.SubackReasonCode.QuotaExceeded) {
+      throw new MqttQuotaError({
+        mqtt: this.name,
+        op: 'subscribe',
+        filter: filters[index]?.filter ?? '',
+        reasonCode: mqtt5.SubackReasonCode.QuotaExceeded,
+      });
+    }
     if (index >= 0) {
       throw new MqttSubscriptionRefusedError({
         mqtt: this.name,

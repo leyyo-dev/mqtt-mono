@@ -11,6 +11,8 @@ export {
 export { MqttMessageTooLargeError } from './errors/mqtt-message-too-large.error.ts';
 export { MqttPublishRefusedError } from './errors/mqtt-publish-refused.error.ts';
 export { MqttSubscriptionRefusedError } from './errors/mqtt-subscription-refused.error.ts';
+export { MqttQuotaError } from './errors/mqtt-quota.error.ts';
+export { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
 export { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 export { MqttBrokerHost, MqttHost } from './host.ts';
 export type { MqttHook } from './hooks.ts';
@@ -19,6 +21,7 @@ export {
   MqttBase,
   RESERVED_HEADERS,
   type MqttBaseLeyyo,
+  type MqttErrorClass,
   type MqttMessage,
   type MqttOptions,
   type MqttSettings,
