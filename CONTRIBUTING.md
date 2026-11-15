@@ -93,6 +93,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
 ## Tests
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
+- `describe`/`test` are imported from `vitest` (never `it`); assertions use `node:assert`
+  (`import { strict as assert } from 'node:assert'`), and `testMatch` of `@leyyo/core/testing`
+  where it has no form (`same`, `like`, `error`, `anyOf`, `text`, `someOf`). Never Vitest's
+  `expect`; ESLint asks for `test` and for an assertion in every test.
 - Every driver runs the shared suite of `@leyyo/mqtt/testing` (`mqttSuite`). The MQTT.js driver
   runs it against an Aedes broker in the test process (MQTT 3.1.1) always; the MQTT.js and AWS
   drivers run it against a real server on MQTT 5 when their own keys are set (`dsr.7.1`) and skip

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config, container } from '@leyyo/core';
 import { MetricsService } from '@leyyo/app-infra';
 import {
@@ -26,7 +27,7 @@ afterEach(() => {
 });
 
 describe('[12.1] metrics', () => {
-  it('[12.1.1] messages are labelled by template and filter, never by the filled topic', async () => {
+  test('[12.1.1] messages are labelled by template and filter, never by the filled topic', async () => {
     mqttTesting.loadConfig();
     const service = new MetricsService();
     mqttMetrics.attach(service);
@@ -47,19 +48,25 @@ describe('[12.1] metrics', () => {
     await mqtt.publish('devices/EF56/telemetry', { data: 'not json', format: 'text' });
     await mqtt.drain();
     const text = await service.render();
-    expect(text).toContain(
-      'mqtt_messages_published_total{connection="main",topic="devices/{deviceId}/telemetry"} 2',
+    assert.ok(
+      text.includes(
+        'mqtt_messages_published_total{connection="main",topic="devices/{deviceId}/telemetry"} 2',
+      ),
     );
-    expect(text).toContain('mqtt_messages_published_total{connection="main",topic="(direct)"} 1');
+    assert.ok(text.includes('mqtt_messages_published_total{connection="main",topic="(direct)"} 1'));
     for (const result of ['failed', 'ok', 'invalid']) {
-      expect(text).toContain(
-        `mqtt_messages_received_total{connection="main",filter="devices/+/telemetry",result="${result}"} 1`,
+      assert.ok(
+        text.includes(
+          `mqtt_messages_received_total{connection="main",filter="devices/+/telemetry",result="${result}"} 1`,
+        ),
       );
     }
-    expect(text).toContain(
-      'mqtt_message_duration_seconds_count{connection="main",filter="devices/+/telemetry"} 2',
+    assert.ok(
+      text.includes(
+        'mqtt_message_duration_seconds_count{connection="main",filter="devices/+/telemetry"} 2',
+      ),
     );
-    expect(text).not.toContain('AB12');
+    assert.ok(!text.includes('AB12'));
     await mqtt.close();
   });
 });

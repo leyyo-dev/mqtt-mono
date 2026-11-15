@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { asl, defineAslRules, logger, messaging } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
@@ -28,7 +29,7 @@ function receive(mqtt: MqttMemory, wire: MqttWireIncoming): Promise<void> {
 }
 
 describe('[5.1] prefix', () => {
-  it('[5.1.1] the prefix is on the wire, never in the received topic', async () => {
+  test('[5.1.1] the prefix is on the wire, never in the received topic', async () => {
     const mqtt = await open('dev');
     const got: string[] = [];
     await mqtt.subscribe({
@@ -40,13 +41,13 @@ describe('[5.1] prefix', () => {
     });
     await mqtt.publish('orders/order-created', { data: 1 });
     await mqtt.drain();
-    expect([...mqtt.native.published.keys()]).toEqual(['dev/orders/order-created']);
-    expect(got).toEqual(['orders/order-created']);
+    testMatch.same([...mqtt.native.published.keys()], ['dev/orders/order-created']);
+    testMatch.same(got, ['orders/order-created']);
   });
 });
 
 describe('[5.2] delivery', () => {
-  it('[5.2.1] a message matched by two filters of one subscription comes once', async () => {
+  test('[5.2.1] a message matched by two filters of one subscription comes once', async () => {
     const mqtt = await open();
     let count = 0;
     await mqtt.subscribe({
@@ -58,10 +59,10 @@ describe('[5.2] delivery', () => {
     });
     await mqtt.publish('orders/order-created', { data: 1 });
     await mqtt.drain();
-    expect(count).toBe(1);
+    assert.equal(count, 1);
   });
 
-  it('[5.2.2] a failing handler and an unreadable payload are logged', async () => {
+  test('[5.2.2] a failing handler and an unreadable payload are logged', async () => {
     const mqtt = await open();
     const lines = logger.$testCapture();
     await mqtt.subscribe({
@@ -71,13 +72,13 @@ describe('[5.2] delivery', () => {
     await mqtt.publish('orders/order-created', { data: 1 });
     await mqtt.publish('orders/order-created', { data: 'not json', format: 'text' });
     await mqtt.drain();
-    expect(lines.map((l) => l.message)).toEqual([
-      'an MQTT message could not be handled',
-      'an MQTT payload could not be read',
-    ]);
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['an MQTT message could not be handled', 'an MQTT payload could not be read'],
+    );
   });
 
-  it('[5.2.3] close waits for the messages already received', async () => {
+  test('[5.2.3] close waits for the messages already received', async () => {
     const mqtt = await open();
     const done: number[] = [];
     await mqtt.subscribe<number>({
@@ -89,10 +90,10 @@ describe('[5.2] delivery', () => {
     });
     await mqtt.publish('orders/order-created', { data: 1 });
     await mqtt.close();
-    expect(done).toEqual([1]);
+    testMatch.same(done, [1]);
   });
 
-  it('[5.2.4] a shared subscription has its group on the wire and in messaging', async () => {
+  test('[5.2.4] a shared subscription has its group on the wire and in messaging', async () => {
     const mqtt = await open('dev');
     const groups: (string | undefined)[] = [];
     const sub = await mqtt.subscribe({
@@ -105,13 +106,14 @@ describe('[5.2] delivery', () => {
     });
     await mqtt.publish('devices/d1/telemetry', { data: 1 });
     await mqtt.drain();
-    expect(sub.group).toBe('telemetry-writer');
-    expect(groups).toEqual(['telemetry-writer']);
-    await expect(
+    assert.equal(sub.group, 'telemetry-writer');
+    testMatch.same(groups, ['telemetry-writer']);
+    await assert.rejects(
       mqtt.subscribe({ filters: 'x/y', group: 'Bad Group', handler: () => Promise.resolve() }),
-    ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.mqtt.invalid-group' }));
+      testMatch.error({ code: 'leyyo.mqtt.invalid-group' }),
+    );
   });
-  it('[5.2.5] on MQTT 5 a message goes only to the subscriptions it names', async () => {
+  test('[5.2.5] on MQTT 5 a message goes only to the subscriptions it names', async () => {
     const mqtt = await open();
     const old: string[] = [];
     const late: string[] = [];
@@ -134,31 +136,32 @@ describe('[5.2] delivery', () => {
     });
     await mqtt.drain();
     // The retained copy goes to the new subscription only, not again to the first one.
-    expect(old).toEqual(['debug']);
-    expect(late).toEqual(['debug']);
+    testMatch.same(old, ['debug']);
+    testMatch.same(late, ['debug']);
   });
 });
 
 describe('[5.3] publishing', () => {
-  it('[5.3.1] writes the content type, QoS, retain flag and headers', async () => {
+  test('[5.3.1] writes the content type, QoS, retain flag and headers', async () => {
     const mqtt = await open();
     await mqtt.publish('orders/order-created', { data: { id: 1 }, qos: 2, retain: true });
     const [sent] = mqtt.native.published.get('orders/order-created') ?? [];
-    expect(sent).toMatchObject({ qos: 2, retain: true, contentType: 'application/json' });
-    expect(sent?.headers['data-version']).toBe('1');
-    expect(mqtt.native.retained.has('orders/order-created')).toBe(true);
+    testMatch.like(sent, { qos: 2, retain: true, contentType: 'application/json' });
+    assert.equal(sent?.headers['data-version'], '1');
+    assert.equal(mqtt.native.retained.has('orders/order-created'), true);
   });
 
-  it('[5.3.2] refuses a data version that is not a positive integer', async () => {
+  test('[5.3.2] refuses a data version that is not a positive integer', async () => {
     const mqtt = await open();
-    await expect(mqtt.publish('orders/order-created', { data: 1, dataVersion: 0 })).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.mqtt.invalid-data-version' }),
+    await assert.rejects(
+      mqtt.publish('orders/order-created', { data: 1, dataVersion: 0 }),
+      testMatch.error({ code: 'leyyo.mqtt.invalid-data-version' }),
     );
   });
 });
 
 describe('[5.4] propagation', () => {
-  it('[5.4.1] with isBaggageTrusted the propagated context fields reach the subscriber, in the baggage property', async () => {
+  test('[5.4.1] with isBaggageTrusted the propagated context fields reach the subscriber, in the baggage property', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Tenant', {
       tenantId: { type: 'text', propagate: true },
     });
@@ -176,12 +179,12 @@ describe('[5.4] propagation', () => {
       await mqtt.publish('tenants/tenant-seen', { data: 1 });
     });
     await mqtt.drain();
-    expect(seen).toEqual(['t-9']);
+    testMatch.same(seen, ['t-9']);
     const [sent] = mqtt.native.published.get('tenants/tenant-seen') ?? [];
-    expect(sent?.headers['baggage']).toBe('test.mqtt.Tenant.tenantId=%22t-9%22');
+    assert.equal(sent?.headers['baggage'], 'test.mqtt.Tenant.tenantId=%22t-9%22');
   });
 
-  it('[5.4.2] the baggage of a received message is ignored by default', async () => {
+  test('[5.4.2] the baggage of a received message is ignored by default', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Device', {
       tenantId: { type: 'text', propagate: true },
     });
@@ -202,10 +205,10 @@ describe('[5.4] propagation', () => {
       isDuplicate: false,
       headers: { baggage: 'test.mqtt.Device.tenantId=%22forged%22' },
     });
-    expect(seen).toEqual([undefined]);
+    testMatch.same(seen, [undefined]);
   });
 
-  it('[5.4.3] a malformed correlation id of a device is not taken, a well-formed one is', async () => {
+  test('[5.4.3] a malformed correlation id of a device is not taken, a well-formed one is', async () => {
     const mqtt = await open();
     const seen: (string | undefined)[] = [];
     await mqtt.subscribe({
@@ -225,13 +228,13 @@ describe('[5.4] propagation', () => {
     });
     await receive(mqtt, wire('bad id\nwith a line break'));
     await receive(mqtt, wire('corr-42'));
-    expect(seen[0]).not.toBe('bad id\nwith a line break');
-    expect(seen[1]).toBe('corr-42');
+    assert.notEqual(seen[0], 'bad id\nwith a line break');
+    assert.equal(seen[1], 'corr-42');
   });
 });
 
 describe('[5.5] retained messages', () => {
-  it('[5.5.1] an empty retained message clears it, reaches the subscribers and is skipped', async () => {
+  test('[5.5.1] an empty retained message clears it, reaches the subscribers and is skipped', async () => {
     const mqtt = await open();
     const lines = logger.$testCapture();
     const got: unknown[] = [];
@@ -251,13 +254,19 @@ describe('[5.5] retained messages', () => {
     await mqtt.clearRetained('settings/level');
     await mqtt.drain();
     // As on a server, the empty message goes to the current subscribers.
-    expect(received.mock.calls.map(([w]) => w.payload.length)).toEqual([0]);
-    expect(got).toEqual([{ level: 'debug' }]);
-    expect(mqtt.native.retained.has('settings/level')).toBe(false);
-    expect(lines.filter((l) => l.level === 'error')).toEqual([]);
+    testMatch.same(
+      received.mock.calls.map(([w]) => w.payload.length),
+      [0],
+    );
+    testMatch.same(got, [{ level: 'debug' }]);
+    assert.equal(mqtt.native.retained.has('settings/level'), false);
+    testMatch.same(
+      lines.filter((l) => l.level === 'error'),
+      [],
+    );
   });
 
-  it('[5.5.2] an empty payload never reaches a json handler and logs no error', async () => {
+  test('[5.5.2] an empty payload never reaches a json handler and logs no error', async () => {
     const mqtt = await open();
     const lines = logger.$testCapture();
     let calls = 0;
@@ -276,13 +285,16 @@ describe('[5.5] retained messages', () => {
       isDuplicate: false,
       headers: {},
     });
-    expect(calls).toBe(0);
-    expect(lines.filter((l) => l.level === 'error')).toEqual([]);
+    assert.equal(calls, 0);
+    testMatch.same(
+      lines.filter((l) => l.level === 'error'),
+      [],
+    );
   });
 });
 
 describe('[5.6] handler timeout', () => {
-  it('[5.6.1] a hung handler is settled after handlerTimeoutMs, its signal aborted, and the next message runs', async () => {
+  test('[5.6.1] a hung handler is settled after handlerTimeoutMs, its signal aborted, and the next message runs', async () => {
     const mqtt = await open();
     const lines = logger.$testCapture();
     const signals: AbortSignal[] = [];
@@ -300,14 +312,17 @@ describe('[5.6] handler timeout', () => {
     await mqtt.publish('orders/order-created', { data: 1 });
     await mqtt.publish('orders/order-created', { data: 2 });
     await mqtt.drain();
-    expect(got).toEqual([1, 2]);
-    expect(signals[0]?.aborted).toBe(true);
-    expect(signals[0]?.reason).toMatchObject({ name: 'HandlerTimeoutError' });
-    expect(signals[1]?.aborted).toBe(false);
-    expect(lines.map((l) => l.message)).toEqual(['an MQTT message could not be handled']);
+    testMatch.same(got, [1, 2]);
+    assert.equal(signals[0]?.aborted, true);
+    testMatch.like(signals[0].reason, { name: 'HandlerTimeoutError' });
+    assert.equal(signals[1]?.aborted, false);
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['an MQTT message could not be handled'],
+    );
   });
 
-  it('[5.6.2] the connection gives the default, the subscriber its own; invalid values are refused', async () => {
+  test('[5.6.2] the connection gives the default, the subscriber its own; invalid values are refused', async () => {
     const setup = MqttMemory.create();
     const mqtt = setup.configure({ handlerTimeoutMs: 20 }).attach();
     await mqtt.connect();
@@ -315,20 +330,25 @@ describe('[5.6] handler timeout', () => {
     await mqtt.subscribe({ filters: 'a/b', handler: () => new Promise(() => undefined) });
     await mqtt.publish('a/b', { data: 1 });
     await mqtt.drain();
-    expect(lines.map((l) => l.message)).toEqual(['an MQTT message could not be handled']);
-    await expect(
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['an MQTT message could not be handled'],
+    );
+    await assert.rejects(
       mqtt.subscribe({ filters: 'c/d', handlerTimeoutMs: 0, handler: () => Promise.resolve() }),
-    ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.mqtt.invalid-handler-timeout' }));
-    expect(
+      testMatch.error({ code: 'leyyo.mqtt.invalid-handler-timeout' }),
+    );
+    assert.equal(
       testTool.codeOf(() =>
         MqttMemory.named('other').configure({ handlerTimeoutMs: 1.5 }).attach(),
       ),
-    ).toBe('leyyo.mqtt.invalid-handler-timeout');
+      'leyyo.mqtt.invalid-handler-timeout',
+    );
   });
 });
 
 describe('[5.7] data version of a received message', () => {
-  it('[5.7.1] a data-version that is not a positive integer is dropped before the handler', async () => {
+  test('[5.7.1] a data-version that is not a positive integer is dropped before the handler', async () => {
     const mqtt = await open();
     const lines = logger.$testCapture();
     const versions: number[] = [];
@@ -357,15 +377,17 @@ describe('[5.7] data version of a received message', () => {
       isDuplicate: false,
       headers: {},
     });
-    expect(versions).toEqual([2, 1]);
-    expect(
-      lines.filter((l) => l.message === 'an MQTT message with an invalid data-version is dropped'),
-    ).toHaveLength(7);
+    testMatch.same(versions, [2, 1]);
+    assert.equal(
+      lines.filter((l) => l.message === 'an MQTT message with an invalid data-version is dropped')
+        .length,
+      7,
+    );
   });
 });
 
 describe('[5.8] context of a handler', () => {
-  it('[5.8.1] a handler runs in an mqtt context, with the messaging and mqttCall fields', async () => {
+  test('[5.8.1] a handler runs in an mqtt context, with the messaging and mqttCall fields', async () => {
     const mqtt = await open();
     const seen: { kind: string | undefined; system: string | undefined }[] = [];
     await mqtt.subscribe({
@@ -377,6 +399,6 @@ describe('[5.8] context of a handler', () => {
     });
     await mqtt.publish('devices/d1/telemetry', { data: 1 });
     await mqtt.drain();
-    expect(seen).toEqual([{ kind: 'mqtt', system: 'mqtt' }]);
+    testMatch.same(seen, [{ kind: 'mqtt', system: 'mqtt' }]);
   });
 });

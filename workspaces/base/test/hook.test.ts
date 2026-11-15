@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   messagingHookTool,
   messagingPolicyTool,
@@ -9,7 +10,7 @@ import {
   type SourceClosed,
   type SourceOpened,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { mqtts } from '@leyyo/mqtt';
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 
@@ -20,7 +21,7 @@ afterEach(() => {
 });
 
 describe('[13.1] hooks (docs/hooks.md)', () => {
-  it('[13.1.1] a hook object and a transport get opened and closed', async () => {
+  test('[13.1.1] a hook object and a transport get opened and closed', async () => {
     const opened: SourceOpened[] = [];
     const closed: SourceClosed[] = [];
     const transport = testTool.transport();
@@ -29,8 +30,8 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
     const db = MqttMemory.create('sensors').configure({ hasProperties: false }).attach();
     await db.connect();
     await testTool.settle();
-    expect(opened).toHaveLength(1);
-    expect(opened[0]).toMatchObject({
+    assert.equal(opened.length, 1);
+    testMatch.like(opened[0], {
       area: 'mqtt',
       tech: 'memory',
       name: 'sensors',
@@ -39,18 +40,21 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
       omitted: [],
       hasNative: false,
     });
-    expect(opened[0]?.sharedWith).toBeUndefined();
-    expect(Number.isNaN(Date.parse(opened[0]?.openedAt ?? ''))).toBe(false);
+    assert.equal(opened[0]?.sharedWith, undefined);
+    assert.equal(Number.isNaN(Date.parse(opened[0]?.openedAt ?? '')), false);
     await db.close();
     await testTool.settle();
-    expect(closed).toHaveLength(1);
-    expect(closed[0]).toMatchObject({ area: 'mqtt', tech: 'memory', name: 'sensors' });
-    expect(closed[0]?.openMs).toBeGreaterThanOrEqual(0);
-    expect(transport.sent.map((s) => s.channel)).toEqual(['mqtt.opened', 'mqtt.closed']);
-    expect(transport.sent[0]?.data).toEqual(opened[0]);
+    assert.equal(closed.length, 1);
+    testMatch.like(closed[0], { area: 'mqtt', tech: 'memory', name: 'sensors' });
+    assert.ok((closed[0]?.openMs ?? NaN) >= 0);
+    testMatch.same(
+      transport.sent.map((s) => s.channel),
+      ['mqtt.opened', 'mqtt.closed'],
+    );
+    testMatch.same(transport.sent[0]?.data, opened[0]);
   });
 
-  it('[13.1.2] without a hook nothing is built', async () => {
+  test('[13.1.2] without a hook nothing is built', async () => {
     let reads = 0;
     // A field only the hook's event reads, counting its reads.
     const probe = {
@@ -65,25 +69,25 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
     await db.connect();
     await db.close();
     await testTool.settle();
-    expect(reads).toBe(0);
+    testMatch.same(reads, 0);
     mqtts.hook({});
     await db.connect();
     await testTool.settle();
-    expect(reads).toBeGreaterThan(0);
+    assert.ok(reads > 0);
   });
 
-  it('[13.1.5] closing a connection that never opened sends nothing', async () => {
+  test('[13.1.5] closing a connection that never opened sends nothing', async () => {
     const closed: SourceClosed[] = [];
     mqtts.hook({ closed: (e) => void closed.push(e) });
     const db = MqttMemory.create().configure({}).attach();
     await db.close();
     await testTool.settle();
-    expect(closed).toHaveLength(0);
+    assert.equal(closed.length, 0);
   });
 });
 
 describe('[13.2] endpoints', () => {
-  it('[13.2.1] a subscriber is declared at subscribe and observed at its first message; a publisher at its first publish', async () => {
+  test('[13.2.1] a subscriber is declared at subscribe and observed at its first message; a publisher at its first publish', async () => {
     const declared: MessagingEndpoint[] = [];
     const observed: MessagingEndpoint[] = [];
     mqtts.hook({
@@ -113,8 +117,8 @@ describe('[13.2] endpoints', () => {
     });
     await db.drain();
     await testTool.settle();
-    expect(declared).toEqual([
-      expect.objectContaining({
+    testMatch.like(declared, [
+      {
         area: 'mqtt',
         tech: 'memory',
         source: 'devices',
@@ -125,8 +129,8 @@ describe('[13.2] endpoints', () => {
         reason: 'stores the readings',
         details: { qos: 0 },
         kind: 'declared',
-      }),
-      expect.objectContaining({
+      },
+      {
         role: 'reader',
         target: 'alerts/fire',
         isPattern: false,
@@ -134,33 +138,34 @@ describe('[13.2] endpoints', () => {
         mode: 'shared',
         details: { qos: 1 },
         kind: 'declared',
-      }),
+      },
     ]);
-    expect(declared[0]?.group).toBeUndefined();
-    expect(observed).toHaveLength(2);
-    expect(observed).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+    assert.equal(declared[0]?.group, undefined);
+    assert.equal(observed.length, 2);
+    testMatch.like(
+      observed,
+      testMatch.someOf([
+        {
           role: 'reader',
           target: 'devices/+/telemetry',
           kind: 'observed',
-        }),
-        expect.objectContaining({
+        },
+        {
           role: 'writer',
           target: 'devices/{deviceId}/telemetry',
           isPattern: true,
           kind: 'observed',
-        }),
+        },
       ]),
     );
     // The concrete topics, which may name a device, are never reported.
-    expect(JSON.stringify([...declared, ...observed])).not.toMatch(/ab12|cd34/);
+    assert.doesNotMatch(JSON.stringify([...declared, ...observed]), /ab12|cd34/);
     await telemetry.stop();
     await alerts.stop();
     await db.close();
   });
 
-  it('[13.2.2] a filter or a template given by its policy: readers outside it are refused, the endpoints carry the policy, never a concrete topic', async () => {
+  test('[13.2.2] a filter or a template given by its policy: readers outside it are refused, the endpoints carry the policy, never a concrete topic', async () => {
     const declared: MessagingEndpoint[] = [];
     const observed: MessagingEndpoint[] = [];
     mqtts.hook({
@@ -178,12 +183,15 @@ describe('[13.2] endpoints', () => {
     const reboot: MessagingPolicy = { target: 'fleet/reboot', owner: self, isSensitive: true };
     const db = MqttMemory.create('policies').configure({}).attach();
     await db.connect();
-    await expect(
-      db.subscribe({ filters: closed, handler: () => Promise.resolve() }),
-    ).rejects.toThrow(/not among the readers/);
-    expect(() => {
-      db.declare({ ...closed, target: 'alerts/fire' });
-    }).toThrow(/not among the writers/);
+    await assert.rejects(db.subscribe({ filters: closed, handler: () => Promise.resolve() }), {
+      message: /not among the readers/,
+    });
+    assert.throws(
+      () => {
+        db.declare({ ...closed, target: 'alerts/fire' });
+      },
+      { message: /not among the writers/ },
+    );
     db.declare(commands);
     const subscription = await db.subscribe({
       filters: [telemetry],
@@ -194,39 +202,40 @@ describe('[13.2] endpoints', () => {
     await db.publish(reboot, { data: {} });
     await db.drain();
     await testTool.settle();
-    expect(declared).toEqual([
-      expect.objectContaining({
+    testMatch.like(declared, [
+      {
         role: 'writer',
         target: 'devices/{deviceId}/commands',
         isPattern: true,
         policy: commands,
-      }),
-      expect.objectContaining({ role: 'reader', target: 'devices/+/telemetry', policy: telemetry }),
+      },
+      { role: 'reader', target: 'devices/+/telemetry', policy: telemetry },
     ]);
-    expect(observed).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+    testMatch.like(
+      observed,
+      testMatch.someOf([
+        {
           role: 'reader',
           target: 'devices/+/telemetry',
           policy: telemetry,
-        }),
-        expect.objectContaining({ role: 'writer', target: '(direct)' }),
-        expect.objectContaining({
+        },
+        { role: 'writer', target: '(direct)' },
+        {
           role: 'writer',
           target: 'devices/{deviceId}/commands',
           policy: commands,
-        }),
-        expect.objectContaining({ role: 'writer', target: 'fleet/reboot', policy: reboot }),
+        },
+        { role: 'writer', target: 'fleet/reboot', policy: reboot },
       ]),
     );
-    expect(observed).toHaveLength(4);
-    expect(JSON.stringify([...declared, ...observed])).not.toMatch(/ab12/);
+    assert.equal(observed.length, 4);
+    assert.doesNotMatch(JSON.stringify([...declared, ...observed]), /ab12/);
     await subscription.stop();
     await db.close();
     messagingPolicyTool.$testReset();
   });
 
-  it('[13.2.4] a command of the hub pauses a subscriber by its filter and a resume subscribes it again', async () => {
+  test('[13.2.4] a command of the hub pauses a subscriber by its filter and a resume subscribes it again', async () => {
     const changes: string[] = [];
     mqtts.hook({
       endpointPaused: (e) => void changes.push(`paused ${e.target} ${e.change?.reason ?? ''}`),
@@ -255,14 +264,14 @@ describe('[13.2] endpoints', () => {
     await db.publish('devices/ab12/telemetry', { data: { id: 3 } });
     await db.drain();
     await testTool.settle();
-    expect(got).toEqual([3]);
-    expect(changes).toEqual([
+    testMatch.same(got, [3]);
+    testMatch.same(changes, [
       'paused devices/+/telemetry downstream is down',
       'paused alerts/fire downstream is down',
       'resumed devices/+/telemetry ops',
       'resumed alerts/fire ops',
     ]);
-    expect(JSON.stringify(changes)).not.toMatch(/ab12/);
+    assert.doesNotMatch(JSON.stringify(changes), /ab12/);
     await subscription.stop();
     await db.close();
   });

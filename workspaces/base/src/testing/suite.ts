@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { asl, DeveloperError, messaging } from '@leyyo/core';
 import { mqttCall, MqttUnavailableError, type MqttBase, type MqttMessage } from '@leyyo/mqtt';
 
@@ -66,7 +68,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
   });
 
   describe(`[${n}.1] publish and subscribe`, () => {
-    it(`[${n}.1.1] delivers the data, and with MQTT 5 the version, headers and correlation id`, async () => {
+    test(`[${n}.1.1] delivers the data, and with MQTT 5 the version, headers and correlation id`, async () => {
       const name = topic('orders/order-created');
       const got: MqttMessage<{ orderId: number }>[] = [];
       const correlations: (string | undefined)[] = [];
@@ -90,21 +92,21 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         { correlationId: 'corr-1' },
       );
       await until(() => got.length === 1, waitMs);
-      expect(got[0]).toMatchObject({ topic: name, filter: name, data: { orderId: 1 }, qos: 1 });
+      testMatch.like(got[0], { topic: name, filter: name, data: { orderId: 1 }, qos: 1 });
       if (mqtt.hasProperties) {
-        expect(got[0]?.dataVersion).toBe(2);
-        expect(got[0]?.headers).toMatchObject({ tenant: 't1', 'correlation-id': 'corr-1' });
-        expect(correlations).toEqual(['corr-1']);
+        assert.equal(got[0]?.dataVersion, 2);
+        testMatch.like(got[0].headers, { tenant: 't1', 'correlation-id': 'corr-1' });
+        testMatch.same(correlations, ['corr-1']);
       } else {
-        expect(got[0]?.dataVersion).toBe(1);
-        expect(got[0]?.headers).toEqual({});
-        expect(correlations).not.toEqual(['corr-1']);
+        assert.equal(got[0]?.dataVersion, 1);
+        testMatch.same(got[0].headers, {});
+        assert.notDeepEqual(correlations, ['corr-1']);
       }
-      expect(sub.filters).toEqual([name]);
+      testMatch.same(sub.filters, [name]);
       await sub.stop();
     });
 
-    it(`[${n}.1.2] every subscriber gets every message, in order`, async () => {
+    test(`[${n}.1.2] every subscriber gets every message, in order`, async () => {
       const a: number[] = [];
       const b: number[] = [];
       const subA = await mqtt.subscribe<number>({
@@ -126,13 +128,13 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         await mqtt.publish(topic('orders/order-paid'), { data });
       }
       await until(() => a.length === 3 && b.length === 3, waitMs);
-      expect(a).toEqual([1, 2, 3]);
-      expect(b).toEqual([1, 2, 3]);
+      testMatch.same(a, [1, 2, 3]);
+      testMatch.same(b, [1, 2, 3]);
       await subA.stop();
       await subB.stop();
     });
 
-    it(`[${n}.1.3] + matches one segment, # the rest`, async () => {
+    test(`[${n}.1.3] + matches one segment, # the rest`, async () => {
       const plus: string[] = [];
       const hash: string[] = [];
       const subPlus = await mqtt.subscribe({
@@ -155,13 +157,13 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await mqtt.publish(topic('alerts/fire/floor-2'), { data: 4 });
       await mqtt.publish(topic('alerts/smoke'), { data: 5 });
       await until(() => plus.length === 2 && hash.length === 2, waitMs);
-      expect(plus).toEqual([topic('devices/AB12/telemetry'), topic('devices/CD34/telemetry')]);
-      expect(hash).toEqual([topic('alerts/fire/floor-2'), topic('alerts/smoke')]);
+      testMatch.same(plus, [topic('devices/AB12/telemetry'), topic('devices/CD34/telemetry')]);
+      testMatch.same(hash, [topic('alerts/fire/floor-2'), topic('alerts/smoke')]);
       await subPlus.stop();
       await subHash.stop();
     });
 
-    it(`[${n}.1.4] writes the messaging fields with the filter, and the topic in mqttCall`, async () => {
+    test(`[${n}.1.4] writes the messaging fields with the filter, and the topic in mqttCall`, async () => {
       const seen: Record<string, unknown>[] = [];
       const sub = await mqtt.subscribe({
         filters: topic('meters/+/reading'),
@@ -179,7 +181,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       });
       await mqtt.publish(topic('meters/m-7/reading'), { data: 1, qos: 0 });
       await until(() => seen.length === 1, waitMs);
-      expect(seen).toEqual([
+      testMatch.same(seen, [
         {
           system: 'mqtt',
           destination: topic('meters/+/reading'),
@@ -191,7 +193,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await sub.stop();
     });
 
-    it(`[${n}.1.5] reads and writes text and bytes`, async () => {
+    test(`[${n}.1.5] reads and writes text and bytes`, async () => {
       const texts: MqttMessage<string>[] = [];
       const bytes: MqttMessage<Buffer>[] = [];
       const subText = await mqtt.subscribe({
@@ -210,13 +212,13 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         format: 'binary',
       });
       await until(() => texts.length === 1 && bytes.length === 1, waitMs);
-      expect(texts[0]?.data).toBe('started');
-      expect([...(bytes[0]?.data ?? [])]).toEqual([1, 2, 255]);
+      assert.equal(texts[0]?.data, 'started');
+      testMatch.same([...(bytes[0]?.data ?? [])], [1, 2, 255]);
       await subText.stop();
       await subBytes.stop();
     });
 
-    it(`[${n}.1.6] a failing handler drops its message and gets the next one`, async () => {
+    test(`[${n}.1.6] a failing handler drops its message and gets the next one`, async () => {
       const name = topic('orders/order-failed');
       const got: number[] = [];
       const sub = await mqtt.subscribe<number>({
@@ -229,11 +231,11 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await mqtt.publish(name, { data: 1 });
       await mqtt.publish(name, { data: 2 });
       await until(() => got.length === 2, waitMs);
-      expect(got).toEqual([1, 2]);
+      testMatch.same(got, [1, 2]);
       await sub.stop();
     });
 
-    it(`[${n}.1.7] a hung handler is given up after handlerTimeoutMs and the next message comes`, async () => {
+    test(`[${n}.1.7] a hung handler is given up after handlerTimeoutMs and the next message comes`, async () => {
       const name = topic('orders/order-hung');
       const got: number[] = [];
       const signals: AbortSignal[] = [];
@@ -250,14 +252,14 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await mqtt.publish(name, { data: 1 });
       await mqtt.publish(name, { data: 2 });
       await until(() => got.length === 2, waitMs);
-      expect(got).toEqual([1, 2]);
-      expect(signals[0]?.aborted).toBe(true);
+      testMatch.same(got, [1, 2]);
+      assert.equal(signals[0]?.aborted, true);
       await sub.stop();
     });
   });
 
   describe(`[${n}.2] retained messages`, () => {
-    it(`[${n}.2.1] a retained message reaches a later subscriber, until it is cleared`, async () => {
+    test(`[${n}.2.1] a retained message reaches a later subscriber, until it is cleared`, async () => {
       const name = topic('settings/level');
       await mqtt.publish(name, { data: 'debug', format: 'text', retain: true });
       const first: MqttMessage<string>[] = [];
@@ -267,7 +269,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         handler: collect(first),
       });
       await until(() => first.length === 1, waitMs);
-      expect(first[0]).toMatchObject({ data: 'debug', isRetained: true });
+      testMatch.like(first[0], { data: 'debug', isRetained: true });
       await subFirst.stop();
       await mqtt.clearRetained(name);
       const later: MqttMessage<string>[] = [];
@@ -278,46 +280,54 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       });
       await mqtt.publish(name, { data: 'live', format: 'text' });
       await until(() => later.length === 1, waitMs);
-      expect(later.map((m) => m.data)).toEqual(['live']);
+      testMatch.same(
+        later.map((m) => m.data),
+        ['live'],
+      );
       await subLater.stop();
     });
   });
 
   describe(`[${n}.3] checks`, () => {
-    it(`[${n}.3.1] refuses bad topics, filters, headers and a filter subscribed twice`, async () => {
+    test(`[${n}.3.1] refuses bad topics, filters, headers and a filter subscribed twice`, async () => {
       const handler = (): Promise<void> => Promise.resolve();
-      await expect(mqtt.publish('Orders/x', { data: 1 })).rejects.toThrow(DeveloperError);
-      await expect(mqtt.publish('orders', { data: 1 })).rejects.toThrow(DeveloperError);
-      await expect(mqtt.publish(topic('+'), { data: 1 })).rejects.toThrow(DeveloperError);
-      await expect(
+      await assert.rejects(mqtt.publish('Orders/x', { data: 1 }), DeveloperError);
+      await assert.rejects(mqtt.publish('orders', { data: 1 }), DeveloperError);
+      await assert.rejects(mqtt.publish(topic('+'), { data: 1 }), DeveloperError);
+      await assert.rejects(
         mqtt.publish(topic('x'), { data: 1, headers: { 'Correlation-Id': 'mine' } }),
-      ).rejects.toThrow(DeveloperError);
-      await expect(mqtt.publish(topic('x'), { data: 1, format: 'text' })).rejects.toThrow(
-        expect.objectContaining({ code: 'leyyo.mqtt.invalid-data' }),
+        DeveloperError,
       );
-      await expect(mqtt.subscribe({ filters: [], handler })).rejects.toThrow(DeveloperError);
-      await expect(mqtt.subscribe({ filters: topic('#/x'), handler })).rejects.toThrow(
-        expect.objectContaining({ code: 'leyyo.mqtt.invalid-filter' }),
+      await assert.rejects(
+        mqtt.publish(topic('x'), { data: 1, format: 'text' }),
+        testMatch.error({ code: 'leyyo.mqtt.invalid-data' }),
+      );
+      await assert.rejects(mqtt.subscribe({ filters: [], handler }), DeveloperError);
+      await assert.rejects(
+        mqtt.subscribe({ filters: topic('#/x'), handler }),
+        testMatch.error({ code: 'leyyo.mqtt.invalid-filter' }),
       );
       const sub = await mqtt.subscribe({ filters: topic('twice'), handler });
-      await expect(mqtt.subscribe({ filters: topic('twice'), handler })).rejects.toThrow(
-        expect.objectContaining({ code: 'leyyo.mqtt.duplicate-filter' }),
+      await assert.rejects(
+        mqtt.subscribe({ filters: topic('twice'), handler }),
+        testMatch.error({ code: 'leyyo.mqtt.duplicate-filter' }),
       );
       await sub.stop();
       if (!mqtt.hasProperties) {
-        await expect(
+        await assert.rejects(
           mqtt.publish(topic('x'), { data: 1, headers: { tenant: 't1' } }),
-        ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.mqtt.no-properties' }));
+          testMatch.error({ code: 'leyyo.mqtt.no-properties' }),
+        );
       }
     });
 
-    it(`[${n}.3.2] answers a ping, and fails with MqttUnavailableError once closed`, async () => {
+    test(`[${n}.3.2] answers a ping, and fails with MqttUnavailableError once closed`, async () => {
       await mqtt.ping();
       await mqtt.close();
-      await expect(mqtt.ping()).rejects.toThrow(MqttUnavailableError);
-      await expect(mqtt.publish(topic('late'), { data: 1 })).rejects.toThrow(MqttUnavailableError);
+      await assert.rejects(mqtt.ping(), MqttUnavailableError);
+      await assert.rejects(mqtt.publish(topic('late'), { data: 1 }), MqttUnavailableError);
       await mqtt.connect();
-      expect(mqtt.isConnected).toBe(true);
+      assert.equal(mqtt.isConnected, true);
     });
   });
 }

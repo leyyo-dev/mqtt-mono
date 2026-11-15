@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import type { HookSet } from '@leyyo/core';
 import {
   MqttHost,
@@ -67,17 +69,20 @@ afterEach(() => {
 });
 
 describe('[14.1] sessions', () => {
-  it('[14.1.1] a shutdown closes the connections without unsubscribing, so a persistent session keeps its subscriptions', async () => {
+  test('[14.1.1] a shutdown closes the connections without unsubscribing, so a persistent session keeps its subscriptions', async () => {
     const mqtt = CountingMemory.createCounting('persistent').configure({}).attach();
     const host = new MqttHost();
     await host.connect();
-    expect(mqttSubscribers.list().map((s) => s.filters)).toEqual([['devices/+/telemetry']]);
+    testMatch.same(
+      mqttSubscribers.list().map((s) => s.filters),
+      [['devices/+/telemetry']],
+    );
     await host.close();
-    expect(mqtt.isConnected).toBe(false);
-    expect(mqtt.unsubscribed).toEqual([]);
+    assert.equal(mqtt.isConnected, false);
+    testMatch.same(mqtt.unsubscribed, []);
   });
 
-  it('[14.1.2] a message that comes for a paused subscriber is kept and handled when it resumes', async () => {
+  test('[14.1.2] a message that comes for a paused subscriber is kept and handled when it resumes', async () => {
     const mqtt = CountingMemory.createCounting('paused').configure({}).attach();
     await mqtt.connect();
     const got: unknown[] = [];
@@ -92,10 +97,10 @@ describe('[14.1] sessions', () => {
     // Sent by the server before it took the unsubscribe of the pause.
     await mqtt.deliver('alerts/fire', { id: 1 });
     await mqtt.drain();
-    expect(got).toEqual([]);
+    testMatch.same(got, []);
     await mqtt.$leyyo.resumeReaders({ target: 'alerts/fire' });
     await mqtt.drain();
-    expect(got).toEqual([{ id: 1 }]);
+    testMatch.same(got, [{ id: 1 }]);
     await subscription.stop();
     await mqtt.close();
   });

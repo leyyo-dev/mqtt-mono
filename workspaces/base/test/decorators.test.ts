@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import {
   asl,
   container,
@@ -111,7 +113,7 @@ afterEach(async () => {
 });
 
 describe('[7.1] subscriber', () => {
-  it('[7.1.1] handles a message with its input, message and correlation id', async () => {
+  test('[7.1.1] handles a message with its input, message and correlation id', async () => {
     const mqtt = await open();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
     await asl.run(
@@ -120,25 +122,25 @@ describe('[7.1] subscriber', () => {
       { correlationId: 'c-1' },
     );
     await mqtt.drain();
-    expect(got).toHaveLength(1);
-    expect(got[0]?.data).toBeInstanceOf(Telemetry);
-    expect(got[0]?.message).toMatchObject({
+    assert.equal(got.length, 1);
+    assert.ok(got[0]?.data instanceof Telemetry);
+    testMatch.like(got[0].message, {
       topic: 'devices/d1/telemetry',
       filter: 'devices/+/telemetry',
     });
-    expect(got[0]?.correlationId).toBe('c-1');
+    assert.equal(got[0].correlationId, 'c-1');
   });
 
-  it('[7.1.2] one subscription per method, with its options', async () => {
+  test('[7.1.2] one subscription per method, with its options', async () => {
     const mqtt = await open();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
-    expect(mqttSubscribers.list().map((s) => s.filters)).toEqual([
-      ['devices/+/telemetry'],
-      ['alerts/#'],
-    ]);
+    testMatch.same(
+      mqttSubscribers.list().map((s) => s.filters),
+      [['devices/+/telemetry'], ['alerts/#']],
+    );
     await mqtt.publish('alerts/fire/floor-2', { data: 'smoke', format: 'text' });
     await mqtt.drain();
-    expect(seen).toEqual([
+    testMatch.same(seen, [
       {
         data: 'smoke',
         destination: 'alerts/#',
@@ -149,92 +151,99 @@ describe('[7.1] subscriber', () => {
     ]);
   });
 
-  it('[7.1.3] data that does not pass its input is logged and dropped', async () => {
+  test('[7.1.3] data that does not pass its input is logged and dropped', async () => {
     const mqtt = await open();
     const lines = logger.$testCapture();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
     await mqtt.publish('devices/d1/telemetry', { data: { temperature: 'hot' } });
     await mqtt.drain();
-    expect(got).toHaveLength(0);
-    expect(lines.map((l) => l.message)).toContain('an MQTT message could not be handled');
+    assert.equal(got.length, 0);
+    assert.ok(lines.map((l) => l.message).includes('an MQTT message could not be handled'));
   });
 
-  it('[7.1.4] a subscriber class is an `mqtt-subscriber` and is injectable', () => {
-    expect(stereotypes.of(TelemetrySubscriber)?.kind).toBe('mqtt-subscriber');
-    expect(container.get(TelemetrySubscriber)).toBeInstanceOf(TelemetrySubscriber);
+  test('[7.1.4] a subscriber class is an `mqtt-subscriber` and is injectable', () => {
+    assert.equal(stereotypes.of(TelemetrySubscriber)?.kind, 'mqtt-subscriber');
+    assert.ok(container.get(TelemetrySubscriber) instanceof TelemetrySubscriber);
   });
 
-  it('[7.1.5] a missing connection stops the mount', async () => {
+  test('[7.1.5] a missing connection stops the mount', async () => {
     await open();
-    await expect(mqttSubscribers.mount({ subscribers: [ElsewhereSubscriber] })).rejects.toThrow(
+    await assert.rejects(
+      mqttSubscribers.mount({ subscribers: [ElsewhereSubscriber] }),
       DeveloperError,
     );
   });
 
-  it('[7.1.6] a filter handled by two methods of a class stops the mount', async () => {
+  test('[7.1.6] a filter handled by two methods of a class stops the mount', async () => {
     await open();
-    await expect(mqttSubscribers.mount({ subscribers: [TwiceSubscriber] })).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.mqtt.duplicate-filter' }),
+    await assert.rejects(
+      mqttSubscribers.mount({ subscribers: [TwiceSubscriber] }),
+      testMatch.error({ code: 'leyyo.mqtt.duplicate-filter' }),
     );
   });
 
-  it('[7.1.7] a bad filter is refused where it is written', () => {
-    expect(() => {
-      @MqttSubscriber()
-      class BadSubscriber {
-        @OnTopic('devices/#/x')
-        received(): Promise<void> {
-          return Promise.resolve();
+  test('[7.1.7] a bad filter is refused where it is written', () => {
+    assert.throws(
+      () => {
+        @MqttSubscriber()
+        class BadSubscriber {
+          @OnTopic('devices/#/x')
+          received(): Promise<void> {
+            return Promise.resolve();
+          }
         }
-      }
-      return BadSubscriber;
-    }).toThrow(expect.objectContaining({ code: 'leyyo.mqtt.invalid-filter' }));
+        return BadSubscriber;
+      },
+      testMatch.error({ code: 'leyyo.mqtt.invalid-filter' }),
+    );
   });
 
-  it("[7.1.8] a decorated subscriber runs in an `mqtt` call, so its writes are a caller's", async () => {
+  test("[7.1.8] a decorated subscriber runs in an `mqtt` call, so its writes are a caller's", async () => {
     const mqtt = await open();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
     await mqtt.publish('devices/d1/telemetry', { data: { temperature: 21 } });
     await mqtt.drain();
-    expect(kinds).toEqual(['mqtt']);
+    testMatch.same(kinds, ['mqtt']);
   });
 });
 
 describe('[7.2] publisher', () => {
-  it('[7.2.1] publishes its data to the filled topic, with the QoS, version and headers', async () => {
+  test('[7.2.1] publishes its data to the filled topic, with the QoS, version and headers', async () => {
     const mqtt = await open();
     await container
       .get(CommandPublisher)
       .send({ action: 'reboot' }, { params: { deviceId: 'AB12' }, headers: { tenant: 't-1' } });
     const [sent] = mqtt.native.published.get('devices/AB12/commands') ?? [];
-    expect(JSON.parse(sent?.payload.toString() ?? '')).toEqual({ action: 'reboot' });
-    expect(sent?.qos).toBe(2);
-    expect(sent?.headers['data-version']).toBe('2');
-    expect(sent?.headers['tenant']).toBe('t-1');
+    testMatch.same(JSON.parse(sent?.payload.toString() ?? ''), { action: 'reboot' });
+    assert.equal(sent?.qos, 2);
+    assert.equal(sent.headers['data-version'], '2');
+    assert.equal(sent.headers['tenant'], 't-1');
   });
 
-  it('[7.2.2] data that does not pass its input is not sent', async () => {
+  test('[7.2.2] data that does not pass its input is not sent', async () => {
     const mqtt = await open();
-    await expect(
+    await assert.rejects(
       container
         .get(CommandPublisher)
         .send({} as unknown as Command, { params: { deviceId: 'AB12' } }),
-    ).rejects.toThrow(ValidationError);
-    expect(mqtt.native.published.size).toBe(0);
+      ValidationError,
+    );
+    assert.equal(mqtt.native.published.size, 0);
   });
 
-  it('[7.2.3] a missing param of the topic is a developer error', async () => {
+  test('[7.2.3] a missing param of the topic is a developer error', async () => {
     await open();
-    await expect(container.get(CommandPublisher).send({ action: 'reboot' }, {})).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.mqtt.missing-param' }),
+    await assert.rejects(
+      container.get(CommandPublisher).send({ action: 'reboot' }, {}),
+      testMatch.error({ code: 'leyyo.mqtt.missing-param' }),
     );
   });
 
-  it('[7.2.4] a publisher class is an `mqtt-publisher`', () => {
-    expect(stereotypes.of(CommandPublisher)?.kind).toBe('mqtt-publisher');
+  test('[7.2.4] a publisher class is an `mqtt-publisher`', () => {
+    assert.equal(stereotypes.of(CommandPublisher)?.kind, 'mqtt-publisher');
   });
 
-  it('[7.2.5] a @PublishTopic method outside a publisher throws', () => {
-    expect(() => publishedTopic()).toThrow(DeveloperError);
+  test('[7.2.5] a @PublishTopic method outside a publisher throws', () => {
+    assert.throws(() => publishedTopic(), DeveloperError);
   });
 });

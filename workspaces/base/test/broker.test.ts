@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { provider, stereotypes, testResets, type ProviderFactory } from '@leyyo/core';
 import {
   MqttBrokerHost,
@@ -51,47 +53,47 @@ afterEach(() => {
 });
 
 describe('[10.1] mqtt-broker area', () => {
-  it('[10.1.1] the hosts do nothing without a broker', async () => {
+  test('[10.1.1] the hosts do nothing without a broker', async () => {
     const host = new MqttBrokerHost();
     await host.start();
     await host.stop();
-    expect(calls).toEqual([]);
+    testMatch.same(calls, []);
   });
 
-  it('[10.1.2] the broker takes its options and checks the port', () => {
-    expect(() => FakeBrokerProvider.create().broker({ port: 70_000 }).attach()).toThrow(
-      expect.objectContaining({ code: 'leyyo.mqtt.invalid-options' }),
+  test('[10.1.2] the broker takes its options and checks the port', () => {
+    assert.throws(
+      () => FakeBrokerProvider.create().broker({ port: 70_000 }).attach(),
+      testMatch.error({ code: 'leyyo.mqtt.invalid-options' }),
     );
     const broker = FakeBrokerProvider.create().broker({ port: 0, host: '127.0.0.1' }).attach();
-    expect([broker.area, broker.port, broker.host]).toEqual(['mqtt-broker', 0, '127.0.0.1']);
-    expect(provider.get(MqttBrokerProvider)).toBe(broker);
-    expect(stereotypes.of(broker)?.kind).toBe('provider');
+    testMatch.same([broker.area, broker.port, broker.host], ['mqtt-broker', 0, '127.0.0.1']);
+    assert.equal(provider.get(MqttBrokerProvider), broker);
+    assert.equal(stereotypes.of(broker)?.kind, 'provider');
   });
 
-  it('[10.1.3] the broker listens before the connections open and closes after them', async () => {
+  test('[10.1.3] the broker listens before the connections open and closes after them', async () => {
     const mqtt = MqttMemory.create('main').configure({}).attach();
     const brokerHost = new MqttBrokerHost();
     const host = new MqttHost();
     await brokerHost.start();
     await host.connect();
-    expect(provider.get(MqttBrokerProvider).address).toBeDefined();
-    expect(mqtt.isConnected).toBe(true);
+    assert.notEqual(provider.get(MqttBrokerProvider).address, undefined);
+    assert.equal(mqtt.isConnected, true);
     await host.close();
     await brokerHost.stop();
-    expect(calls).toEqual(['broker:listen', 'broker:close']);
-    expect(mqtt.isConnected).toBe(false);
+    testMatch.same(calls, ['broker:listen', 'broker:close']);
+    assert.equal(mqtt.isConnected, false);
   });
 
-  it('[10.1.4] the broker listens on 127.0.0.1 by default and knows loopback hosts', async () => {
+  test('[10.1.4] the broker listens on 127.0.0.1 by default and knows loopback hosts', async () => {
     await testResets.$testRun();
     const broker = FakeBrokerProvider.create().broker({ port: 0 }).attach();
-    expect([broker.host, broker.isLoopback, broker.isAnonymousAllowed]).toEqual([
-      '127.0.0.1',
-      true,
-      false,
-    ]);
+    testMatch.same(
+      [broker.host, broker.isLoopback, broker.isAnonymousAllowed],
+      ['127.0.0.1', true, false],
+    );
     await testResets.$testRun();
     const exposed = FakeBrokerProvider.create().broker({ port: 0, host: '0.0.0.0' }).attach();
-    expect(exposed.isLoopback).toBe(false);
+    assert.equal(exposed.isLoopback, false);
   });
 });

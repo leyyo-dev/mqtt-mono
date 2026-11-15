@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { testTool } from '@leyyo/core/testing';
 import { mqttSuite } from '@leyyo/mqtt/testing';
 import { MqttAws, MqttAwsAuthItems, type MqttAwsAuth } from '@leyyo/mqtt-aws';
@@ -43,7 +44,7 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
         .attach();
     }
 
-    it('[2.4.1] a reconnect into a new session subscribes the subscribers again', async () => {
+    test('[2.4.1] a reconnect into a new session subscribes the subscribers again', async () => {
       const prefix = `s${String(process.pid)}x${String(Date.now())}`;
       const mqtt = create(prefix);
       await mqtt.connect();
@@ -56,14 +57,14 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
         handler: () => Promise.resolve(),
       });
       try {
-        expect(subscribe).toHaveBeenCalledTimes(1);
+        assert.equal(subscribe.mock.calls.length, 1);
         // The client tells that it connected again, into a session the server did not keep.
         mqtt.native.emit('connectionSuccess', {
           connack: { sessionPresent: false },
           settings: {},
         });
         await vi.waitFor(() => {
-          expect(subscribe).toHaveBeenCalledTimes(2);
+          assert.equal(subscribe.mock.calls.length, 2);
         });
       } finally {
         await subscription.stop();
@@ -71,7 +72,7 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
       }
     }, 30_000);
 
-    it('[2.4.2] an open while the client reconnects ends that client first', async () => {
+    test('[2.4.2] an open while the client reconnects ends that client first', async () => {
       const prefix = `o${String(process.pid)}x${String(Date.now())}`;
       const mqtt = create(prefix);
       await mqtt.connect();
@@ -81,9 +82,9 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
         // Taken as lost, as while the client reconnects on its own.
         (mqtt as unknown as { _isConnected: boolean })._isConnected = false;
         await mqtt.connect();
-        expect(mqtt.native).not.toBe(first);
-        expect(stop).toHaveBeenCalled();
-        expect(mqtt.isConnected).toBe(true);
+        assert.notEqual(mqtt.native, first);
+        assert.ok(stop.mock.calls.length > 0);
+        assert.equal(mqtt.isConnected, true);
       } finally {
         await mqtt.close();
       }

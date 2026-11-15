@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { stereotypes } from '@leyyo/core';
 import { mqtts, MqttHost } from '@leyyo/mqtt';
 import { MqttMemory, mqttTesting } from '@leyyo/mqtt/testing';
@@ -8,66 +10,70 @@ afterEach(() => {
 });
 
 describe('[3.1] pool', () => {
-  it('[3.1.1] finds an attached connection by its name, `main` without one', () => {
+  test('[3.1.1] finds an attached connection by its name, `main` without one', () => {
     const main = MqttMemory.create().configure({}).attach();
     const events = MqttMemory.create('events').configure({}).attach();
-    expect(main.name).toBe('main');
-    expect(mqtts.get('main')).toBe(main);
-    expect(mqtts.get()).toBe(main);
-    expect(mqtts.find()).toBe(main);
-    expect(mqtts.get('events')).toBe(events);
-    expect(mqtts.find('other')).toBeUndefined();
-    expect(mqtts.list()).toEqual([main, events]);
+    assert.equal(main.name, 'main');
+    assert.equal(mqtts.get('main'), main);
+    assert.equal(mqtts.get(), main);
+    assert.equal(mqtts.find(), main);
+    assert.equal(mqtts.get('events'), events);
+    assert.equal(mqtts.find('other'), undefined);
+    testMatch.same(mqtts.list(), [main, events]);
   });
 });
 
 describe('[3.2] setup', () => {
-  it('[3.2.1] each setup method is called once', () => {
+  test('[3.2.1] each setup method is called once', () => {
     const setup = MqttMemory.create('a').configure({ prefix: 'dev' });
-    expect(mqttTesting.codeOf(() => setup.configure({ prefix: 'prod' }))).toBe(
+    assert.equal(
+      mqttTesting.codeOf(() => setup.configure({ prefix: 'prod' })),
       'leyyo.mqtt.repeated-option',
     );
   });
 
-  it('[3.2.2] checks the prefix', () => {
-    expect(
+  test('[3.2.2] checks the prefix', () => {
+    assert.equal(
       mqttTesting.codeOf(() => MqttMemory.create('b').configure({ prefix: 'a/b' }).attach()),
-    ).toBe('leyyo.mqtt.invalid-prefix');
+      'leyyo.mqtt.invalid-prefix',
+    );
   });
 
-  it('[3.2.4] the memory connection has no config: a config source is refused', () => {
-    expect(
+  test('[3.2.4] the memory connection has no config: a config source is refused', () => {
+    assert.equal(
       mqttTesting.codeOf(() => MqttMemory.create('conf').configure('leyyo.mqtt.Nothing').attach()),
-    ).toBe('leyyo.mqtt.no-config');
+      'leyyo.mqtt.no-config',
+    );
   });
 
-  it('[3.2.5] create() and create("main") are the same name', () => {
+  test('[3.2.5] create() and create("main") are the same name', () => {
     MqttMemory.create().configure({}).attach();
-    expect(mqttTesting.codeOf(() => MqttMemory.create('main').configure({}).attach())).toBe(
+    assert.equal(
+      mqttTesting.codeOf(() => MqttMemory.create('main').configure({}).attach()),
       'leyyo.mqtt.duplicate-name',
     );
   });
 
-  it('[3.2.6] $leyyo.build() makes a connection outside the pool, and the start goes on', async () => {
+  test('[3.2.6] $leyyo.build() makes a connection outside the pool, and the start goes on', async () => {
     const own = MqttMemory.create('owned').configure({}).$leyyo.build();
-    expect(own.name).toBe('owned');
-    expect(mqtts.find('owned')).toBeUndefined();
-    await expect(new MqttHost().connect()).resolves.toBeUndefined();
+    assert.equal(own.name, 'owned');
+    assert.equal(mqtts.find('owned'), undefined);
+    await assert.doesNotReject(new MqttHost().connect());
   });
 });
 
 describe('[3.3] host', () => {
-  it('[3.3.2] a setup left without attach() is attached at the bootstrap', async () => {
+  test('[3.3.2] a setup left without attach() is attached at the bootstrap', async () => {
     MqttMemory.create('later').configure({});
     await new MqttHost().connect();
-    expect(mqtts.get('later').name).toBe('later');
+    assert.equal(mqtts.get('later').name, 'later');
   });
 });
 
 describe('[3.4] stereotype', () => {
-  it('[3.4.1] an attached connection is an `mqtt` with its driver as the sub-kind', () => {
+  test('[3.4.1] an attached connection is an `mqtt` with its driver as the sub-kind', () => {
     const main = MqttMemory.create('main').configure({}).attach();
-    expect(stereotypes.of(main)?.kind).toBe('mqtt');
-    expect(stereotypes.of(main)?.sub).toBe('memory');
+    assert.equal(stereotypes.of(main)?.kind, 'mqtt');
+    assert.equal(stereotypes.of(main)?.sub, 'memory');
   });
 });

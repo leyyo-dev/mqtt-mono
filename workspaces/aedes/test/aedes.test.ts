@@ -1,5 +1,7 @@
 import { connect, type Server } from 'node:net';
-import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { afterEach, describe, onTestFinished, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { logger, provider, stereotypes, testResets } from '@leyyo/core';
 import { MqttBrokerProvider } from '@leyyo/mqtt';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
@@ -9,15 +11,15 @@ afterEach(async () => {
 });
 
 describe('[2.1] the Aedes broker', () => {
-  it('[2.1.1] listens on a free port, takes TCP clients and closes', async () => {
+  test('[2.1.1] listens on a free port, takes TCP clients and closes', async () => {
     const broker = AedesProvider.create().broker({ port: 0, host: '127.0.0.1' }).attach();
-    expect(provider.get(MqttBrokerProvider)).toBe(broker);
-    expect(stereotypes.of(broker)?.sub).toBe('mqtt-broker');
-    expect(broker.address).toBeUndefined();
+    assert.equal(provider.get(MqttBrokerProvider), broker);
+    assert.equal(stereotypes.of(broker)?.sub, 'mqtt-broker');
+    assert.equal(broker.address, undefined);
     const address = await broker.listen();
     onTestFinished(() => broker.close());
-    expect(await broker.listen()).toBe(address);
-    expect(address.port).toBeGreaterThan(0);
+    assert.equal(await broker.listen(), address);
+    assert.ok(address.port > 0);
     await new Promise<void>((resolve, reject) => {
       const socket = connect(address.port, address.host, () => {
         socket.end();
@@ -26,19 +28,20 @@ describe('[2.1] the Aedes broker', () => {
       socket.once('error', reject);
     });
     await broker.close();
-    expect(broker.address).toBeUndefined();
-    expect(broker.native.closed).toBe(true);
-    await expect(broker.close()).resolves.toBeUndefined();
+    assert.equal(broker.address, undefined);
+    assert.equal(broker.native.closed, true);
+    await assert.doesNotReject(broker.close());
   });
 
-  it('[2.1.2] listens on 127.0.0.1 by default', () => {
+  test('[2.1.2] listens on 127.0.0.1 by default', () => {
     const broker = AedesProvider.create().broker({ port: 0 }).attach();
-    expect(broker.host).toBe('127.0.0.1');
+    assert.equal(broker.host, '127.0.0.1');
   });
 
-  it('[2.1.3] refuses another host without authenticate, unless anonymous clients are allowed', async () => {
-    expect(() => AedesProvider.create().broker({ port: 0, host: '0.0.0.0' }).attach()).toThrow(
-      expect.objectContaining({ code: 'leyyo.mqtt.unauthenticated-broker' }),
+  test('[2.1.3] refuses another host without authenticate, unless anonymous clients are allowed', async () => {
+    assert.throws(
+      () => AedesProvider.create().broker({ port: 0, host: '0.0.0.0' }).attach(),
+      testMatch.error({ code: 'leyyo.mqtt.unauthenticated-broker' }),
     );
     const authenticated = AedesProvider.create('authenticated')
       .aedes({
@@ -48,29 +51,35 @@ describe('[2.1] the Aedes broker', () => {
       })
       .broker({ port: 0, host: '0.0.0.0' })
       .attach();
-    expect(authenticated.host).toBe('0.0.0.0');
+    assert.equal(authenticated.host, '0.0.0.0');
     await testResets.$testRun();
     const anonymous = AedesProvider.create('anonymous')
       .broker({ port: 0, host: '0.0.0.0', isAnonymousAllowed: true })
       .attach();
-    expect(anonymous.isAnonymousAllowed).toBe(true);
+    assert.equal(anonymous.isAnonymousAllowed, true);
   });
 
-  it('[2.1.4] a server error after the start is logged, not thrown', async () => {
+  test('[2.1.4] a server error after the start is logged, not thrown', async () => {
     const broker = AedesProvider.create().broker({ port: 0 }).attach();
     await broker.listen();
     onTestFinished(() => broker.close());
     const lines = logger.$testCapture();
     const server = (broker as unknown as { _server: Server })._server;
-    expect(() => server.emit('error', new Error('EMFILE'))).not.toThrow();
-    expect(lines.map((l) => l.message)).toEqual(['the MQTT broker server failed']);
+    assert.doesNotThrow(() => server.emit('error', new Error('EMFILE')));
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['the MQTT broker server failed'],
+    );
   });
 
-  it('[2.1.5] a client error is logged without the client id', () => {
+  test('[2.1.5] a client error is logged without the client id', () => {
     const broker = AedesProvider.create().broker({ port: 0 }).attach();
     const lines = logger.$testCapture();
     broker.native.emit('clientError', { id: 'device-ab12' }, new Error('bad packet'));
-    expect(lines.map((l) => l.message)).toEqual(['an MQTT client failed']);
-    expect(JSON.stringify(lines)).not.toContain('device-ab12');
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['an MQTT client failed'],
+    );
+    assert.ok(!JSON.stringify(lines).includes('device-ab12'));
   });
 });

@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, onTestFinished, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   config,
   ConfigLoadError,
@@ -10,7 +11,7 @@ import {
   type SourceOpened,
   stereotypes,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { MqttSubscriptionRefusedError, MqttUnavailableError, mqtts } from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
@@ -43,21 +44,25 @@ afterEach(() => {
 });
 
 describe('[4.1] setup', () => {
-  it('[4.1.1] the client does not exist before connecting', () => {
+  test('[4.1.1] the client does not exist before connecting', () => {
     const mqtt = MqttJs.create('early').configure({ url: 'mqtt://127.0.0.1:1' }).attach();
-    expect(mqtt.isConnected).toBe(false);
-    expect(mqtt.hasProperties).toBe(true);
-    expect(mqttTesting.codeOf(() => mqtt.native)).toBe('leyyo.mqtt.not-open');
+    assert.equal(mqtt.isConnected, false);
+    assert.equal(mqtt.hasProperties, true);
+    assert.equal(
+      mqttTesting.codeOf(() => mqtt.native),
+      'leyyo.mqtt.not-open',
+    );
   });
 
-  it('[4.1.2] connecting without MQTT_JS_URL in the config fails on the config', async () => {
+  test('[4.1.2] connecting without MQTT_JS_URL in the config fails on the config', async () => {
     mqttTesting.loadConfig();
-    await expect(MqttJs.create().configure(MQTT_JS_CONFIG).attach().connect()).rejects.toThrow(
+    await assert.rejects(
+      MqttJs.create().configure(MQTT_JS_CONFIG).attach().connect(),
       ConfigLoadError,
     );
   });
 
-  it('[4.1.3] reads MQTT_JS_URL, and fails when the first attempt fails', async () => {
+  test('[4.1.3] reads MQTT_JS_URL, and fails when the first attempt fails', async () => {
     const values: Readonly<Record<string, string>> = {
       MQTT_JS_URL: 'mqtt://127.0.0.1:1',
       MQTT_JS_PROTOCOL_VERSION: '4',
@@ -66,34 +71,36 @@ describe('[4.1] setup', () => {
     config.load({
       sources: [{ name: 'test', keys: () => Object.keys(values), get: (k) => values[k] }],
     });
-    await expect(MqttJs.create().configure(MQTT_JS_CONFIG).attach().connect()).rejects.toThrow(
+    await assert.rejects(
+      MqttJs.create().configure(MQTT_JS_CONFIG).attach().connect(),
       MqttUnavailableError,
     );
   });
 
-  it('[4.1.4] closing a connection that never opened does nothing', async () => {
+  test('[4.1.4] closing a connection that never opened does nothing', async () => {
     const mqtt = MqttJs.create('idle').configure({ url: 'mqtt://127.0.0.1:1' }).attach();
-    await expect(mqtt.close()).resolves.toBeUndefined();
+    await assert.doesNotReject(mqtt.close());
   });
 
-  it('[4.1.5] an attached MQTT.js connection is an `mqtt:js`', () => {
+  test('[4.1.5] an attached MQTT.js connection is an `mqtt:js`', () => {
     const mqtt = MqttJs.create('typed').configure({ url: 'mqtt://127.0.0.1:1' }).attach();
-    expect(stereotypes.of(mqtt)?.kind).toBe('mqtt');
-    expect(stereotypes.of(mqtt)?.sub).toBe('js');
+    assert.equal(stereotypes.of(mqtt)?.kind, 'mqtt');
+    assert.equal(stereotypes.of(mqtt)?.sub, 'js');
   });
 });
 
 describe('[4.2] the server', () => {
-  it('[4.2.1] a refused subscription is a MqttSubscriptionRefusedError', async () => {
+  test('[4.2.1] a refused subscription is a MqttSubscriptionRefusedError', async () => {
     const mqtt = MqttJs.create('refusing').configure({ url, protocolVersion: 4 }).attach();
     await mqtt.connect();
     onTestFinished(() => mqtt.close());
-    await expect(
+    await assert.rejects(
       mqtt.subscribe({ filters: 'secret/keys', handler: () => Promise.resolve() }),
-    ).rejects.toThrow(MqttSubscriptionRefusedError);
+      MqttSubscriptionRefusedError,
+    );
   });
 
-  it('[4.2.2] a message is acknowledged once its handler ran', async () => {
+  test('[4.2.2] a message is acknowledged once its handler ran', async () => {
     const mqtt = MqttJs.create('acking').configure({ url, protocolVersion: 4 }).attach();
     await mqtt.connect();
     onTestFinished(() => mqtt.close());
@@ -123,16 +130,16 @@ describe('[4.2] the server', () => {
     });
     await vi.waitFor(
       () => {
-        expect(events).toHaveLength(2);
+        assert.equal(events.length, 2);
       },
       { timeout: 2000, interval: 10 },
     );
-    expect(events).toEqual(['handled', 'ack']);
+    testMatch.same(events, ['handled', 'ack']);
   });
 });
 
 describe('[4.3] config', () => {
-  it('[4.3.1] the main connection reads MQTT_JS_*, another name MQTT_JS_<NAME>_*', () => {
+  test('[4.3.1] the main connection reads MQTT_JS_*, another name MQTT_JS_<NAME>_*', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_USERNAME', 'yelmer');
     vi.stubEnv('MQTT_JS_PASSWORD', 'secret');
@@ -143,30 +150,30 @@ describe('[4.3] config', () => {
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     const devices = MqttJs.create('devices').configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(main.$leyyo.options()).toMatchObject({
+    testMatch.like(main.$leyyo.options(), {
       url: 'mqtt://main:1883',
       username: 'yelmer',
       password: 'secret',
       protocolVersion: 4,
     });
-    expect(main.hasProperties).toBe(false);
-    expect(devices.$leyyo.options()).toMatchObject({
+    assert.equal(main.hasProperties, false);
+    testMatch.like(devices.$leyyo.options(), {
       url: 'mqtts://devices:8883',
       clientId: 'gateway',
       prefix: 'prod',
     });
-    expect(devices.$leyyo.options().username).toBeUndefined();
+    assert.equal(devices.$leyyo.options().username, undefined);
   });
 
-  it('[4.3.2] MQTTJS_SOCKS_PROXY, the variable of MQTT.js, is the alias of MQTT_JS_SOCKS_PROXY', () => {
+  test('[4.3.2] MQTTJS_SOCKS_PROXY, the variable of MQTT.js, is the alias of MQTT_JS_SOCKS_PROXY', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTTJS_SOCKS_PROXY', 'socks5://proxy:1080');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(main.$leyyo.options().socksProxy).toBe('socks5://proxy:1080');
+    assert.equal(main.$leyyo.options().socksProxy, 'socks5://proxy:1080');
   });
 
-  it('[4.3.3] the token, the config class and an arrow returning it read the same section', () => {
+  test('[4.3.3] the token, the config class and an arrow returning it read the same section', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_A_URL', 'mqtt://a:1883');
     vi.stubEnv('MQTT_JS_B_URL', 'mqtt://b:1883');
@@ -176,68 +183,73 @@ describe('[4.3] config', () => {
       .attach();
     const b = MqttJs.create('b').configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect([main, a, b].map((m) => m.$leyyo.options().url)).toEqual([
-      'mqtt://main:1883',
-      'mqtt://a:1883',
-      'mqtt://b:1883',
-    ]);
+    testMatch.same(
+      [main, a, b].map((m) => m.$leyyo.options().url),
+      ['mqtt://main:1883', 'mqtt://a:1883', 'mqtt://b:1883'],
+    );
   });
 
-  it('[4.3.4] a topic prefix of the config that is not kebab-case is a developer error', () => {
+  test('[4.3.4] a topic prefix of the config that is not kebab-case is a developer error', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_PREFIX', 'a/b');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(mqttTesting.codeOf(() => main.$leyyo.options())).toBe('leyyo.mqtt.invalid-prefix');
+    assert.equal(
+      mqttTesting.codeOf(() => main.$leyyo.options()),
+      'leyyo.mqtt.invalid-prefix',
+    );
   });
 
-  it('[4.3.5] the url is a secret: it may hold a password, so it leaves the environment after the load', () => {
+  test('[4.3.5] the url is a secret: it may hold a password, so it leaves the environment after the load', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtts://yelmer:secret@devices:8883');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(main.$leyyo.options().url).toBe('mqtts://yelmer:secret@devices:8883');
-    expect(process.env['MQTT_JS_URL']).toBeUndefined();
+    assert.equal(main.$leyyo.options().url, 'mqtts://yelmer:secret@devices:8883');
+    assert.equal(process.env['MQTT_JS_URL'], undefined);
   });
 
-  it('[4.3.6] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; off by default', () => {
+  test('[4.3.6] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; off by default', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_TRUSTED_URL', 'mqtt://trusted:1883');
     vi.stubEnv('MQTT_JS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     const trusted = MqttJs.create('trusted').configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(main.$leyyo.options().isBaggageTrusted).toBeUndefined();
-    expect(trusted.$leyyo.options().isBaggageTrusted).toBe(true);
+    assert.equal(main.$leyyo.options().isBaggageTrusted, undefined);
+    assert.equal(trusted.$leyyo.options().isBaggageTrusted, true);
   });
 });
 
 describe('[4.4] setup methods', () => {
-  it('[4.4.1] .configure(...) is required and called once', () => {
-    expect(mqttTesting.codeOf(() => MqttJs.create('bare').attach())).toBe(
+  test('[4.4.1] .configure(...) is required and called once', () => {
+    assert.equal(
+      mqttTesting.codeOf(() => MqttJs.create('bare').attach()),
       'leyyo.mqtt.missing-options',
     );
     const setup = MqttJs.create('twice').configure({ url });
-    expect(mqttTesting.codeOf(() => setup.configure(MQTT_JS_CONFIG))).toBe(
+    assert.equal(
+      mqttTesting.codeOf(() => setup.configure(MQTT_JS_CONFIG)),
       'leyyo.mqtt.repeated-option',
     );
   });
 
-  it('[4.4.2] .native(...) is optional and called once', () => {
+  test('[4.4.2] .native(...) is optional and called once', () => {
     const setup = MqttJs.create('lib').native({ keepalive: 5 });
-    expect(mqttTesting.codeOf(() => setup.native({ keepalive: 10 }))).toBe(
+    assert.equal(
+      mqttTesting.codeOf(() => setup.native({ keepalive: 10 })),
       'leyyo.mqtt.repeated-option',
     );
-    expect(setup.configure({ url }).attach().$leyyo.library).toEqual({ keepalive: 5 });
+    testMatch.same(setup.configure({ url }).attach().$leyyo.library, { keepalive: 5 });
   });
 
-  it('[4.4.3] the options win over .native(...), the URL over its host and port', async () => {
+  test('[4.4.3] the options win over .native(...), the URL over its host and port', async () => {
     const mqtt = MqttJs.create('merged')
       .configure({ url, protocolVersion: 4, clientId: 'own' })
       .native({ clientId: 'lib', host: 'elsewhere', port: 1, keepalive: 5 })
       .attach();
     await mqtt.connect();
     onTestFinished(() => mqtt.close());
-    expect(mqtt.native.options).toMatchObject({
+    testMatch.like(mqtt.native.options, {
       clientId: 'own',
       hostname: '127.0.0.1',
       keepalive: 5,
@@ -245,16 +257,17 @@ describe('[4.4] setup methods', () => {
     });
   });
 
-  it('[4.4.4] a protocol version other than 3, 4 or 5 is a developer error', async () => {
+  test('[4.4.4] a protocol version other than 3, 4 or 5 is a developer error', async () => {
     const mqtt = MqttJs.create('v6')
       .configure({ url, protocolVersion: 6 as 5 })
       .attach();
-    await expect(mqtt.connect()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.mqtt.js.invalid-protocol-version' }),
+    await assert.rejects(
+      mqtt.connect(),
+      testMatch.error({ code: 'leyyo.mqtt.js.invalid-protocol-version' }),
     );
   });
 
-  it('[4.4.5] every field of .native(...) that the options or the URL override is warned once', async () => {
+  test('[4.4.5] every field of .native(...) that the options or the URL override is warned once', async () => {
     const mqtt = MqttJs.create('warned')
       .configure({ url, protocolVersion: 4, clientId: 'own' })
       .native({ clientId: 'lib', host: 'elsewhere', keepalive: 5 })
@@ -262,15 +275,18 @@ describe('[4.4] setup methods', () => {
     const lines = logger.$testCapture();
     await mqtt.connect();
     onTestFinished(() => mqtt.close());
-    expect(lines.map((l) => l.message).filter((m) => m.includes('.native(...)'))).toEqual([
-      'clientId of .native(...) is overridden by the options',
-      'host of .native(...) is overridden by the options',
-    ]);
+    testMatch.same(
+      lines.map((l) => l.message).filter((m) => m.includes('.native(...)')),
+      [
+        'clientId of .native(...) is overridden by the options',
+        'host of .native(...) is overridden by the options',
+      ],
+    );
   });
 });
 
 describe('[4.5] hooks', () => {
-  it('[4.5.1] a @Secret field given in options goes out as a digest, never in clear', async () => {
+  test('[4.5.1] a @Secret field given in options goes out as a digest, never in clear', async () => {
     const key = { id: 'k1', secret: 'hook-key' };
     const opened: SourceOpened[] = [];
     mqtts.hook({ opened: (e) => void opened.push(e) }, { digestKey: key });
@@ -280,7 +296,7 @@ describe('[4.5] hooks', () => {
     await mqtt.connect();
     await mqtt.close();
     await testTool.settle(0);
-    expect(opened[0]).toMatchObject({
+    testMatch.like(opened[0], {
       area: 'mqtt',
       tech: 'js',
       name: 'hooked',
@@ -288,19 +304,19 @@ describe('[4.5] hooks', () => {
       fields: { username: 'ada' },
     });
     // The url is a secret too: it may carry the user and the password.
-    expect(opened[0]?.fields['url']).toEqual(sourceHookTool.digest(url, key));
-    expect(opened[0]?.fields['password']).toEqual(sourceHookTool.digest('Fener77!!', key));
-    expect(JSON.stringify(opened)).not.toContain('Fener77');
+    testMatch.same(opened[0]?.fields['url'], sourceHookTool.digest(url, key));
+    testMatch.same(opened[0]?.fields['password'], sourceHookTool.digest('Fener77!!', key));
+    assert.ok(!JSON.stringify(opened).includes('Fener77'));
   });
 });
 
 describe('[4.6] sealed fields', () => {
-  it('[4.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+  test('[4.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(MqttJsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    expect(sealed).toEqual([
+    testMatch.same(sealed, [
       'clean',
       'clientId',
       'password',
