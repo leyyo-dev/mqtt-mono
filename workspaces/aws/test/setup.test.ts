@@ -224,3 +224,26 @@ describe('[3.5] refusals and timeouts', () => {
     );
   });
 });
+
+describe('[3.6] the health check', () => {
+  test('[3.6.1] the health check unsubscribes from a filter no subscriber has and waits for the UNSUBACK', async () => {
+    const mqtt = MqttAws.create('pinged').configure({ endpoint: ENDPOINT }).attach();
+    const packets: { topicFilters: string[] }[] = [];
+    const inner = mqtt as unknown as { _client: unknown; _isConnected: boolean };
+    inner._client = {
+      unsubscribe: (packet: { topicFilters: string[] }) => {
+        packets.push(packet);
+        return Promise.resolve({ reasonCodes: [0x11] });
+      },
+    };
+    inner._isConnected = true;
+    try {
+      await mqtt.ping();
+    } finally {
+      inner._client = undefined;
+      inner._isConnected = false;
+    }
+    assert.equal(packets.length, 1);
+    assert.ok(packets[0]?.topicFilters[0]?.startsWith('leyyo/ping/'));
+  });
+});

@@ -66,21 +66,24 @@ MqttJs.create('devices')
 
 ## Keys
 
-| Key                           | Field               | Notes                                                                |
-| ----------------------------- | ------------------- | -------------------------------------------------------------------- |
-| `MQTT_JS_URL`                 | `url`               | required; `mqtt`, `mqtts`, `ws`, `wss`; secret (may hold a password) |
-| `MQTT_JS_USERNAME`            | `username`          |                                                                      |
-| `MQTT_JS_PASSWORD`            | `password`          | secret                                                               |
-| `MQTT_JS_CLIENT_ID`           | `clientId`          | random by default                                                    |
-| `MQTT_JS_PROTOCOL_VERSION`    | `protocolVersion`   | 3, 4 or 5; 5 by default                                              |
-| `MQTT_JS_KEEPALIVE_SECONDS`   | `keepaliveSeconds`  | 60 by default                                                        |
-| `MQTT_JS_CLEAN`               | `clean`             | true by default                                                      |
-| `MQTT_JS_CONNECT_TIMEOUT_MS`  | `connectTimeoutMs`  | 30 000 by default                                                    |
-| `MQTT_JS_RECONNECT_PERIOD_MS` | `reconnectPeriodMs` | 1000 by default, 0 for none                                          |
-| `MQTT_JS_SOCKS_PROXY`         | `socksProxy`        | alias `MQTTJS_SOCKS_PROXY` of MQTT.js                                |
-| `MQTT_JS_PREFIX`              | `prefix`            | a first topic segment on the wire                                    |
-| `MQTT_JS_IS_BAGGAGE_TRUSTED`  | `isBaggageTrusted`  | received baggage enters the context; false by default                |
-| `MQTT_JS_HANDLER_TIMEOUT_MS`  | `handlerTimeoutMs`  | how long a handler may take with one message; 60 000 by default      |
+| Key                           | Field               | Notes                                                                                       |
+| ----------------------------- | ------------------- | ------------------------------------------------------------------------------------------- |
+| `MQTT_JS_URL`                 | `url`               | required; `mqtt`, `mqtts`, `ws`, `wss`; secret (may hold a password)                        |
+| `MQTT_JS_USERNAME`            | `username`          |                                                                                             |
+| `MQTT_JS_PASSWORD`            | `password`          | secret                                                                                      |
+| `MQTT_JS_CLIENT_ID`           | `clientId`          | random by default                                                                           |
+| `MQTT_JS_PROTOCOL_VERSION`    | `protocolVersion`   | 3, 4 or 5; 5 by default                                                                     |
+| `MQTT_JS_KEEPALIVE_SECONDS`   | `keepaliveSeconds`  | 60 by default                                                                               |
+| `MQTT_JS_CLEAN`               | `clean`             | true by default                                                                             |
+| `MQTT_JS_CONNECT_TIMEOUT_MS`  | `connectTimeoutMs`  | 30 000 by default                                                                           |
+| `MQTT_JS_RECONNECT_PERIOD_MS` | `reconnectPeriodMs` | 1000 by default, 0 for none                                                                 |
+| `MQTT_JS_SOCKS_PROXY`         | `socksProxy`        | alias `MQTTJS_SOCKS_PROXY` of MQTT.js                                                       |
+| `MQTT_JS_PREFIX`              | `prefix`            | a first topic segment on the wire                                                           |
+| `MQTT_JS_IS_BAGGAGE_TRUSTED`  | `isBaggageTrusted`  | received baggage enters the context; false by default                                       |
+| `MQTT_JS_HANDLER_TIMEOUT_MS`  | `handlerTimeoutMs`  | how long a handler may take with one message; 60 000 by default                             |
+| `MQTT_JS_HANDLER_GRACE_MS`    | `handlerGraceMs`    | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
+| `MQTT_JS_CALL_TIMEOUT_MS`     | `callTimeoutMs`     | the longest one call may take; 120 000 by default, 0 turns it off                           |
+| `MQTT_JS_MAX_PENDING`         | `maxPending`        | the most messages one subscriber holds; 1000 by default                                     |
 
 ## Tests
 

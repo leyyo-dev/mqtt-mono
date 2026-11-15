@@ -1,5 +1,7 @@
 import { DeveloperError, logger, type HookSet } from '@leyyo/core';
+import { randomUUID } from 'node:crypto';
 import {
+  MqttAuthenticationError,
   MqttBase,
   MqttMessageTooLargeError,
   type MqttErrorClass,
@@ -37,6 +39,16 @@ const log = logger.named('leyyo.mqtt.aws');
 const REFUSED = 0x80;
 /** The `error_name` of aws-crt for an operation whose acknowledgement did not come in time. */
 const TIMEOUT_NAME = /^AWS_ERROR_MQTT.*TIMEOUT/;
+
+/**
+ * The CONNACK reason codes of refused credentials or grants: bad user name or password (0x86), not
+ * authorized (0x87), bad authentication method (0x8C).
+ */
+const AUTH_CODES: ReadonlySet<number> = new Set([
+  mqtt5.ConnectReasonCode.BadUsernameOrPassword,
+  mqtt5.ConnectReasonCode.NotAuthorized,
+  mqtt5.ConnectReasonCode.BadAuthenticationMethod,
+]);
 
 /** The QoS of aws-crt for each QoS of Leyyo. */
 const QOS: Readonly<Record<MqttQos, mqtt5.QoS>> = {
@@ -92,6 +104,8 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
   private _client: mqtt5.Mqtt5Client | undefined;
   private _isConnected = false;
   private _limitBytes: number | undefined;
+  /** The filter the health check unsubscribes from: no subscriber ever has it. */
+  private readonly _pingFilter = `leyyo/ping/${randomUUID()}`;
 
   /** The setup of an AWS IoT connection. */
   static create(name?: string): MqttAwsSetup {
@@ -207,7 +221,13 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
           isSettled = true;
           client.stop();
           client.close();
-          reject(MqttUnavailableError.from(event.error, { mqtt: this.name, op: 'connect' }));
+          const reasonCode = event.connack?.reasonCode;
+          const params = { mqtt: this.name, op: 'connect' };
+          reject(
+            reasonCode !== undefined && AUTH_CODES.has(reasonCode)
+              ? MqttAuthenticationError.from(event.error, { ...params, reasonCode })
+              : MqttUnavailableError.from(event.error, params),
+          );
         }
       });
       client.start();
@@ -234,8 +254,13 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     client.close();
   }
 
-  protected sendPing(): Promise<void> {
-    return Promise.resolve();
+  /**
+   * The health check's question: an UNSUBSCRIBE of a filter no subscriber has, answered with an
+   * UNSUBACK ("no subscription existed"); it changes nothing on the server, and AWS IoT policies
+   * have no action for it.
+   */
+  protected async sendPing(): Promise<void> {
+    await this.native.unsubscribe({ topicFilters: [this._pingFilter] });
   }
 
   /**

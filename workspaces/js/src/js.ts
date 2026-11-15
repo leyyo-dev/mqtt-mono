@@ -1,7 +1,10 @@
 import { DeveloperError, logger, type HookSet } from '@leyyo/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import {
+  MqttAuthenticationError,
   MqttBase,
+  type MqttErrorClass,
   MqttMessageTooLargeError,
   MqttPublishRefusedError,
   MqttQuotaError,
@@ -44,6 +47,18 @@ const REFUSED = 0x80;
 /** The reason code of a PUBACK or SUBACK refused for a quota of the server (MQTT 5). */
 const QUOTA_EXCEEDED = 0x97;
 
+/**
+ * The CONNACK codes of refused credentials or grants: 4 (bad user name or password) and 5 (not
+ * authorized) on MQTT 3.1.1; 0x86, 0x87 and 0x8C (bad user name or password, not authorized, bad
+ * authentication method) on MQTT 5.
+ */
+const AUTH_CODES: ReadonlySet<number> = new Set([4, 5, 0x86, 0x87, 0x8c]);
+
+/** Whether an error of MQTT.js is a CONNACK that refused the credentials or a grant. */
+function isAuthRefusal(e: unknown): e is ErrorWithReasonCode {
+  return e instanceof ErrorWithReasonCode && AUTH_CODES.has(e.code);
+}
+
 /** The user properties of a packet as text, names in lower case. */
 function headersOf(packet: IPublishPacket): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -74,6 +89,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   private _limitBytes: number | undefined;
   /** Set while a received message of this connection is handled; MQTT.js reads nothing meanwhile. */
   private readonly _handling = new AsyncLocalStorage<true>();
+  /** The filter the health check unsubscribes from: no subscriber ever has it. */
+  private readonly _pingFilter = `leyyo/ping/${randomUUID()}`;
 
   /** The setup of an MQTT.js connection. */
   static create(name?: string): MqttJsSetup {
@@ -198,7 +215,9 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
         reject(
           failure === undefined
             ? new MqttUnavailableError(params)
-            : MqttUnavailableError.from(failure, params),
+            : isAuthRefusal(failure)
+              ? MqttAuthenticationError.from(failure, { ...params, reasonCode: failure.code })
+              : MqttUnavailableError.from(failure, params),
         );
       };
       client.once('connect', onConnect);
@@ -217,8 +236,30 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     await client?.endAsync();
   }
 
-  protected sendPing(): Promise<void> {
-    return Promise.resolve();
+  /**
+   * The health check's question: an UNSUBSCRIBE of a filter no subscriber has, answered with an
+   * UNSUBACK (MQTT 3.1.1 §3.10.4, MQTT 5 with "no subscription existed"); it changes nothing on the
+   * server. From a handler of this connection MQTT.js reads no UNSUBACK until the handler ends, so
+   * there the check ends once the packet is sent.
+   */
+  protected async sendPing(): Promise<void> {
+    const client = this._ready();
+    if (this._isHandling()) {
+      await this._sent(
+        (done) =>
+          client.unsubscribe(this._pingFilter, (e) => {
+            done(e, undefined);
+          }),
+        (e) => e,
+      );
+      return;
+    }
+    await client.unsubscribeAsync(this._pingFilter);
+  }
+
+  /** A CONNACK that refused the credentials or a grant is `MqttAuthenticationError`. */
+  protected override errorClassOf(e: unknown): MqttErrorClass | undefined {
+    return isAuthRefusal(e) ? MqttAuthenticationError : undefined;
   }
 
   protected async send(topic: string, message: MqttWireOutgoing): Promise<void> {

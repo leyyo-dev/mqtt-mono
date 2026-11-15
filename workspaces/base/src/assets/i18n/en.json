@@ -5,7 +5,8 @@
     "MqttSubscriptionRefusedError": "MQTT {{mqtt}} refused the subscription to {{filter}}",
     "MqttQuotaError": "MQTT {{mqtt}} refused the call: a limit was reached ({{op}})",
     "MqttTimeoutError": "MQTT {{mqtt}} did not finish the call in time ({{op}})",
-    "MqttUnavailableError": "MQTT {{mqtt}} is unavailable ({{op}})"
+    "MqttUnavailableError": "MQTT {{mqtt}} is unavailable ({{op}})",
+    "MqttAuthenticationError": "MQTT {{mqtt}} refused the credentials or a grant ({{op}})"
   },
   "leyyo.mqtt.MqttFormat": {
     "json": "JSON",

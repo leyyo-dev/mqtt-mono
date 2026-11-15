@@ -8,6 +8,7 @@ export {
   type MqttBrokerOptions,
   type MqttBrokerSetupOptions,
 } from './broker.ts';
+export { MqttAuthenticationError } from './errors/mqtt-authentication.error.ts';
 export { MqttMessageTooLargeError } from './errors/mqtt-message-too-large.error.ts';
 export { MqttPublishRefusedError } from './errors/mqtt-publish-refused.error.ts';
 export { MqttSubscriptionRefusedError } from './errors/mqtt-subscription-refused.error.ts';

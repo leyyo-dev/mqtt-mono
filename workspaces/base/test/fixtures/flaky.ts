@@ -1,9 +1,11 @@
 // A memory MQTT connection that can fail to open, for the tests of this package.
 import {
+  MqttAuthenticationError,
   type MqttErrorClass,
   MqttQuotaError,
   MqttSetup,
   MqttTimeoutError,
+  type MqttWireFilter,
   type MqttWireOutgoing,
 } from '@leyyo/mqtt';
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
@@ -26,9 +28,22 @@ export class FlakyMqtt extends MqttMemory {
   }
 }
 
-/** A memory MQTT connection whose publishes and pings fail with `failSend`, mapped by `code`. */
+/**
+ * A memory MQTT connection whose publishes and pings fail with `failSend`, mapped by `code`; its
+ * opens, sends, subscribes and pings may also wait for a gate.
+ */
 export class RefusingMqtt extends MqttMemory {
   failSend: Error | undefined;
+  /** When set, an open waits for it. */
+  openGate: Promise<void> | undefined;
+  /** When set, a send waits for it. */
+  sendGate: Promise<void> | undefined;
+  /** When set, a subscribe waits for it. */
+  subscribeGate: Promise<void> | undefined;
+  /** When set, a ping waits for it. */
+  pingGate: Promise<void> | undefined;
+  /** The filters unsubscribed, in order. */
+  readonly unsubscribed: string[] = [];
 
   /** The setup of a refusing connection. */
   static refusing(name?: string): MqttSetup<RefusingMqtt, MqttMemoryOptions> {
@@ -39,16 +54,48 @@ export class RefusingMqtt extends MqttMemory {
     );
   }
 
-  protected override send(topic: string, message: MqttWireOutgoing): Promise<void> {
-    return this.failSend === undefined ? super.send(topic, message) : Promise.reject(this.failSend);
+  protected override async open(): Promise<void> {
+    await this.openGate;
+    await super.open();
   }
 
-  protected override sendPing(): Promise<void> {
-    return this.failSend === undefined ? super.sendPing() : Promise.reject(this.failSend);
+  protected override async send(topic: string, message: MqttWireOutgoing): Promise<void> {
+    await this.sendGate;
+    if (this.failSend !== undefined) {
+      throw this.failSend;
+    }
+    await super.send(topic, message);
+  }
+
+  protected override async subscribeWire(
+    filters: readonly MqttWireFilter[],
+    id: number,
+  ): Promise<void> {
+    await this.subscribeGate;
+    await super.subscribeWire(filters, id);
+  }
+
+  protected override async unsubscribeWire(filters: readonly MqttWireFilter[]): Promise<void> {
+    this.unsubscribed.push(...filters.map((f) => f.filter));
+    await super.unsubscribeWire(filters);
+  }
+
+  protected override async sendPing(): Promise<void> {
+    await this.pingGate;
+    if (this.failSend !== undefined) {
+      throw this.failSend;
+    }
+    await super.sendPing();
   }
 
   protected override errorClassOf(e: unknown): MqttErrorClass | undefined {
     const code = (e as { code?: unknown }).code;
-    return code === 'quota' ? MqttQuotaError : code === 'timeout' ? MqttTimeoutError : undefined;
+    return code === 'quota'
+      ? MqttQuotaError
+      : code === 'timeout'
+        ? MqttTimeoutError
+        : code === 'auth'
+          ? MqttAuthenticationError
+          : undefined;
   }
 }

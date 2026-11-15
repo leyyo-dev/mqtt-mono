@@ -1,6 +1,7 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
+  MqttAuthenticationError,
   MqttFormatItems,
   MqttMessageTooLargeError,
   MqttPublishRefusedError,
@@ -24,6 +25,7 @@ describe('[4.1] en texts', () => {
       MqttUnavailableError,
       MqttQuotaError,
       MqttTimeoutError,
+      MqttAuthenticationError,
     ]) {
       assert.equal(typeof errors[cls.name], 'string', cls.name);
     }

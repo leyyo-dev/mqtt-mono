@@ -77,4 +77,10 @@ export class MqttAwsConfig implements MqttAwsConf {
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
   /** `MQTT_AWS_HANDLER_TIMEOUT_MS`: how long a handler may take with one message; 60 000 by default. */
   @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  /** `MQTT_AWS_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default. */
+  @Field('integer | undefined') handlerGraceMs: number | undefined;
+  /** `MQTT_AWS_CALL_TIMEOUT_MS`: the longest one call of the connection may take; 120 000 by default, 0 turns it off. */
+  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  /** `MQTT_AWS_MAX_PENDING`: the most messages one subscriber holds; 1000 by default. */
+  @Field('integer | undefined') maxPending: number | undefined;
 }

@@ -24,8 +24,11 @@ export interface MetricFactory {
   }): MetricHistogram;
 }
 
-/** How a received message ended: handled, failed in its handler, or a payload it could not read. */
-export type MqttReceiveResult = 'ok' | 'failed' | 'invalid';
+/**
+ * How a received message ended: handled, failed in its handler, a payload it could not read, or
+ * dropped because its subscriber held `maxPending` messages already.
+ */
+export type MqttReceiveResult = 'ok' | 'failed' | 'invalid' | 'dropped';
 
 /** The `topic` label of a message published without a template. */
 export const DIRECT_TOPIC = '(direct)';

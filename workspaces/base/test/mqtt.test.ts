@@ -316,9 +316,13 @@ describe('[5.6] handler timeout', () => {
     assert.equal(signals[0]?.aborted, true);
     testMatch.like(signals[0].reason, { name: 'HandlerTimeoutError' });
     assert.equal(signals[1]?.aborted, false);
+    // The handler never ends: past its grace (1 s at least) it is logged and left behind.
     testMatch.same(
       lines.map((l) => l.message),
-      ['an MQTT message could not be handled'],
+      [
+        'a timed-out MQTT handler did not end within its grace; the subscriber takes the next message while it runs',
+        'an MQTT message could not be handled',
+      ],
     );
   });
 
@@ -330,9 +334,13 @@ describe('[5.6] handler timeout', () => {
     await mqtt.subscribe({ filters: 'a/b', handler: () => new Promise(() => undefined) });
     await mqtt.publish('a/b', { data: 1 });
     await mqtt.drain();
+    // The handler never ends: past its grace (1 s at least) it is logged and left behind.
     testMatch.same(
       lines.map((l) => l.message),
-      ['an MQTT message could not be handled'],
+      [
+        'a timed-out MQTT handler did not end within its grace; the subscriber takes the next message while it runs',
+        'an MQTT message could not be handled',
+      ],
     );
     await assert.rejects(
       mqtt.subscribe({ filters: 'c/d', handlerTimeoutMs: 0, handler: () => Promise.resolve() }),
@@ -400,5 +408,80 @@ describe('[5.8] context of a handler', () => {
     await mqtt.publish('devices/d1/telemetry', { data: 1 });
     await mqtt.drain();
     testMatch.same(seen, [{ kind: 'mqtt', system: 'mqtt' }]);
+  });
+});
+
+describe('[5.9] grace and backlog of a subscriber', () => {
+  test('[5.9.1] a timed-out handler that honours its signal ends within the grace before the next message', async () => {
+    const mqtt = MqttMemory.create().configure({ handlerGraceMs: 200 }).attach();
+    await mqtt.connect();
+    const lines = logger.$testCapture();
+    const events: string[] = [];
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 20,
+      handler: (m, signal) => {
+        events.push(`start ${String(m.data)}`);
+        if (m.data !== 1) {
+          return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              events.push('end 1');
+              resolve();
+            }, 10);
+          });
+        });
+      },
+    });
+    await mqtt.publish('orders/order-created', { data: 1 });
+    await mqtt.publish('orders/order-created', { data: 2 });
+    await mqtt.drain();
+    testMatch.same(events, ['start 1', 'end 1', 'start 2']);
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['an MQTT message could not be handled'],
+    );
+  });
+
+  test('[5.9.2] a subscriber holding maxPending messages drops the next ones, with one warning', async () => {
+    const mqtt = MqttMemory.create().configure({ maxPending: 2 }).attach();
+    await mqtt.connect();
+    const lines = logger.$testCapture();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const got: number[] = [];
+    await mqtt.subscribe<number>({
+      filters: 'devices/+/telemetry',
+      handler: async (m) => {
+        await gate;
+        got.push(m.data);
+      },
+    });
+    const received: Promise<void>[] = [];
+    for (let index = 1; index <= 5; index++) {
+      received.push(
+        receive(mqtt, {
+          topic: 'devices/d1/telemetry',
+          payload: Buffer.from(String(index)),
+          qos: 0,
+          isRetained: false,
+          isDuplicate: false,
+          headers: {},
+        }),
+      );
+    }
+    release();
+    // Every message is settled (acknowledged), the dropped ones at once.
+    await Promise.all(received);
+    await mqtt.drain();
+    testMatch.same(got, [1, 2]);
+    testMatch.same(
+      lines.filter((l) => l.level === 'warn').map((l) => l.message),
+      ['an MQTT subscriber holds too many messages; the next ones are dropped'],
+    );
   });
 });

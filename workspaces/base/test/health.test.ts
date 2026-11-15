@@ -1,10 +1,11 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
+  MqttAuthenticationError,
   MqttHost,
   MqttPublisher,
   MqttQuotaError,
@@ -136,6 +137,106 @@ describe('[8.3] what a failed call tells of the connection', () => {
       assert.equal(connections.find('mqtt', 'devices')?.isUp, false);
     } finally {
       await host.close();
+    }
+  });
+});
+
+describe('[8.4] the time limit of a call, the health check and refused grants', () => {
+  test('[8.4.1] a publish past callTimeoutMs fails with MqttTimeoutError (504); the connection stays up', async () => {
+    mqttTesting.loadConfig();
+    const devices = RefusingMqtt.refusing('devices')
+      .configure({ callTimeoutMs: 20 })
+      .optional()
+      .attach();
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      devices.sendGate = new Promise(() => undefined);
+      const late = await devices
+        .publish('devices/d-1/telemetry', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(late instanceof MqttTimeoutError);
+      testMatch.like(late.params, { mqtt: 'devices', op: 'publish', timeoutMs: 20, $status: 504 });
+      assert.equal(connections.find('mqtt', 'devices')?.isUp, true);
+    } finally {
+      devices.sendGate = undefined;
+      await host.close();
+    }
+  });
+
+  test('[8.4.2] a ping the server does not answer within callTimeoutMs is MqttUnavailableError', async () => {
+    const mqtt = RefusingMqtt.refusing('silent').configure({ callTimeoutMs: 20 }).attach();
+    await mqtt.connect();
+    await mqtt.ping();
+    mqtt.pingGate = new Promise(() => undefined);
+    await assert.rejects(mqtt.ping(), MqttUnavailableError);
+    mqtt.pingGate = undefined;
+    await mqtt.close();
+  });
+
+  test('[8.4.3] a subscription the server takes after its subscribe timed out is unsubscribed', async () => {
+    const mqtt = RefusingMqtt.refusing('late').configure({ callTimeoutMs: 20 }).attach();
+    await mqtt.connect();
+    let open: () => void = () => undefined;
+    mqtt.subscribeGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    await assert.rejects(
+      mqtt.subscribe({ filters: 'devices/+/telemetry', handler: () => Promise.resolve() }),
+      MqttTimeoutError,
+    );
+    open();
+    await testTool.settle(5);
+    testMatch.same(mqtt.unsubscribed, ['devices/+/telemetry']);
+    await mqtt.close();
+  });
+
+  test('[8.4.4] an open past callTimeoutMs fails with MqttTimeoutError; the open that ends later leaves it open', async () => {
+    const mqtt = RefusingMqtt.refusing('slow-open').configure({ callTimeoutMs: 20 }).attach();
+    let open: () => void = () => undefined;
+    mqtt.openGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    await assert.rejects(mqtt.connect(), MqttTimeoutError);
+    assert.equal(mqtt.isConnected, false);
+    open();
+    await testTool.settle(5);
+    assert.equal(mqtt.isConnected, true);
+    await mqtt.close();
+  });
+
+  test('[8.4.5] refused credentials or grants fail the call with MqttAuthenticationError; the connection stays up', async () => {
+    mqttTesting.loadConfig();
+    const devices = RefusingMqtt.refusing('devices').configure({}).optional().attach();
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      devices.failSend = Object.assign(new Error('not authorized'), { code: 'auth' });
+      const refused = await devices
+        .publish('devices/d-1/telemetry', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(refused instanceof MqttAuthenticationError);
+      assert.ok(!(refused instanceof ServiceUnavailableError));
+      assert.equal(connections.find('mqtt', 'devices')?.isUp, true);
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[8.4.6] callTimeoutMs, handlerGraceMs and maxPending out of their ranges are refused', () => {
+    for (const options of [
+      { callTimeoutMs: -1 },
+      { callTimeoutMs: 3_600_001 },
+      { handlerGraceMs: 600_001 },
+      { handlerGraceMs: 1.5 },
+      { maxPending: 0 },
+      { maxPending: 1_000_001 },
+    ]) {
+      assert.throws(
+        () => MqttMemory.named('bad').configure(options).attach(),
+        testMatch.error({ code: 'leyyo.mqtt.invalid-options' }),
+      );
+      mqtts.$testReset();
     }
   });
 });

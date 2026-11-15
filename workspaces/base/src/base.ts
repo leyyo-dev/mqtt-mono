@@ -20,8 +20,9 @@ import {
   type SourceSettings,
   propagation,
 } from '@leyyo/core';
+import type { MqttAuthenticationError } from './errors/mqtt-authentication.error.ts';
 import type { MqttQuotaError } from './errors/mqtt-quota.error.ts';
-import type { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
+import { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
@@ -31,7 +32,10 @@ import { mqttTopic } from './topic.ts';
 
 /** The error classes a driver maps an error of its library to (`MqttBase.errorClassOf`). */
 export type MqttErrorClass =
-  typeof MqttUnavailableError | typeof MqttQuotaError | typeof MqttTimeoutError;
+  | typeof MqttUnavailableError
+  | typeof MqttQuotaError
+  | typeof MqttTimeoutError
+  | typeof MqttAuthenticationError;
 
 /** The name of an MQTT connection created without one. */
 export const MQTT_DEFAULT_NAME = 'main';
@@ -58,6 +62,30 @@ export interface MqttOptions {
    * (JavaScript cannot cancel a promise); it should stop when its signal aborts.
    */
   readonly handlerTimeoutMs?: number | undefined;
+  /**
+   * How long the subscriber waits, after a handler timed out and its signal was aborted, for the
+   * handler to end before it takes the next message, in milliseconds (0 to 600 000); 5 % of the
+   * handler's timeout by default, at least 1000 (the same rule in every messaging area of Leyyo).
+   * A handler still running then is logged and left behind.
+   */
+  readonly handlerGraceMs?: number | undefined;
+  /**
+   * The longest one call of the connection may take, in milliseconds (0 to 3 600 000): connecting,
+   * a publish, a subscribe or unsubscribe, the health check (`dsr.10.3`). 120 000 by default: a
+   * ceiling that only ends a call that would wait forever, never a slow one; `0` turns it off. A
+   * call past it fails with `MqttTimeoutError` (504), which never marks the connection down (a
+   * health check past it is `MqttUnavailableError`); a subscription the server takes later is
+   * unsubscribed. The library's own timeouts (`connectTimeoutMs`) still apply within it.
+   */
+  readonly callTimeoutMs?: number | undefined;
+  /**
+   * The most messages one subscriber holds, waiting for its handler or being handled (1 to
+   * 1 000 000); 1000 by default (`prd.6.1`). A message past it is dropped and acknowledged, with a
+   * warning the first time and the result `dropped` in the metrics: a flood of devices never grows
+   * the memory without end. MQTT.js reads one message at a time, so it matters mostly for aws-crt,
+   * which delivers every message at once.
+   */
+  readonly maxPending?: number | undefined;
 }
 
 /**
@@ -240,6 +268,10 @@ interface Running {
   /** The endpoint of each filter, as reported; the hub pauses a subscriber by them. */
   readonly endpoints: readonly MessagingEndpointInput[];
   chain: Promise<void>;
+  /** The messages in `chain`, waiting or being handled (`maxPending` at most). */
+  pending: number;
+  /** Whether a message was dropped for a full chain: the first drop is a warning, the next debug lines. */
+  isFullTold: boolean;
   /** The messages that came for it while paused, handled when it resumes (`MAX_HELD` at most). */
   held: { readonly topic: string; readonly filter: string; readonly wire: MqttWireIncoming }[];
 }
@@ -251,6 +283,24 @@ const MAX_HELD = 1000;
 const DEFAULT_HANDLER_TIMEOUT_MS = 60_000;
 /** The longest `handlerTimeoutMs` taken: an hour. */
 const MAX_HANDLER_TIMEOUT_MS = 3_600_000;
+/** The longest a call of the connection takes when `callTimeoutMs` says nothing. */
+const DEFAULT_CALL_TIMEOUT_MS = 120_000;
+/** The most messages a subscriber holds when `maxPending` says nothing. */
+const DEFAULT_MAX_PENDING = 1000;
+/** The numeric options with the smallest and the largest value each takes. */
+const LIMITED_OPTIONS = {
+  handlerGraceMs: [0, 600_000],
+  callTimeoutMs: [0, 3_600_000],
+  maxPending: [1, 1_000_000],
+} as const;
+/** What `bounded` races a call with. */
+const LATE = Symbol('late');
+
+/**
+ * The grace of a timed-out handler without `handlerGraceMs`: 5 % of its timeout, at least 1 s, as
+ * in every messaging area of Leyyo.
+ */
+const graceOf = (timeoutMs: number): number => Math.max(1000, Math.ceil(timeoutMs / 20));
 /** A `data-version` header: a positive integer without leading zeros. */
 const DATA_VERSION = /^[1-9][0-9]*$/;
 
@@ -307,6 +357,10 @@ export abstract class MqttBase<
   private _mqttOpenedAt: number | undefined;
   /** The markers of the publisher side, one per topic template (`DIRECT_TOPIC` without one). */
   private readonly _mqttWriters = new Map<string, () => void>();
+  /** Grows with every close: an open that ends after a close closes again. */
+  private _mqttEpoch = 0;
+  /** The open under way, shared by the callers of `connect` meanwhile. */
+  private _mqttOpening: Promise<void> | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from, what `.native(...)` gave and the
@@ -428,6 +482,8 @@ export abstract class MqttBase<
    * nothing when it is open.
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong (never mapped).
    * @throws {MqttUnavailableError} When the first attempt fails, and the errors of the driver.
+   * @throws {MqttTimeoutError} When the open takes longer than `callTimeoutMs`; an open that ends
+   * later leaves the connection open.
    */
   async connect(): Promise<void> {
     if (this.isConnected) {
@@ -435,6 +491,20 @@ export abstract class MqttBase<
     }
     // A missing or wrong config is the config's error, never one of the server.
     this.resolved();
+    const epoch = this._mqttEpoch;
+    await this.bounded('connect', () => {
+      this._mqttOpening ??= this._mqttOpen(epoch).finally(() => {
+        this._mqttOpening = undefined;
+      });
+      return this._mqttOpening;
+    });
+  }
+
+  /**
+   * Opens the driver, then tells the hooks. A connection closed meanwhile (`epoch`) is closed
+   * again: a late open must not leave a connection behind.
+   */
+  private async _mqttOpen(epoch: number): Promise<void> {
     try {
       await this.open();
     } catch (e) {
@@ -442,6 +512,10 @@ export abstract class MqttBase<
         throw e;
       }
       throw MqttUnavailableError.from(e, { mqtt: this.name, op: 'connect' });
+    }
+    if (epoch !== this._mqttEpoch) {
+      await this.disconnect();
+      throw new MqttUnavailableError({ mqtt: this.name, op: 'connect' });
     }
     this._mqttOpenedAt = Date.now();
     sourceHookTool.opened(mqttHooks, {
@@ -462,6 +536,7 @@ export abstract class MqttBase<
    * acknowledged, so the server sends it again to the next session.
    */
   async close(): Promise<void> {
+    this._mqttEpoch++;
     const running = [...this._running, ...this._paused];
     this._isClosing = true;
     try {
@@ -489,11 +564,62 @@ export abstract class MqttBase<
   }
 
   /**
-   * Checks that the connection is up; the health check of the connection.
-   * @throws {MqttUnavailableError} When it is not.
+   * The health check of the connection (`inf.8.2`): the connection is open and the server answers
+   * the driver's question (`sendPing`: a round trip that changes nothing), within `callTimeoutMs`.
+   * @throws {MqttUnavailableError} When it is not open, or the server does not answer in time.
    */
   async ping(): Promise<void> {
-    await this._run('ping', () => this.sendPing());
+    await this._run('ping', (signal) => this.sendPing(signal));
+  }
+
+  /**
+   * Runs one call of the driver within `callTimeoutMs` (`dsr.10.3`). Past it the call's `signal`
+   * is aborted (for a library that takes one) and the call fails with `MqttTimeoutError`; what it
+   * still answers later goes to `onLate`, and a late failure is dropped.
+   * @param op the name of the call, for the error.
+   * @throws {MqttTimeoutError} When the call took longer.
+   */
+  protected async bounded<T>(
+    op: string,
+    work: (signal: AbortSignal) => Promise<T>,
+    onLate?: (value: T) => Promise<void> | void,
+  ): Promise<T> {
+    const timeoutMs = this.resolved().callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+    const controller = new AbortController();
+    const running = Promise.resolve().then(() => work(controller.signal));
+    if (timeoutMs === 0) {
+      return running;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const first = await Promise.race([
+        running.then((value) => ({ value })),
+        new Promise<typeof LATE>((resolve) => {
+          timer = setTimeout(() => {
+            resolve(LATE);
+          }, timeoutMs);
+        }),
+      ]);
+      if (first !== LATE) {
+        return first.value;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    const error = new MqttTimeoutError({ mqtt: this.name, op, timeoutMs });
+    controller.abort(error);
+    running
+      .then(
+        (value) => onLate?.(value),
+        () => undefined,
+      )
+      .catch((e: unknown) => {
+        log.warn('what a timed-out MQTT call made later could not be undone', e, {
+          mqtt: this.name,
+          op,
+        });
+      });
+    throw error;
   }
 
   /** Waits until every subscriber handled the messages it received so far. */
@@ -666,6 +792,8 @@ export abstract class MqttBase<
       readers,
       endpoints,
       chain: Promise.resolve(),
+      pending: 0,
+      isFullTold: false,
       held: [],
     };
     // A pause of the hub that holds one of its filters: it starts paused, unknown to the server.
@@ -674,7 +802,11 @@ export abstract class MqttBase<
       // Added before the server knows it: a retained message may come before the call returns.
       this._running.add(running);
       try {
-        await this._run('subscribe', () => this.subscribeWire(running.wire, running.id));
+        await this._run(
+          'subscribe',
+          () => this.subscribeWire(running.wire, running.id),
+          () => this._unsubscribeLate(running),
+        );
       } catch (e) {
         this._running.delete(running);
         throw e;
@@ -693,7 +825,7 @@ export abstract class MqttBase<
         } else if (this._running.delete(running)) {
           try {
             if (this.isConnected) {
-              await this.unsubscribeWire(running.wire);
+              await this.bounded('unsubscribe', () => this.unsubscribeWire(running.wire));
             }
           } finally {
             await running.chain;
@@ -747,11 +879,57 @@ export abstract class MqttBase<
       const filter = running.filters.find((f) => mqttTopic.matches(f, topic));
       if (filter !== undefined) {
         running.readers.get(filter)?.();
-        running.chain = running.chain.then(() => this._handle(running, topic, filter, wire));
+        if (running.pending >= (this.resolved().maxPending ?? DEFAULT_MAX_PENDING)) {
+          this._dropFull(running, filter);
+          continue;
+        }
+        this._enqueue(running, topic, filter, wire);
         handled.push(running.chain);
       }
     }
     return Promise.all(handled).then(() => undefined);
+  }
+
+  /** Puts a message at the end of a subscriber's chain, counted in `pending` until it is handled. */
+  private _enqueue(running: Running, topic: string, filter: string, wire: MqttWireIncoming): void {
+    running.pending++;
+    running.chain = running.chain
+      .then(() => this._handle(running, topic, filter, wire))
+      .finally(() => {
+        running.pending--;
+      });
+  }
+
+  /**
+   * Drops a message for a subscriber that holds `maxPending` already: acknowledged without its
+   * handler, counted as `dropped`, a warning the first time and debug lines after it.
+   */
+  private _dropFull(running: Running, filter: string): void {
+    mqttMetrics.received(this.name, filter, 'dropped');
+    const context = {
+      mqtt: this.name,
+      filter,
+      maxPending: this.resolved().maxPending ?? DEFAULT_MAX_PENDING,
+    };
+    if (running.isFullTold) {
+      log.debug('an MQTT message was dropped: its subscriber holds too many', context);
+      return;
+    }
+    running.isFullTold = true;
+    log.warn('an MQTT subscriber holds too many messages; the next ones are dropped', {
+      ...context,
+      hint: 'Its handler is slower than the messages come; raise maxPending, speed up the handler or share the filter with a group.',
+    });
+  }
+
+  /**
+   * Unsubscribes a subscriber whose subscribe timed out but that the server took later, unless it
+   * runs again meanwhile.
+   */
+  private async _unsubscribeLate(running: Running): Promise<void> {
+    if (!this._running.has(running) && this.isConnected) {
+      await this.bounded('unsubscribe', () => this.unsubscribeWire(running.wire));
+    }
   }
 
   /** The pause of the hub that holds one of the subscriber's filters, when one does. */
@@ -780,7 +958,7 @@ export abstract class MqttBase<
       this._paused.add(running);
       try {
         if (this.isConnected) {
-          await this.unsubscribeWire(running.wire);
+          await this.bounded('unsubscribe', () => this.unsubscribeWire(running.wire));
         }
       } catch (e) {
         log.error('an MQTT subscriber could not be unsubscribed to pause it', e, {
@@ -809,7 +987,11 @@ export abstract class MqttBase<
       // Added before the server knows it: a retained message may come before the call returns.
       this._running.add(running);
       try {
-        await this._run('subscribe', () => this.subscribeWire(running.wire, running.id));
+        await this._run(
+          'subscribe',
+          () => this.subscribeWire(running.wire, running.id),
+          () => this._unsubscribeLate(running),
+        );
       } catch (e) {
         this._running.delete(running);
         this._paused.add(running);
@@ -822,7 +1004,7 @@ export abstract class MqttBase<
       // What came while it paused goes first, in the order it came.
       for (const { topic, filter, wire } of running.held.splice(0)) {
         running.readers.get(filter)?.();
-        running.chain = running.chain.then(() => this._handle(running, topic, filter, wire));
+        this._enqueue(running, topic, filter, wire);
       }
       this._tellPaused(running, command, false);
     }
@@ -837,7 +1019,7 @@ export abstract class MqttBase<
   protected async resubscribe(): Promise<void> {
     for (const running of [...this._running]) {
       try {
-        await this.subscribeWire(running.wire, running.id);
+        await this.bounded('subscribe', () => this.subscribeWire(running.wire, running.id));
       } catch (e) {
         log.error('an MQTT subscriber could not be subscribed again', e, {
           mqtt: this.name,
@@ -878,7 +1060,7 @@ export abstract class MqttBase<
   /**
    * The error class of an error of the library: `MqttQuotaError` (429) for a call the server
    * throttled or a limit it reached, `MqttTimeoutError` (504) for a call that ran out of time
-   * (`dsr.10.2`). `undefined` (and a driver without it) is `MqttUnavailableError`, the only class
+   * (`dsr.10.2`), `MqttAuthenticationError` (500) for refused credentials or grants. `undefined` (and a driver without it) is `MqttUnavailableError`, the only class
    * that marks an optional connection down (`dsr.10.1`). Not asked for a failed ping: the ping
    * tells whether the server answers, so any failure of it is `MqttUnavailableError`.
    */
@@ -899,8 +1081,12 @@ export abstract class MqttBase<
 
   /** Opens the connection from the resolved options; fails when the first attempt fails. */
   protected abstract open(): Promise<void>;
-  /** Checks that the connection answers. */
-  protected abstract sendPing(): Promise<void>;
+  /**
+   * Asks the server one cheap question for the health check (`ping`): a round trip that changes
+   * nothing (`inf.3.4`); `signal` aborts it past `callTimeoutMs`. A driver whose server is in the
+   * process answers at once.
+   */
+  protected abstract sendPing(signal: AbortSignal): Promise<void>;
   /** Sends a message; one over the server's limit is a `MqttMessageTooLargeError`. */
   protected abstract send(topic: string, message: MqttWireOutgoing): Promise<void>;
   /**
@@ -955,6 +1141,25 @@ export abstract class MqttBase<
 
   private _checkOptions(options: O): void {
     this._checkHandlerTimeout(options.handlerTimeoutMs);
+    for (const [option, [least, most]] of Object.entries(LIMITED_OPTIONS)) {
+      const value: unknown = options[option as keyof typeof LIMITED_OPTIONS];
+      if (
+        value !== undefined &&
+        (typeof value !== 'number' || !Number.isSafeInteger(value) || value < least || value > most)
+      ) {
+        throw new DeveloperError(
+          'leyyo.mqtt.invalid-options',
+          `${option} of MQTT ${this.name} is an integer from ${String(least)} to ${String(most)}`,
+          {
+            mqtt: this.name,
+            option,
+            value,
+            hint: 'handlerGraceMs and callTimeoutMs are whole milliseconds, maxPending a count; the limits keep a call or a backlog from growing without end.',
+            fix: `Give ${option} as a whole number from ${String(least)} to ${String(most)}, e.g. configure({ ..., callTimeoutMs: 120000, maxPending: 1000 }), or leave it out for the default.`,
+          },
+        );
+      }
+    }
     const { prefix } = options;
     if (prefix !== undefined && !NAME.test(prefix)) {
       throw new DeveloperError(
@@ -1153,6 +1358,7 @@ export abstract class MqttBase<
     const isBaggageTrusted = options.isBaggageTrusted === true;
     const timeoutMs =
       running.handlerTimeoutMs ?? options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
+    const graceMs = options.handlerGraceMs ?? graceOf(timeoutMs);
     const controller = new AbortController();
     const { group } = running;
     try {
@@ -1183,7 +1389,7 @@ export abstract class MqttBase<
         },
         correlationId === undefined ? {} : { correlationId },
       );
-      await this._timed(handled, timeoutMs, controller);
+      await this._timed(handled, timeoutMs, graceMs, controller, filter);
     } catch (e) {
       result = 'failed';
       log.error('an MQTT message could not be handled', e, { filter });
@@ -1192,23 +1398,46 @@ export abstract class MqttBase<
   }
 
   /**
-   * Waits for a handler, at most `ms`: then its signal aborts and the wait fails with
-   * `HandlerTimeoutError`, so the message is settled; the handler itself goes on until it ends.
+   * Waits for a handler, at most `ms`: then its signal aborts, the subscriber waits up to `graceMs`
+   * more for it to end, and the wait fails with `HandlerTimeoutError`, so the message is settled. A
+   * handler still running after the grace is logged and goes on until it ends.
    */
   private async _timed(
     work: Promise<void>,
     ms: number,
+    graceMs: number,
     controller: AbortController,
+    filter: string,
   ): Promise<void> {
+    const ended = work.then(
+      () => false,
+      () => false,
+    );
+    if (!(await this._within(ended, ms))) {
+      await work;
+      return;
+    }
+    const error = new HandlerTimeoutError({ timeoutMs: ms });
+    controller.abort(error);
+    if (graceMs > 0 && (await this._within(ended, graceMs))) {
+      log.error(
+        'a timed-out MQTT handler did not end within its grace; the subscriber takes the next message while it runs',
+        error,
+        { mqtt: this.name, filter, timeoutMs: ms, graceMs },
+      );
+    }
+    throw error;
+  }
+
+  /** Waits for `ended` (which never rejects), at most `ms`; answers whether the time ran out first. */
+  private async _within(ended: Promise<boolean>, ms: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        work,
-        new Promise<never>((_resolve, reject) => {
+      return await Promise.race([
+        ended,
+        new Promise<boolean>((resolve) => {
           timer = setTimeout(() => {
-            const error = new HandlerTimeoutError({ timeoutMs: ms });
-            controller.abort(error);
-            reject(error);
+            resolve(true);
           }, ms);
         }),
       ]);
@@ -1219,11 +1448,17 @@ export abstract class MqttBase<
 
   /**
    * Runs a call of the connection: an optional connection known to be down fails at once (not the
-   * ping, which tells whether it is back), and the result of the call tells its state
-   * (`connections` of `@leyyo/core`). An error of the library becomes the class of
-   * `errorClassOf`; only `MqttUnavailableError` marks the connection down.
+   * ping, which tells whether it is back), the call ends within `callTimeoutMs` (`bounded`, with
+   * `onLate` for what it makes later), and the result of the call tells its state (`connections`
+   * of `@leyyo/core`). An error of the library becomes the class of `errorClassOf`; only
+   * `MqttUnavailableError` marks the connection down. Any failure of the ping is
+   * `MqttUnavailableError`: the ping tells whether the server answers.
    */
-  private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
+  private async _run<T>(
+    op: string,
+    call: (signal: AbortSignal) => Promise<T>,
+    onLate?: (value: T) => Promise<void> | void,
+  ): Promise<T> {
     const connection = connections.find('mqtt', this.name);
     if (op !== 'ping') {
       connection?.assertUp();
@@ -1232,11 +1467,15 @@ export abstract class MqttBase<
       if (!this.isConnected) {
         throw new MqttUnavailableError({ mqtt: this.name, op });
       }
-      const result = await call();
+      const result = await this.bounded(op, call, onLate);
       connection?.report();
       return result;
     } catch (e) {
-      const error = this.mapError(e, op);
+      const mapped = this.mapError(e, op);
+      const error =
+        op === 'ping' && !(mapped instanceof MqttUnavailableError)
+          ? MqttUnavailableError.from(mapped, { mqtt: this.name, op })
+          : mapped;
       connection?.report(error);
       throw error;
     }

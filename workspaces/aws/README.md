@@ -78,22 +78,25 @@ MqttAws.create('things')
 
 ## Keys
 
-| Key                           | Field              | Notes                                                           |
-| ----------------------------- | ------------------ | --------------------------------------------------------------- |
-| `MQTT_AWS_ENDPOINT`           | `endpoint`         | required; the data endpoint, or a host                          |
-| `MQTT_AWS_PORT`               | `port`             | 8883, 443 or 1883 by the auth                                   |
-| `MQTT_AWS_AUTH`               | `auth`             | `x509`, `sigv4` or `none`                                       |
-| `MQTT_AWS_CLIENT_ID`          | `clientId`         | the client id the policy allows                                 |
-| `MQTT_AWS_CERT_PATH`          | `certPath`         | the device certificate, PEM                                     |
-| `MQTT_AWS_KEY_PATH`           | `keyPath`          | its private key, PEM; a mounted secret file                     |
-| `MQTT_AWS_CA_PATH`            | `caPath`           | the Amazon root CA, when the system lacks it                    |
-| `MQTT_AWS_REGION`             | `region`           | alias `AWS_REGION`                                              |
-| `MQTT_AWS_KEEP_ALIVE_SECONDS` | `keepAliveSeconds` | 60 by default; 30 to 1200 on AWS IoT                            |
-| `MQTT_AWS_USERNAME`           | `username`         | of the CONNECT packet                                           |
-| `MQTT_AWS_PASSWORD`           | `password`         | secret                                                          |
-| `MQTT_AWS_PREFIX`             | `prefix`           | a first topic segment on the wire                               |
-| `MQTT_AWS_IS_BAGGAGE_TRUSTED` | `isBaggageTrusted` | received baggage enters the context; false by default           |
-| `MQTT_AWS_HANDLER_TIMEOUT_MS` | `handlerTimeoutMs` | how long a handler may take with one message; 60 000 by default |
+| Key                           | Field              | Notes                                                                                       |
+| ----------------------------- | ------------------ | ------------------------------------------------------------------------------------------- |
+| `MQTT_AWS_ENDPOINT`           | `endpoint`         | required; the data endpoint, or a host                                                      |
+| `MQTT_AWS_PORT`               | `port`             | 8883, 443 or 1883 by the auth                                                               |
+| `MQTT_AWS_AUTH`               | `auth`             | `x509`, `sigv4` or `none`                                                                   |
+| `MQTT_AWS_CLIENT_ID`          | `clientId`         | the client id the policy allows                                                             |
+| `MQTT_AWS_CERT_PATH`          | `certPath`         | the device certificate, PEM                                                                 |
+| `MQTT_AWS_KEY_PATH`           | `keyPath`          | its private key, PEM; a mounted secret file                                                 |
+| `MQTT_AWS_CA_PATH`            | `caPath`           | the Amazon root CA, when the system lacks it                                                |
+| `MQTT_AWS_REGION`             | `region`           | alias `AWS_REGION`                                                                          |
+| `MQTT_AWS_KEEP_ALIVE_SECONDS` | `keepAliveSeconds` | 60 by default; 30 to 1200 on AWS IoT                                                        |
+| `MQTT_AWS_USERNAME`           | `username`         | of the CONNECT packet                                                                       |
+| `MQTT_AWS_PASSWORD`           | `password`         | secret                                                                                      |
+| `MQTT_AWS_PREFIX`             | `prefix`           | a first topic segment on the wire                                                           |
+| `MQTT_AWS_IS_BAGGAGE_TRUSTED` | `isBaggageTrusted` | received baggage enters the context; false by default                                       |
+| `MQTT_AWS_HANDLER_TIMEOUT_MS` | `handlerTimeoutMs` | how long a handler may take with one message; 60 000 by default                             |
+| `MQTT_AWS_HANDLER_GRACE_MS`   | `handlerGraceMs`   | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
+| `MQTT_AWS_CALL_TIMEOUT_MS`    | `callTimeoutMs`    | the longest one call may take; 120 000 by default, 0 turns it off                           |
+| `MQTT_AWS_MAX_PENDING`        | `maxPending`       | the most messages one subscriber holds; 1000 by default                                     |
 
 ## Tests
 

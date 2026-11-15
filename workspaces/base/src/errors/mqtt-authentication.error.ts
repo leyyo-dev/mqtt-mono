@@ -1,0 +1,13 @@
+import { BaseError, ErrorDef } from '@leyyo/core';
+import { FQN } from '../fqn.ts';
+
+/**
+ * The MQTT server refused the credentials or a grant the service needs (a bad user name or
+ * password, not authorized, a bad authentication method): a problem of the setup (500), not of the
+ * connection, so it never marks the connection down.
+ */
+@ErrorDef({
+  message: 'MQTT {{mqtt}} refused the credentials or a grant ({{op}})',
+  fqn: FQN.of('MqttAuthenticationError'),
+})
+export class MqttAuthenticationError extends BaseError {}

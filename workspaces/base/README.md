@@ -70,9 +70,22 @@ await devices.subscribe({
 - QoS is 1 by default. A received message is acknowledged once its handlers ran, also when one
   failed (logged); messages of one subscription are handled one after the other. A handler may
   take `handlerTimeoutMs` (`MqttOptions`, or the subscriber's own; 60 000 by default) with one
-  message: then its signal (the second argument of `handler`) aborts, the message counts as
-  failed and is acknowledged. The acknowledgement still waits for the handler (at least once): a
-  message acknowledged when it is only queued would be lost when the process dies.
+  message: then its signal (the second argument of `handler`) aborts, the subscriber waits up to
+  `handlerGraceMs` (5 % of the timeout, at least 1000) for the handler to end, and the message
+  counts as failed and is acknowledged. A handler still running after the grace is logged and
+  left behind; the next message is handled next to it. The acknowledgement still waits for the
+  handler (at least once): a message acknowledged when it is only queued would be lost when the
+  process dies.
+- A subscriber holds at most `maxPending` messages (1000 by default), waiting for its handler or
+  being handled. A message past it is dropped and acknowledged, with a warning the first time and
+  the result `dropped` in the metrics, so a flood of devices never grows the memory without end.
+  MQTT.js reads one message at a time; aws-crt delivers every message at once and acknowledges
+  QoS 0 itself, so this bound is its only backpressure.
+- `callTimeoutMs` (120 000 by default, `0` turns it off) is the longest one call of the connection
+  may take: connecting, a publish, a subscribe or unsubscribe, the health check. It only ends a
+  call that would wait forever; the library's own timeouts (`connectTimeoutMs`) still apply within
+  it. A call past it fails with `MqttTimeoutError` (504) and leaves the connection up; a
+  subscription the server takes after its subscribe timed out is unsubscribed.
 - Handlers run in a context of kind `mqtt` inside the `event` context that holds `messaging` and
   `mqttCall`: a message comes from outside the service (a device), so its writes follow the field
   rules like those of an HTTP call. A `data-version` that is not a positive integer drops the
@@ -124,14 +137,15 @@ after them.
 
 ## Errors
 
-| Error                          | Status | When                                                                     |
-| ------------------------------ | ------ | ------------------------------------------------------------------------ |
-| `MqttUnavailableError`         | 503    | the server cannot be reached or refused a call                           |
-| `MqttMessageTooLargeError`     | 413    | a message is over the server's packet limit                              |
-| `MqttPublishRefusedError`      | 403    | the server refused a message                                             |
-| `MqttSubscriptionRefusedError` | 403    | the server refused a filter                                              |
-| `MqttQuotaError`               | 429    | the server refused a call for a quota (reason code 0x97) or throttled it |
-| `MqttTimeoutError`             | 504    | an acknowledgement did not come in time                                  |
+| Error                          | Status | When                                                                           |
+| ------------------------------ | ------ | ------------------------------------------------------------------------------ |
+| `MqttUnavailableError`         | 503    | the server cannot be reached or refused a call                                 |
+| `MqttMessageTooLargeError`     | 413    | a message is over the server's packet limit                                    |
+| `MqttPublishRefusedError`      | 403    | the server refused a message                                                   |
+| `MqttSubscriptionRefusedError` | 403    | the server refused a filter                                                    |
+| `MqttQuotaError`               | 429    | the server refused a call for a quota (reason code 0x97) or throttled it       |
+| `MqttTimeoutError`             | 504    | an acknowledgement did not come in time, or a call took `callTimeoutMs`        |
+| `MqttAuthenticationError`      | 500    | the server refused the credentials or a grant (CONNACK 4, 5, 0x86, 0x87, 0x8C) |
 
 Only `MqttUnavailableError` marks an optional connection down (`dsr.10.1`); each driver maps its
 library's errors to the others (`errorClassOf`). A failed ping is always `MqttUnavailableError`.
@@ -257,7 +271,20 @@ shows `required: false`, and `usedBy` lists its `@MqttSubscriber` and `@MqttPubl
 
 When the application has imported `@leyyo/app-infra`, `MqttHost` gives every connection a
 non-critical health check, `mqtt-<name>` (`MqttBase.ping`), and `mqttMetrics` measures the messages on
-the metrics endpoint:
+the metrics endpoint. The check fails when the connection is not open, and otherwise asks the
+server a question within `callTimeoutMs` that changes nothing on it:
+
+| Driver        | Question                                                                         |
+| ------------- | -------------------------------------------------------------------------------- |
+| MQTT.js       | an UNSUBSCRIBE of `leyyo/ping/<uuid>`, which no subscriber has, and its UNSUBACK |
+| AWS (aws-crt) | the same UNSUBSCRIBE; AWS IoT policies have no action for it                     |
+| memory        | none: the connection only                                                        |
+
+A ping from a handler of the same MQTT.js connection ends once the UNSUBSCRIBE is sent: MQTT.js
+reads the UNSUBACK only after the handler. Aedes (`@leyyo/mqtt-aedes`) is a broker in the
+process, not a connection: it has no check of its own, and the connections to it check it as
+above. A host probes a connection known to be down with `ping` while its client is connected,
+else with `connect`.
 
 | Metric                          | Labels                           |
 | ------------------------------- | -------------------------------- |
@@ -269,5 +296,5 @@ Labels never carry a filled topic, which may hold ids without bound. `topic` is 
 `@PublishTopic` (`devices/{deviceId}/commands`), or the `template` given to `publish`; a plain
 `publish(topic, ...)` without one is labelled `(direct)` (`DIRECT_TOPIC`). `clearRetained` is not
 counted. `filter` is the filter of the subscription that matched (`devices/+/telemetry`). `result`
-is `ok`, `failed` (the handler threw, `@Input` included) or `invalid` (a payload the format cannot
-read, e.g. not JSON; it has no duration). Without `@leyyo/app-infra` nothing is measured.
+is `ok`, `failed` (the handler threw, `@Input` included), `invalid` (a payload the format cannot
+read, e.g. not JSON; it has no duration) or `dropped` (its subscriber held `maxPending` messages). Without `@leyyo/app-infra` nothing is measured.

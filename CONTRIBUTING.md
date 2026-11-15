@@ -95,6 +95,34 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 
+## Rules shared by the messaging areas
+
+broker, pubsub, queue and mqtt follow the same rules (decided 2026-11-16, audit wave 4); a change
+to one of them is made in all four:
+
+- Grace of a timed-out handler or job: 5 % of its timeout, at least 1 s, when not given
+  (`handlerGraceMs`, queue's `jobGraceMs`). 10 % would push the broker's defaults (4 tries of 60 s)
+  past Kafka's poll interval of 300 s.
+- Time limit of a call (`dsr.10.3`): `callTimeoutMs`, 120000 by default, `0` turns it off, a tuning
+  field of every driver's config (`MQTT_{DRIVER}_CALL_TIMEOUT_MS`). The base runs every call of a
+  driver within it (`bounded`); past it the call fails with `MqttTimeoutError` (504), which never
+  marks the connection down (a ping past it is `MqttUnavailableError`), and a subscription the
+  server takes later is unsubscribed.
+- Health check (`inf.8.2`, `inf.3.4`): `ping` asks the server one cheap question (`sendPing`, here
+  an UNSUBSCRIBE of a filter nobody has) that changes no state; a driver whose server has none only
+  checks the connection, and the README says so. The host probes a connection known to be down
+  with `isConnected ? ping() : connect()`.
+- Pause and resume of readers: a reader is registered before it starts, so a pause or a close
+  that comes while it starts reaches it; a resume that fails is logged, the reader stays paused
+  for the next resume, and the other readers still resume.
+- Errors of the library: Unavailable (503, marks the connection down), Quota (429), Timeout (504),
+  a refused message or filter (413, 403), and `MqttAuthenticationError` (500, refused credentials
+  or grants, never marks the connection down), per driver.
+- Backlogs are bounded (`prd.6.1`): `maxPending` (1000) messages per subscriber here; past it a
+  message is dropped and acknowledged, with a warning and the result `dropped`.
+- Waits between tries come from `@leyyo/util-retry`, never a local copy (`prd.5.4`); mqtt has none:
+  MQTT.js and aws-crt reconnect on their own.
+
 ## Tests
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.

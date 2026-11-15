@@ -13,6 +13,7 @@ import {
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  MqttAuthenticationError,
   MqttPublishRefusedError,
   MqttQuotaError,
   MqttSubscriptionRefusedError,
@@ -363,5 +364,42 @@ describe('[4.7] refusals for a quota', () => {
         MqttSubscriptionRefusedError,
     );
     assert.ok(inner._subscribeError(undefined, [{ qos: 0x97 }], params) instanceof MqttQuotaError);
+  });
+});
+
+describe('[4.8] the health check and refused credentials', () => {
+  test('[4.8.1] the health check unsubscribes from a filter no subscriber has and waits for the UNSUBACK', async () => {
+    const js = MqttJs.create('pinged').configure({ url: 'mqtt://localhost:1' }).attach();
+    const filters: unknown[] = [];
+    const inner = js as unknown as { _client: unknown };
+    inner._client = {
+      connected: true,
+      unsubscribeAsync: (filter: unknown) => {
+        filters.push(filter);
+        return Promise.resolve();
+      },
+    };
+    try {
+      await js.ping();
+      await js.ping();
+    } finally {
+      inner._client = undefined;
+    }
+    assert.equal(filters.length, 2);
+    assert.ok(typeof filters[0] === 'string' && filters[0].startsWith('leyyo/ping/'));
+    assert.equal(filters[0], filters[1]);
+  });
+
+  test('[4.8.2] a CONNACK that refuses the credentials or a grant is MqttAuthenticationError; other codes stay unavailable', () => {
+    const js = MqttJs.create('refused').configure({ url: 'mqtt://localhost:1' }).attach();
+    const map = (e: unknown): unknown =>
+      (js as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    for (const code of [4, 5, 0x86, 0x87, 0x8c]) {
+      assert.ok(
+        map(new ErrorWithReasonCode('Connection refused', code)) instanceof MqttAuthenticationError,
+        String(code),
+      );
+    }
+    assert.ok(map(new ErrorWithReasonCode('Server busy', 0x89)) instanceof MqttUnavailableError);
   });
 });
