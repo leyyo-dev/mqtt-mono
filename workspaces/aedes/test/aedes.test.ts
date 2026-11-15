@@ -82,4 +82,14 @@ describe('[2.1] the Aedes broker', () => {
     );
     assert.ok(!JSON.stringify(lines).includes('device-ab12'));
   });
+
+  test('[2.1.6] an error of the broker (its persistence) is logged, not thrown', () => {
+    const broker = AedesProvider.create().broker({ port: 0 }).attach();
+    const lines = logger.$testCapture();
+    assert.doesNotThrow(() => broker.native.emit('error', new Error('persistence down')));
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['the MQTT broker failed'],
+    );
+  });
 });

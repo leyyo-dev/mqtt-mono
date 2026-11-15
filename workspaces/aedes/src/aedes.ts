@@ -1,3 +1,4 @@
+import type { EventEmitter } from 'node:events';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { logger, type ProviderFactory } from '@leyyo/core';
 import {
@@ -56,6 +57,12 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     // The client id names a device (personal data), so it is not logged.
     this.native.on('clientError', (_client, e) => {
       log.warn('an MQTT client failed', e);
+    });
+    // Aedes emits `error` when its persistence or its message queue fails; without a listener the
+    // process would end. Its types leave the event out, so it is added on the emitter it extends.
+    const emitter: EventEmitter = this.native;
+    emitter.on('error', (e: unknown) => {
+      log.error('the MQTT broker failed', e);
     });
     this._server = createServer((socket) => this.native.handle(socket));
     // Errors after the start (EMFILE, ...) are logged; without a listener they would stop the process.
