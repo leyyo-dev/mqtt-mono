@@ -71,6 +71,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - A received QoS 1 or 2 message is acknowledged once every subscriber of it handled it, also when
   one failed (the failure is logged); the broker sends it again only when the process stopped
   before.
+- A handler may publish and subscribe on its own connection without waiting for its own message
+  (`[n.1.8]` of `mqttSuite`). MQTT.js holds the next packet until the running one is
+  acknowledged and has no manual acknowledgement, so `MqttJs` resolves such calls once MQTT.js
+  took them (the outgoing store for QoS 1 and 2) and logs a later refusal; aws-crt acknowledges
+  through its handle and reads on meanwhile.
 - `@MqttSubscriber` / `@OnTopic` and `@MqttPublisher` / `@PublishTopic` are stereotypes
   (`mqtt-subscriber`, `mqtt-publisher`), the MQTT side of the pub/sub's `@Subscriber` and
   `@Publisher`.

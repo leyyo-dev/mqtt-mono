@@ -1,4 +1,5 @@
 import { DeveloperError, logger, type HookSet } from '@leyyo/core';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   MqttBase,
   MqttMessageTooLargeError,
@@ -16,6 +17,8 @@ import {
   ErrorWithReasonCode,
   ErrorWithSubackPacket,
   type IClientOptions,
+  type IClientPublishOptions,
+  type IClientSubscribeOptions,
   type IPublishPacket,
   type MqttClient,
 } from 'mqtt';
@@ -54,11 +57,20 @@ function headersOf(packet: IPublishPacket): Record<string, string> {
  * `.configure({ url: 'mqtts://broker:8883', clientId })` takes the options. The client reconnects
  * and subscribes again on its own; a message is acknowledged once its handlers ran, one message of
  * the connection at a time.
+ *
+ * MQTT.js reads the next packet of a connection only once the running message is acknowledged, so
+ * an acknowledgement for a call made by a handler of the same connection (a PUBACK, a SUBACK) would
+ * come only after the handler ended. Such a call therefore resolves once MQTT.js took it: a QoS 1
+ * or 2 publish once it is in the client's outgoing store (MQTT.js sends it again after a reconnect
+ * until the server acknowledges it), a subscribe or unsubscribe once it is sent. A refusal that
+ * comes later is logged as an error. Calls from anywhere else wait for the server as usual.
  */
 export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   private readonly _library: MqttJsNative;
   private _client: MqttClient | undefined;
   private _limitBytes: number | undefined;
+  /** Set while a received message of this connection is handled; MQTT.js reads nothing meanwhile. */
+  private readonly _handling = new AsyncLocalStorage<true>();
 
   /** The setup of an MQTT.js connection. */
   static create(name?: string): MqttJsSetup {
@@ -144,17 +156,23 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     }
     const client = connect(url, { protocolVersion: 5, ...library, ...given });
     client.handleMessage = (packet, done) => {
-      void this.receive({
-        topic: packet.topic,
-        payload: Buffer.isBuffer(packet.payload) ? packet.payload : Buffer.from(packet.payload),
-        qos: packet.qos,
-        isRetained: packet.retain,
-        isDuplicate: packet.dup,
-        headers: headersOf(packet),
-        ...this._idsOf(packet),
-      }).then(() => {
-        done();
-      });
+      // Every call the handlers make runs inside this context, so `send` and the subscriptions
+      // know that their acknowledgement cannot be read before the handlers end.
+      void this._handling
+        .run(true, () =>
+          this.receive({
+            topic: packet.topic,
+            payload: Buffer.isBuffer(packet.payload) ? packet.payload : Buffer.from(packet.payload),
+            qos: packet.qos,
+            isRetained: packet.retain,
+            isDuplicate: packet.dup,
+            headers: headersOf(packet),
+            ...this._idsOf(packet),
+          }),
+        )
+        .then(() => {
+          done();
+        });
     };
     let failure: unknown;
     client.on('error', (e) => {
@@ -207,57 +225,194 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     if (limitBytes !== undefined && bytes > limitBytes) {
       throw new MqttMessageTooLargeError({ mqtt: this.name, bytes, limitBytes });
     }
+    const options: IClientPublishOptions = {
+      qos: message.qos,
+      retain: message.retain,
+      ...(this.hasProperties
+        ? {
+            properties: {
+              contentType: message.contentType,
+              // An empty list of user properties is a malformed packet for some servers.
+              ...(Object.keys(message.headers).length === 0
+                ? {}
+                : { userProperties: message.headers }),
+            },
+          }
+        : {}),
+    };
     try {
-      await client.publishAsync(topic, message.payload, {
-        qos: message.qos,
-        retain: message.retain,
-        ...(this.hasProperties
-          ? {
-              properties: {
-                contentType: message.contentType,
-                // An empty list of user properties is a malformed packet for some servers.
-                ...(Object.keys(message.headers).length === 0
-                  ? {}
-                  : { userProperties: message.headers }),
-              },
-            }
-          : {}),
-      });
+      await (message.qos > 0 && this._isHandling()
+        ? this._publishTaken(client, topic, message.payload, options)
+        : client.publishAsync(topic, message.payload, options));
     } catch (e) {
-      // MQTT.js fails the call with the reason code of a refused PUBACK (MQTT 5).
-      if (e instanceof ErrorWithReasonCode && e.code >= REFUSED) {
-        throw MqttPublishRefusedError.from(e, {
-          mqtt: this.name,
-          reasonCode: e.code,
-          $sensitive: { topic },
-        });
-      }
-      throw e;
+      throw e instanceof Error ? this._publishError(e, topic) : e;
     }
   }
 
   protected async subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
     const params = { mqtt: this.name, filter: filters.map((f) => f.filter).join(', ') };
+    const client = this._ready();
+    const map = Object.fromEntries(filters.map((f) => [f.filter, { qos: f.qos }]));
+    const options: Partial<IClientSubscribeOptions> = this.hasProperties
+      ? { properties: { subscriptionIdentifier: id } }
+      : {};
+    if (this._isHandling()) {
+      await this._sent<readonly { readonly qos: number }[]>(
+        (done) =>
+          client.subscribe(map, options, (e, grants) => {
+            done(e, grants);
+          }),
+        (e, grants) => this._subscribeError(e, grants, params),
+      );
+      return;
+    }
     let grants: { readonly qos: number }[];
     try {
-      grants = await this._ready().subscribeAsync(
-        Object.fromEntries(filters.map((f) => [f.filter, { qos: f.qos }])),
-        this.hasProperties ? { properties: { subscriptionIdentifier: id } } : {},
-      );
+      grants = await client.subscribeAsync(map, options);
     } catch (e) {
-      // MQTT.js fails the call with the SUBACK when the server refused a filter.
-      if (e instanceof ErrorWithSubackPacket && e.packet.granted.some((g) => this._isRefused(g))) {
-        throw MqttSubscriptionRefusedError.from(e, params);
-      }
-      throw e;
+      throw e instanceof Error ? this._subscribeError(e, undefined, params) : e;
     }
-    if (grants.some((g) => this._isRefused(g.qos))) {
-      throw new MqttSubscriptionRefusedError(params);
+    const refused = this._subscribeError(undefined, grants, params);
+    if (refused !== undefined) {
+      throw refused;
     }
   }
 
   protected async unsubscribeWire(filters: readonly MqttWireFilter[]): Promise<void> {
-    await this._ready().unsubscribeAsync(filters.map((f) => f.filter));
+    const client = this._ready();
+    const list = filters.map((f) => f.filter);
+    if (this._isHandling()) {
+      await this._sent(
+        (done) =>
+          client.unsubscribe(list, (e) => {
+            done(e, undefined);
+          }),
+        (e) => e,
+      );
+      return;
+    }
+    await client.unsubscribeAsync(list);
+  }
+
+  /** Whether the caller runs inside the handling of a message this connection received. */
+  private _isHandling(): boolean {
+    return this._handling.getStore() === true;
+  }
+
+  /**
+   * Publishes with QoS 1 or 2 and resolves once MQTT.js put the message into its outgoing store;
+   * fails when MQTT.js fails it before. The acknowledgement comes after the running handler, and a
+   * failure then is logged.
+   */
+  private _publishTaken(
+    client: MqttClient,
+    topic: string,
+    payload: Buffer,
+    options: IClientPublishOptions,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let isSettled = false;
+      client.publish(
+        topic,
+        payload,
+        {
+          ...options,
+          cbStorePut: () => {
+            if (!isSettled) {
+              isSettled = true;
+              resolve();
+            }
+          },
+        },
+        (e) => {
+          if (!isSettled) {
+            isSettled = true;
+            if (e === undefined) {
+              resolve();
+            } else {
+              reject(e);
+            }
+          } else if (e !== undefined) {
+            log.error(
+              'an MQTT message published by a handler was not acknowledged',
+              this._publishError(e, topic),
+              { mqtt: this.name },
+            );
+          }
+        },
+      );
+    });
+  }
+
+  /**
+   * Starts a subscribe or unsubscribe and resolves once it is sent: after the turn in which MQTT.js
+   * reports an invalid filter or a closing client. `failureOf` turns the outcome into the error to
+   * throw (before) or log (after), or `undefined` when it succeeded.
+   */
+  private _sent<T>(
+    start: (done: (e: Error | null | undefined, value: T | undefined) => void) => void,
+    failureOf: (e: Error | undefined, value: T | undefined) => Error | undefined,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let isSettled = false;
+      start((e, value) => {
+        const failure = failureOf(e ?? undefined, value);
+        if (!isSettled) {
+          isSettled = true;
+          if (failure === undefined) {
+            resolve();
+          } else {
+            reject(failure);
+          }
+        } else if (failure !== undefined) {
+          log.error('an MQTT subscription changed by a handler failed', failure, {
+            mqtt: this.name,
+          });
+        }
+      });
+      // MQTT.js reports an invalid filter in an immediate of its own, scheduled before this one.
+      setImmediate(() => {
+        if (!isSettled) {
+          isSettled = true;
+          resolve();
+        }
+      });
+    });
+  }
+
+  /** The error of a failed publish: a refused PUBACK (MQTT 5) as `MqttPublishRefusedError`. */
+  private _publishError(e: Error, topic: string): Error {
+    // MQTT.js fails the call with the reason code of a refused PUBACK (MQTT 5).
+    if (e instanceof ErrorWithReasonCode && e.code >= REFUSED) {
+      return MqttPublishRefusedError.from(e, {
+        mqtt: this.name,
+        reasonCode: e.code,
+        $sensitive: { topic },
+      });
+    }
+    return e;
+  }
+
+  /**
+   * The error of a subscribe: `MqttSubscriptionRefusedError` when the server refused a filter, the
+   * library's error otherwise, `undefined` when every filter was granted.
+   */
+  private _subscribeError(
+    e: Error | undefined,
+    grants: readonly { readonly qos: number }[] | undefined,
+    params: { readonly mqtt: string; readonly filter: string },
+  ): Error | undefined {
+    // MQTT.js fails the call with the SUBACK when the server refused a filter.
+    if (e instanceof ErrorWithSubackPacket && e.packet.granted.some((g) => this._isRefused(g))) {
+      return MqttSubscriptionRefusedError.from(e, params);
+    }
+    if (e !== undefined) {
+      return e;
+    }
+    if (grants?.some((g) => this._isRefused(g.qos)) === true) {
+      return new MqttSubscriptionRefusedError(params);
+    }
+    return undefined;
   }
 
   /** The subscription identifiers of a received packet, on MQTT 5. */

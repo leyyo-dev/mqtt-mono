@@ -50,6 +50,12 @@ MqttJs.create('devices')
   handler that takes longer than `handlerTimeoutMs` (60 000 by default) is logged as failed and
   its message acknowledged, so a hung handler never stalls the client. Busy subscribers get a
   connection of their own.
+- A handler may publish, subscribe and unsubscribe on its own connection. MQTT.js reads the
+  server's answer (PUBACK, SUBACK) only after the handler ended, so such a call resolves once
+  MQTT.js took it: a QoS 1 or 2 message once it is in the client's outgoing store (MQTT.js sends
+  it again after a reconnect until the server acknowledges it), a subscribe once it is sent. A
+  refusal that comes later is logged as an error instead of thrown. Calls from outside a handler
+  wait for the server.
 - A refused filter is a `MqttSubscriptionRefusedError`; a message over the server's maximum packet
   size a `MqttMessageTooLargeError`.
 - `native` is the MQTT.js client (`leyyo.mqtt.not-open` before it is open); the library is

@@ -256,6 +256,30 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       assert.equal(signals[0]?.aborted, true);
       await sub.stop();
     });
+
+    test(`[${n}.1.8] a handler subscribes and publishes on its own connection without hanging`, async () => {
+      const request = topic('orders/order-asked');
+      const reply = topic('orders/order-answered');
+      const replies: MqttMessage<number>[] = [];
+      const finished: boolean[] = [];
+      let replySub: Awaited<ReturnType<MqttBase['subscribe']>> | undefined;
+      const sub = await mqtt.subscribe<number>({
+        filters: request,
+        // Short: a call that waits for an acknowledgement behind the running message times out.
+        handlerTimeoutMs: 1000,
+        handler: async (m, signal) => {
+          replySub = await mqtt.subscribe<number>({ filters: reply, handler: collect(replies) });
+          await mqtt.publish(reply, { data: m.data * 10, qos: 1 });
+          finished.push(!signal.aborted);
+        },
+      });
+      await mqtt.publish(request, { data: 4, qos: 1 });
+      await until(() => replies.length === 1, waitMs);
+      testMatch.same(finished, [true]);
+      assert.equal(replies[0]?.data, 40);
+      await replySub?.stop();
+      await sub.stop();
+    });
   });
 
   describe(`[${n}.2] retained messages`, () => {
