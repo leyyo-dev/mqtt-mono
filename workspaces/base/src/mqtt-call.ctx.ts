@@ -6,7 +6,10 @@ import { FQN } from './fqn.ts';
  * `destination` is the filter that matched, `devices/+/telemetry`). None is propagated.
  */
 export interface MqttCallFields {
-  /** The topic it was published to, without the prefix; personal data, since it may name a device. */
+  /**
+   * The topic it was published to, without the prefix; personal data, since it may name a device.
+   * @see GDPR
+   */
   readonly topic: string;
   /** The QoS it came with: 0, 1 or 2. */
   readonly qos: number;
