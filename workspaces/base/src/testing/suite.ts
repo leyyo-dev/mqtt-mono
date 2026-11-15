@@ -232,6 +232,28 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       expect(got).toEqual([1, 2]);
       await sub.stop();
     });
+
+    it(`[${n}.1.7] a hung handler is given up after handlerTimeoutMs and the next message comes`, async () => {
+      const name = topic('orders/order-hung');
+      const got: number[] = [];
+      const signals: AbortSignal[] = [];
+      const sub = await mqtt.subscribe<number>({
+        filters: name,
+        handlerTimeoutMs: 50,
+        handler: (m, signal) => {
+          got.push(m.data);
+          signals.push(signal);
+          // The first message never ends; the driver must still take the next one.
+          return m.data === 1 ? new Promise(() => undefined) : Promise.resolve();
+        },
+      });
+      await mqtt.publish(name, { data: 1 });
+      await mqtt.publish(name, { data: 2 });
+      await until(() => got.length === 2, waitMs);
+      expect(got).toEqual([1, 2]);
+      expect(signals[0]?.aborted).toBe(true);
+      await sub.stop();
+    });
   });
 
   describe(`[${n}.2] retained messages`, () => {

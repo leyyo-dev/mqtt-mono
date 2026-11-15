@@ -68,7 +68,15 @@ await devices.subscribe({
 - Payloads are JSON by default; `format: 'text'` reads and writes strings, `format: 'binary'`
   bytes, for devices with payloads of their own.
 - QoS is 1 by default. A received message is acknowledged once its handlers ran, also when one
-  failed (logged); messages of one subscription are handled one after the other.
+  failed (logged); messages of one subscription are handled one after the other. A handler may
+  take `handlerTimeoutMs` (`MqttOptions`, or the subscriber's own; 60 000 by default) with one
+  message: then its signal (the second argument of `handler`) aborts, the message counts as
+  failed and is acknowledged. The acknowledgement still waits for the handler (at least once): a
+  message acknowledged when it is only queued would be lost when the process dies.
+- Handlers run in a context of kind `mqtt` inside the `event` context that holds `messaging` and
+  `mqttCall`: a message comes from outside the service (a device), so its writes follow the field
+  rules like those of an HTTP call. A `data-version` that is not a positive integer drops the
+  message (logged, counted `invalid`) before the handler.
 - `retain: true` keeps the message for new subscribers; `clearRetained(topic)` removes it. The
   broker forwards the empty message that clears it to the current subscribers; a message with an
   empty payload never reaches a handler (so an empty `text` or `binary` payload is not delivered

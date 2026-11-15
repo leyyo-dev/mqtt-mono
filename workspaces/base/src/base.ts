@@ -1,6 +1,7 @@
 import {
   asl,
   BaseError,
+  HandlerTimeoutError,
   connections,
   correlation,
   DeveloperError,
@@ -42,6 +43,15 @@ export interface MqttOptions {
    * could set any field, so turn it on only when every publisher on the server is trusted.
    */
   readonly isBaggageTrusted?: boolean | undefined;
+  /**
+   * How long a handler may take with one message, in milliseconds: 1 to 3 600 000, 60 000 by
+   * default; a subscriber may give its own. A handler that takes longer is logged as failed with
+   * `HandlerTimeoutError` of `@leyyo/core`, its signal is aborted and the message is acknowledged,
+   * so a hung handler never holds the connection (MQTT.js reads the next packet, a keepalive
+   * answer too, only once a message is acknowledged). The handler itself is not stopped
+   * (JavaScript cannot cancel a promise); it should stop when its signal aborts.
+   */
+  readonly handlerTimeoutMs?: number | undefined;
 }
 
 /**
@@ -132,12 +142,20 @@ export interface MqttSubscribeOptions<D = unknown> {
   /** How the payload is read; `json` by default. A payload it cannot read is logged and dropped. */
   readonly format?: MqttFormat;
   /**
-   * Runs for each message in a context of its own, with the message's correlation id. Messages of
-   * one subscription are handled one after the other, in the order they came; a failure is logged
-   * and the message is dropped. A message with an empty payload clears a retained message (the
-   * broker forwards it to the subscribers) and never reaches the handler.
+   * How long the handler may take with one message, in milliseconds (1 to 3 600 000); the
+   * connection's `handlerTimeoutMs` by default.
    */
-  readonly handler: (message: MqttMessage<D>) => Promise<void>;
+  readonly handlerTimeoutMs?: number;
+  /**
+   * Runs for each message in a context of its own (kind `mqtt`: a call from outside the service,
+   * whose writes follow the field rules), with the message's correlation id. Messages of one
+   * subscription are handled one after the other, in the order they came; a failure is logged
+   * and the message is dropped. A message with an empty payload clears a retained message (the
+   * broker forwards it to the subscribers) and never reaches the handler, nor does one whose
+   * `data-version` is not a positive integer. `signal` aborts when the handler took longer than
+   * its `handlerTimeoutMs`.
+   */
+  readonly handler: (message: MqttMessage<D>, signal: AbortSignal) => Promise<void>;
 }
 
 /** A running subscriber. */
@@ -208,7 +226,9 @@ interface Running {
   readonly wire: readonly MqttWireFilter[];
   readonly group: string | undefined;
   readonly format: MqttFormat;
-  readonly handler: (message: MqttMessage) => Promise<void>;
+  /** How long the handler may take with one message; the connection's when the subscriber gives none. */
+  readonly handlerTimeoutMs: number | undefined;
+  readonly handler: (message: MqttMessage, signal: AbortSignal) => Promise<void>;
   /** The marker of each filter's endpoint, called with every message it matched. */
   readonly readers: ReadonlyMap<string, () => void>;
   /** The endpoint of each filter, as reported; the hub pauses a subscriber by them. */
@@ -220,6 +240,13 @@ interface Running {
 
 /** The most messages a paused subscriber keeps for its resume; more are dropped, with a warning. */
 const MAX_HELD = 1000;
+
+/** How long a handler may take with one message when neither the subscriber nor the connection says. */
+const DEFAULT_HANDLER_TIMEOUT_MS = 60_000;
+/** The longest `handlerTimeoutMs` taken: an hour. */
+const MAX_HANDLER_TIMEOUT_MS = 3_600_000;
+/** A `data-version` header: a positive integer without leading zeros. */
+const DATA_VERSION = /^[1-9][0-9]*$/;
 
 /**
  * A named connection to an MQTT server. Drivers extend it and implement the protected methods;
@@ -594,6 +621,7 @@ export abstract class MqttBase<
         );
       }
     }
+    this._checkHandlerTimeout(options.handlerTimeoutMs);
     const qos = options.qos ?? 1;
     const share = group === undefined ? '' : `$share/${group}/`;
     // The endpoints of the subscriber, reported to the hooks (`docs/hooks.md`, section 7): the
@@ -627,7 +655,8 @@ export abstract class MqttBase<
       wire: filters.map((f) => ({ filter: share + this._wirePrefix() + f, qos })),
       group,
       format: options.format ?? 'json',
-      handler: options.handler as (message: MqttMessage) => Promise<void>,
+      handlerTimeoutMs: options.handlerTimeoutMs,
+      handler: options.handler as (message: MqttMessage, signal: AbortSignal) => Promise<void>,
       readers,
       endpoints,
       chain: Promise.resolve(),
@@ -897,6 +926,7 @@ export abstract class MqttBase<
   }
 
   private _checkOptions(options: O): void {
+    this._checkHandlerTimeout(options.handlerTimeoutMs);
     const { prefix } = options;
     if (prefix !== undefined && !NAME.test(prefix)) {
       throw new DeveloperError(
@@ -907,6 +937,31 @@ export abstract class MqttBase<
           prefix,
           hint: 'The prefix becomes the first topic level of every topic and filter; kebab-case keeps it one segment without + or #.',
           fix: "Set a kebab-case prefix: configure({ ..., prefix: 'prod' }) or MQTT_JS_PREFIX=prod, or leave it out.",
+        },
+      );
+    }
+  }
+
+  /**
+   * Checks a `handlerTimeoutMs`: a whole number of milliseconds from 1 to an hour.
+   * @throws {DeveloperError} `leyyo.mqtt.invalid-handler-timeout`.
+   */
+  private _checkHandlerTimeout(value: unknown): void {
+    if (
+      value !== undefined &&
+      (typeof value !== 'number' ||
+        !Number.isSafeInteger(value) ||
+        value < 1 ||
+        value > MAX_HANDLER_TIMEOUT_MS)
+    ) {
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-handler-timeout',
+        `handlerTimeoutMs of MQTT ${this.name} is an integer from 1 to ${String(MAX_HANDLER_TIMEOUT_MS)}`,
+        {
+          mqtt: this.name,
+          value,
+          hint: 'A handler holds the acknowledgement of its message, and MQTT.js reads the next packet only after it; the limit keeps a hung handler from stalling the connection.',
+          fix: 'Give handlerTimeoutMs as whole milliseconds from 1 to 3600000, e.g. configure({ ..., handlerTimeoutMs: 30000 }) (MQTT_JS_HANDLER_TIMEOUT_MS=30000) or subscribe({ ..., handlerTimeoutMs: 30000 }); leave it out for 60000.',
         },
       );
     }
@@ -1015,7 +1070,11 @@ export abstract class MqttBase<
     }
   }
 
-  /** Runs the handler in an `event` context; a failure is logged and the message dropped. */
+  /**
+   * Runs the handler in an `mqtt` context, within its time limit; a failure (or a handler that took
+   * too long) is logged and the message dropped. A `data-version` that is not a positive integer
+   * drops the message before the handler.
+   */
   private async _handle(
     running: Running,
     topic: string,
@@ -1027,13 +1086,28 @@ export abstract class MqttBase<
       log.debug('an empty MQTT message (a retained message cleared) was skipped', { filter });
       return;
     }
+    const version = wire.headers['data-version'];
+    const dataVersion = version === undefined ? 1 : Number(version);
+    if (
+      version !== undefined &&
+      (!DATA_VERSION.test(version) || !Number.isSafeInteger(dataVersion))
+    ) {
+      // A device may send anything; the value is cut, it may be long.
+      log.warn('an MQTT message with an invalid data-version is dropped', {
+        mqtt: this.name,
+        filter,
+        dataVersion: version.slice(0, 32),
+      });
+      mqttMetrics.received(this.name, filter, 'invalid');
+      return;
+    }
     let message: MqttMessage;
     try {
       message = {
         topic,
         filter,
         data: this._read(wire.payload, running.format),
-        dataVersion: Number(wire.headers['data-version'] ?? 1),
+        dataVersion,
         headers: wire.headers,
         qos: wire.qos,
         isRetained: wire.isRetained,
@@ -1047,10 +1121,14 @@ export abstract class MqttBase<
     const startedAt = performance.now();
     let result: MqttReceiveResult = 'ok';
     const correlationId = correlation.fromEvent(wire.headers);
-    const isBaggageTrusted = this.resolved().isBaggageTrusted === true;
+    const options = this.resolved();
+    const isBaggageTrusted = options.isBaggageTrusted === true;
+    const timeoutMs =
+      running.handlerTimeoutMs ?? options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
+    const controller = new AbortController();
     const { group } = running;
     try {
-      await asl.run(
+      const handled = asl.run(
         'event',
         () => {
           messaging.setAll({
@@ -1069,15 +1147,46 @@ export abstract class MqttBase<
           if (isBaggageTrusted) {
             propagation.fromHeaders(wire.headers);
           }
-          return running.handler(message);
+          // The handler runs in a context of kind `mqtt`, with the fields above: a message comes
+          // from outside the service (a device), so the core treats it as a caller and its writes
+          // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`
+          // contexts, so they are set in the `event` context around it.
+          return asl.fork('mqtt', () => running.handler(message, controller.signal));
         },
         correlationId === undefined ? {} : { correlationId },
       );
+      await this._timed(handled, timeoutMs, controller);
     } catch (e) {
       result = 'failed';
       log.error('an MQTT message could not be handled', e, { filter });
     }
     mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
+  }
+
+  /**
+   * Waits for a handler, at most `ms`: then its signal aborts and the wait fails with
+   * `HandlerTimeoutError`, so the message is settled; the handler itself goes on until it ends.
+   */
+  private async _timed(
+    work: Promise<void>,
+    ms: number,
+    controller: AbortController,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        work,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            const error = new HandlerTimeoutError({ timeoutMs: ms });
+            controller.abort(error);
+            reject(error);
+          }, ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

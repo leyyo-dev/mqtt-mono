@@ -16,7 +16,10 @@ export interface MqttCallFields {
   readonly isDuplicate: boolean;
 }
 
-/** The MQTT message of the running `event` context: `mqttCall.topic`, `mqttCall.qos`. */
+/**
+ * The MQTT message of the running handler: `mqttCall.topic`, `mqttCall.qos`; set in the `event`
+ * context the connection opens, read in the `mqtt` context of the handler within it.
+ */
 export const mqttCall: AslRuleSet<MqttCallFields> = defineAslRules<MqttCallFields>(
   FQN.of('MqttCall'),
   {

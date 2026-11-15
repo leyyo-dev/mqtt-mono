@@ -46,8 +46,10 @@ MqttJs.create('devices')
   host's probe of a connection that is down) ends that client first, so there is never a second
   client with the same client id; the new client subscribes every subscriber again.
 - A message is acknowledged once its handlers ran; MQTT.js handles the messages of a connection
-  one at a time, so a slow handler holds the others. Busy subscribers get a connection of their
-  own.
+  one at a time, so a slow handler holds the others (and the keepalive answers behind them). A
+  handler that takes longer than `handlerTimeoutMs` (60 000 by default) is logged as failed and
+  its message acknowledged, so a hung handler never stalls the client. Busy subscribers get a
+  connection of their own.
 - A refused filter is a `MqttSubscriptionRefusedError`; a message over the server's maximum packet
   size a `MqttMessageTooLargeError`.
 - `native` is the MQTT.js client (`leyyo.mqtt.not-open` before it is open); the library is
@@ -69,6 +71,7 @@ MqttJs.create('devices')
 | `MQTT_JS_SOCKS_PROXY`         | `socksProxy`        | alias `MQTTJS_SOCKS_PROXY` of MQTT.js                                |
 | `MQTT_JS_PREFIX`              | `prefix`            | a first topic segment on the wire                                    |
 | `MQTT_JS_IS_BAGGAGE_TRUSTED`  | `isBaggageTrusted`  | received baggage enters the context; false by default                |
+| `MQTT_JS_HANDLER_TIMEOUT_MS`  | `handlerTimeoutMs`  | how long a handler may take with one message; 60 000 by default      |
 
 ## Tests
 

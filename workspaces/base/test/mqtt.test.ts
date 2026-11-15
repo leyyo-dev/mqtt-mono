@@ -280,3 +280,103 @@ describe('[5.5] retained messages', () => {
     expect(lines.filter((l) => l.level === 'error')).toEqual([]);
   });
 });
+
+describe('[5.6] handler timeout', () => {
+  it('[5.6.1] a hung handler is settled after handlerTimeoutMs, its signal aborted, and the next message runs', async () => {
+    const mqtt = await open();
+    const lines = logger.$testCapture();
+    const signals: AbortSignal[] = [];
+    const got: number[] = [];
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 30,
+      handler: (m, signal) => {
+        signals.push(signal);
+        got.push(m.data);
+        // The first message never ends.
+        return m.data === 1 ? new Promise(() => undefined) : Promise.resolve();
+      },
+    });
+    await mqtt.publish('orders/order-created', { data: 1 });
+    await mqtt.publish('orders/order-created', { data: 2 });
+    await mqtt.drain();
+    expect(got).toEqual([1, 2]);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[0]?.reason).toMatchObject({ name: 'HandlerTimeoutError' });
+    expect(signals[1]?.aborted).toBe(false);
+    expect(lines.map((l) => l.message)).toEqual(['an MQTT message could not be handled']);
+  });
+
+  it('[5.6.2] the connection gives the default, the subscriber its own; invalid values are refused', async () => {
+    const setup = MqttMemory.create();
+    const mqtt = setup.configure({ handlerTimeoutMs: 20 }).attach();
+    await mqtt.connect();
+    const lines = logger.$testCapture();
+    await mqtt.subscribe({ filters: 'a/b', handler: () => new Promise(() => undefined) });
+    await mqtt.publish('a/b', { data: 1 });
+    await mqtt.drain();
+    expect(lines.map((l) => l.message)).toEqual(['an MQTT message could not be handled']);
+    await expect(
+      mqtt.subscribe({ filters: 'c/d', handlerTimeoutMs: 0, handler: () => Promise.resolve() }),
+    ).rejects.toThrow(expect.objectContaining({ code: 'leyyo.mqtt.invalid-handler-timeout' }));
+    expect(
+      testTool.codeOf(() =>
+        MqttMemory.named('other').configure({ handlerTimeoutMs: 1.5 }).attach(),
+      ),
+    ).toBe('leyyo.mqtt.invalid-handler-timeout');
+  });
+});
+
+describe('[5.7] data version of a received message', () => {
+  it('[5.7.1] a data-version that is not a positive integer is dropped before the handler', async () => {
+    const mqtt = await open();
+    const lines = logger.$testCapture();
+    const versions: number[] = [];
+    await mqtt.subscribe({
+      filters: 'devices/+/telemetry',
+      handler: (m) => {
+        versions.push(m.dataVersion);
+        return Promise.resolve();
+      },
+    });
+    for (const version of ['0', '-1', '1.5', 'abc', '', '01', '99999999999999999999', '2']) {
+      await receive(mqtt, {
+        topic: 'devices/d1/telemetry',
+        payload: Buffer.from('1'),
+        qos: 1,
+        isRetained: false,
+        isDuplicate: false,
+        headers: { 'data-version': version },
+      });
+    }
+    await receive(mqtt, {
+      topic: 'devices/d1/telemetry',
+      payload: Buffer.from('1'),
+      qos: 1,
+      isRetained: false,
+      isDuplicate: false,
+      headers: {},
+    });
+    expect(versions).toEqual([2, 1]);
+    expect(
+      lines.filter((l) => l.message === 'an MQTT message with an invalid data-version is dropped'),
+    ).toHaveLength(7);
+  });
+});
+
+describe('[5.8] context of a handler', () => {
+  it('[5.8.1] a handler runs in an mqtt context, with the messaging and mqttCall fields', async () => {
+    const mqtt = await open();
+    const seen: { kind: string | undefined; system: string | undefined }[] = [];
+    await mqtt.subscribe({
+      filters: 'devices/+/telemetry',
+      handler: () => {
+        seen.push({ kind: asl.kind, system: messaging.system });
+        return Promise.resolve();
+      },
+    });
+    await mqtt.publish('devices/d1/telemetry', { data: 1 });
+    await mqtt.drain();
+    expect(seen).toEqual([{ kind: 'mqtt', system: 'mqtt' }]);
+  });
+});

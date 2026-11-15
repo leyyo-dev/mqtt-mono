@@ -72,4 +72,6 @@ export class MqttJsConfig implements MqttJsOptions {
   @Field('text | undefined') @Sealed() prefix: string | undefined;
   /** `MQTT_JS_IS_BAGGAGE_TRUSTED`: whether received baggage enters the context; false by default. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  /** `MQTT_JS_HANDLER_TIMEOUT_MS`: how long a handler may take with one message; 60 000 by default. */
+  @Field('integer | undefined') handlerTimeoutMs: number | undefined;
 }

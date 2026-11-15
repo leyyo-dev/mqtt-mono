@@ -38,6 +38,7 @@ class Command {
 
 const got: { data: unknown; message: MqttMessage; correlationId: string | undefined }[] = [];
 const seen: Record<string, unknown>[] = [];
+const kinds: (string | undefined)[] = [];
 
 @MqttSubscriber()
 class TelemetrySubscriber {
@@ -45,6 +46,7 @@ class TelemetrySubscriber {
   @Input(Telemetry)
   received(data: Telemetry, ctx: HandlerContext): Promise<void> {
     got.push({ data, message: ctx.get(MQTT_MESSAGE), correlationId: asl.correlationId });
+    kinds.push(asl.kind);
     return Promise.resolve();
   }
 
@@ -104,6 +106,7 @@ afterEach(async () => {
   mqtts.$testReset();
   logger.$testReset();
   got.length = 0;
+  kinds.length = 0;
   seen.length = 0;
 });
 
@@ -186,6 +189,14 @@ describe('[7.1] subscriber', () => {
       }
       return BadSubscriber;
     }).toThrow(expect.objectContaining({ code: 'leyyo.mqtt.invalid-filter' }));
+  });
+
+  it("[7.1.8] a decorated subscriber runs in an `mqtt` call, so its writes are a caller's", async () => {
+    const mqtt = await open();
+    await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
+    await mqtt.publish('devices/d1/telemetry', { data: { temperature: 21 } });
+    await mqtt.drain();
+    expect(kinds).toEqual(['mqtt']);
   });
 });
 

@@ -1,4 +1,5 @@
 import {
+  asl,
   builtin,
   compileHandler,
   connections,
@@ -73,10 +74,19 @@ if (!stereotypes.has('mqtt-subscriber')) {
   });
 }
 
+/**
+ * The registry context of MQTT handlers. A message of MQTT comes from a device or another outside
+ * caller, so it has a context of its own: its writes follow the field rules, unlike an `event` of
+ * the service's own broker. Newer `@leyyo/core` lists it among its built-in contexts; adding it
+ * again changes nothing.
+ */
+const MQTT_CONTEXT = 'mqtt';
+registry.defineContext(MQTT_CONTEXT);
+
 const subscriberDef = builtin(FQN.of('MqttSubscriber'), () =>
   defineHost<MqttSubscriberOptions | undefined>({
     fqn: FQN.of('MqttSubscriber'),
-    context: 'event',
+    context: MQTT_CONTEXT,
     stereotype: 'mqtt-subscriber',
   }),
 );
@@ -84,7 +94,7 @@ const subscriberDef = builtin(FQN.of('MqttSubscriber'), () =>
 const onTopicDef = builtin(FQN.of('OnTopic'), () =>
   defineEndpoint<OnTopicSpec>({
     fqn: FQN.of('OnTopic'),
-    context: 'event',
+    context: MQTT_CONTEXT,
     validate: ({ filters }) => {
       if (filters.length === 0) {
         throw new DeveloperError('leyyo.mqtt.no-filters', '@OnTopic takes at least a filter', {
@@ -276,11 +286,14 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
 
   /** Runs the method; an error result is thrown, so the connection logs it. */
   private async _handle(plan: HandlerPlan, message: MqttMessage): Promise<void> {
-    // The plan joins the event context the connection opened, with its correlation id and
-    // messaging fields; the message itself stays in the handler context (ctx.6.2).
-    const result = await plan.invoke(message.data, (ctx) => {
-      ctx.setLocal(MQTT_MESSAGE, message);
-    });
+    // The plan joins an `mqtt` context forked from the one the connection opened, with its
+    // correlation id and messaging fields; the message itself stays in the handler context
+    // (ctx.6.2). As an `mqtt` call its writes are checked against the field rules.
+    const result = await asl.fork(MQTT_CONTEXT, () =>
+      plan.invoke(message.data, (ctx) => {
+        ctx.setLocal(MQTT_MESSAGE, message);
+      }),
+    );
     if (!result.ok) {
       throw result.error;
     }
