@@ -280,6 +280,36 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await replySub?.stop();
       await sub.stop();
     });
+
+    test(`[${n}.1.9] a handler stops its own subscription without waiting for itself`, async () => {
+      const name = topic('orders/order-stopped');
+      const other = topic('orders/order-other');
+      const got: number[] = [];
+      const others: MqttMessage<number>[] = [];
+      const finished: boolean[] = [];
+      const sub = await mqtt.subscribe<number>({
+        filters: name,
+        // Short: a stop that waits for its own handler times out.
+        handlerTimeoutMs: 1000,
+        handler: async (m, signal) => {
+          got.push(m.data);
+          await sub.stop();
+          finished.push(!signal.aborted);
+        },
+      });
+      const otherSub = await mqtt.subscribe<number>({ filters: other, handler: collect(others) });
+      await mqtt.publish(name, { data: 1, qos: 1 });
+      await until(() => finished.length === 1, waitMs);
+      testMatch.same(finished, [true]);
+      // The connection goes on reading, and the stopped subscription gets nothing more.
+      await mqtt.publish(name, { data: 2, qos: 1 });
+      await mqtt.publish(other, { data: 3, qos: 1 });
+      await until(() => others.length === 1, waitMs);
+      testMatch.same(got, [1]);
+      // A second stop, from outside, is a no-op.
+      await sub.stop();
+      await otherSub.stop();
+    });
   });
 
   describe(`[${n}.2] retained messages`, () => {
@@ -352,6 +382,33 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await assert.rejects(mqtt.publish(topic('late'), { data: 1 }), MqttUnavailableError);
       await mqtt.connect();
       assert.equal(mqtt.isConnected, true);
+    });
+  });
+  // Last: it closes the connection of the suite.
+  describe(`[${n}.4] draining and closing from a handler`, () => {
+    test(`[${n}.4.1] a handler drains and closes its own connection without waiting for itself`, async () => {
+      const name = topic('orders/order-closing');
+      const finished: string[] = [];
+      await mqtt.subscribe<number>({
+        filters: name,
+        // Short: a drain or a close that waits for its own handler times out.
+        handlerTimeoutMs: 1000,
+        handler: async (m, signal) => {
+          if (m.data === 1) {
+            await mqtt.drain();
+            finished.push(`drained ${String(signal.aborted)}`);
+            return;
+          }
+          await mqtt.close();
+          finished.push(`closed ${String(signal.aborted)}`);
+        },
+      });
+      await mqtt.publish(name, { data: 1, qos: 1 });
+      await until(() => finished.length === 1, waitMs);
+      await mqtt.publish(name, { data: 2, qos: 1 });
+      await until(() => finished.length === 2, waitMs);
+      testMatch.same(finished, ['drained false', 'closed false']);
+      assert.equal(mqtt.isConnected, false);
     });
   });
 }

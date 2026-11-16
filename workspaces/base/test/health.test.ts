@@ -1,7 +1,7 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
+import { config, connections, logger, ServiceUnavailableError, tasks } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
@@ -237,6 +237,26 @@ describe('[8.4] the time limit of a call, the health check and refused grants', 
         testMatch.error({ code: 'leyyo.mqtt.invalid-options' }),
       );
       mqtts.$testReset();
+    }
+  });
+  test('[8.4.7] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
+    const lines = logger.$testCapture();
+    try {
+      const mqtt = RefusingMqtt.refusing('stuck-close').configure({ callTimeoutMs: 30 }).attach();
+      await mqtt.connect();
+      mqtt.closeGate = new Promise(() => undefined);
+      const started = Date.now();
+      await mqtt.close();
+      assert.ok(Date.now() - started < 1000);
+      assert.equal(mqtt.isConnected, false);
+      assert.equal(
+        lines.filter((l) =>
+          l.message.startsWith('an MQTT connection did not close within callTimeoutMs'),
+        ).length,
+        1,
+      );
+    } finally {
+      logger.$testReset();
     }
   });
 });

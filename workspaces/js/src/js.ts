@@ -190,8 +190,20 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
             ...this._idsOf(packet),
           }),
         )
-        .then(() => {
-          done();
+        .then(
+          () => {
+            done();
+          },
+          (e: unknown) => {
+            // `receive` never rejects; should it, the packet is not acknowledged (the server sends
+            // it again) and MQTT.js still takes the next one, instead of an unhandled rejection
+            // and a client that waits for this packet forever.
+            log.error('a message could not be handled', e, { mqtt: this.name });
+            done(e instanceof Error ? e : undefined);
+          },
+        )
+        .catch((e: unknown) => {
+          log.warn('a message could not be acknowledged', e, { mqtt: this.name });
         });
     };
     let failure: unknown;

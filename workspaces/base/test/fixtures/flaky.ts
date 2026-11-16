@@ -42,6 +42,8 @@ export class RefusingMqtt extends MqttMemory {
   subscribeGate: Promise<void> | undefined;
   /** When set, a ping waits for it. */
   pingGate: Promise<void> | undefined;
+  /** When set, closing the connection waits for it (the connection counts as closed meanwhile). */
+  closeGate: Promise<void> | undefined;
   /** The filters unsubscribed, in order. */
   readonly unsubscribed: string[] = [];
 
@@ -57,6 +59,12 @@ export class RefusingMqtt extends MqttMemory {
   protected override async open(): Promise<void> {
     await this.openGate;
     await super.open();
+  }
+
+  /** Forgets the connection at once, as a driver does, then waits for `closeGate`. */
+  protected override async disconnect(): Promise<void> {
+    await super.disconnect();
+    await this.closeGate;
   }
 
   protected override async send(topic: string, message: MqttWireOutgoing): Promise<void> {

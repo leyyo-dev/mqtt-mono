@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   asl,
   BaseError,
@@ -198,7 +199,11 @@ export interface MqttSubscription {
   readonly filters: readonly string[];
   /** The group of a shared subscription. */
   readonly group: string | undefined;
-  /** Stops receiving, then waits for the messages already received. */
+  /**
+   * Stops receiving, then waits for the messages already received. Called from its own handler it
+   * does not wait for them (they wait for that handler): it ends once the server is told, and the
+   * messages already received are still handled after the handler.
+   */
   stop(): Promise<void>;
 }
 
@@ -274,6 +279,13 @@ interface Running {
   isFullTold: boolean;
   /** The messages that came for it while paused, handled when it resumes (`MAX_HELD` at most). */
   held: { readonly topic: string; readonly filter: string; readonly wire: MqttWireIncoming }[];
+  /** The message its chain waits for now, while its handler runs within the time limit. */
+  turn: Turn | undefined;
+}
+
+/** One message of a subscriber being handled: what its handler's calls run inside. */
+interface Turn {
+  readonly running: Running;
 }
 
 /** The most messages a paused subscriber keeps for its resume; more are dropped, with a warning. */
@@ -351,6 +363,8 @@ export abstract class MqttBase<
   private readonly _running = new Set<Running>();
   /** The subscribers a command of the hub paused, unsubscribed on the server. */
   private readonly _paused = new Set<Running>();
+  /** The message whose handler makes a call: a subscriber that stops itself never waits for itself. */
+  private readonly _turns = new AsyncLocalStorage<Turn>();
   private _isClosing = false;
   private _lastId = 0;
   /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
@@ -533,21 +547,17 @@ export abstract class MqttBase<
   /**
    * Stops the subscribers, waits for their messages, then closes the connection. The server keeps
    * the subscriptions of a persistent session; a message that comes while closing is not
-   * acknowledged, so the server sends it again to the next session.
+   * acknowledged, so the server sends it again to the next session. Called from a handler, it does
+   * not wait for that handler's own subscriber (that would wait for itself): the connection closes
+   * while the handler still runs, and its message is not acknowledged either. The driver's close
+   * of the connection is given up after `callTimeoutMs`, with a warning.
    */
   async close(): Promise<void> {
     this._mqttEpoch++;
     const running = [...this._running, ...this._paused];
+    const isFromHandler = running.some((r) => this._isOwnTurn(r));
     this._isClosing = true;
-    try {
-      await Promise.allSettled(running.map((r) => r.chain));
-      this._paused.forEach((r) => {
-        this._dropHeld(r, 'closed');
-      });
-      this._running.clear();
-      this._paused.clear();
-      await this.disconnect();
-    } finally {
+    const finish = (): void => {
       this._isClosing = false;
       const openedAt = this._mqttOpenedAt;
       if (openedAt !== undefined) {
@@ -560,6 +570,55 @@ export abstract class MqttBase<
           own: this._mqttHooks,
         });
       }
+    };
+    let closing: Promise<void>;
+    try {
+      // From a handler, its own subscriber's chain holds that handler: never waited for.
+      await Promise.allSettled(this._othersChains(running));
+      this._paused.forEach((r) => {
+        this._dropHeld(r, 'closed');
+      });
+      this._running.clear();
+      this._paused.clear();
+      closing = this._disconnectWithin().finally(finish);
+    } catch (e) {
+      finish();
+      throw e;
+    }
+    if (isFromHandler) {
+      // A client whose end waits for the packet in hand (MQTT.js) would wait for this handler:
+      // the close is begun, not waited for; the driver forgets its client at once, and a failure
+      // of the close is logged.
+      closing.catch((e: unknown) => {
+        log.warn('an MQTT connection closed from its own handler did not close', e, {
+          mqtt: this.name,
+        });
+      });
+      return;
+    }
+    await closing;
+  }
+
+  /**
+   * Closes the driver's connection within `callTimeoutMs` (`dsr.10.3`): a close that waits on a
+   * half-open socket would hold the shutdown until SIGKILL. Past the limit it is given up with one
+   * warning; the driver forgot its client already, so a later `connect` opens a new one. A
+   * connection whose options were never read (never opened) closes without a limit.
+   */
+  private async _disconnectWithin(): Promise<void> {
+    if (this._mqttResolved === undefined) {
+      await this.disconnect();
+      return;
+    }
+    try {
+      await this.bounded('close', () => this.disconnect());
+    } catch (e) {
+      if (!(e instanceof MqttTimeoutError)) {
+        throw e;
+      }
+      log.warn('an MQTT connection did not close within callTimeoutMs; the close is given up', e, {
+        mqtt: this.name,
+      });
     }
   }
 
@@ -622,9 +681,20 @@ export abstract class MqttBase<
     throw error;
   }
 
-  /** Waits until every subscriber handled the messages it received so far. */
+  /**
+   * Waits until every subscriber handled the messages it received so far. Called from a handler,
+   * it does not wait for that handler's own subscriber (that would wait for itself).
+   */
   async drain(): Promise<void> {
-    await Promise.all([...this._running, ...this._paused].map((r) => r.chain));
+    await Promise.all(this._othersChains([...this._running, ...this._paused]));
+  }
+
+  /**
+   * The chains to wait for: all but the one of the subscriber whose handler calls (its chain holds
+   * that handler, so waiting for it would wait for itself until the handler's time limit).
+   */
+  private _othersChains(runnings: readonly Running[]): Promise<void>[] {
+    return runnings.filter((r) => !this._isOwnTurn(r)).map((r) => r.chain);
   }
 
   /**
@@ -795,6 +865,7 @@ export abstract class MqttBase<
       pending: 0,
       isFullTold: false,
       held: [],
+      turn: undefined,
     };
     // A pause of the hub that holds one of its filters: it starts paused, unknown to the server.
     const held = this._pauseOf(running);
@@ -819,16 +890,23 @@ export abstract class MqttBase<
       filters,
       group,
       stop: async () => {
+        // From its own handler the chain holds that handler: waiting for it would wait for itself
+        // until the handler's time limit (and abort it), while the message stays unacknowledged.
+        const isOwn = this._isOwnTurn(running);
         if (this._paused.delete(running)) {
           this._dropHeld(running, 'stopped');
-          await running.chain;
+          if (!isOwn) {
+            await running.chain;
+          }
         } else if (this._running.delete(running)) {
           try {
             if (this.isConnected) {
               await this.bounded('unsubscribe', () => this.unsubscribeWire(running.wire));
             }
           } finally {
-            await running.chain;
+            if (!isOwn) {
+              await running.chain;
+            }
           }
         }
       },
@@ -920,6 +998,15 @@ export abstract class MqttBase<
       ...context,
       hint: 'Its handler is slower than the messages come; raise maxPending, speed up the handler or share the filter with a group.',
     });
+  }
+
+  /**
+   * Whether the caller runs inside the handler of the subscriber's current message: a call of that
+   * handler, not one it left behind after it ended or timed out.
+   */
+  private _isOwnTurn(running: Running): boolean {
+    const turn = this._turns.getStore();
+    return turn?.running === running && running.turn === turn;
   }
 
   /**
@@ -1361,38 +1448,46 @@ export abstract class MqttBase<
     const graceMs = options.handlerGraceMs ?? graceOf(timeoutMs);
     const controller = new AbortController();
     const { group } = running;
+    const turn: Turn = { running };
+    running.turn = turn;
     try {
-      const handled = asl.run(
-        'event',
-        () => {
-          messaging.setAll({
-            system: 'mqtt',
-            destination: filter,
-            ...(group === undefined ? {} : { group }),
-          });
-          mqttCall.setAll({
-            topic,
-            qos: wire.qos,
-            isRetained: wire.isRetained,
-            isDuplicate: wire.isDuplicate,
-          });
-          // The fields the publisher propagated (W3C baggage), through their rules, only when the
-          // publishers are trusted: devices could set any field.
-          if (isBaggageTrusted) {
-            propagation.fromHeaders(wire.headers);
-          }
-          // The handler runs in a context of kind `mqtt`, with the fields above: a message comes
-          // from outside the service (a device), so the core treats it as a caller and its writes
-          // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`
-          // contexts, so they are set in the `event` context around it.
-          return asl.fork('mqtt', () => running.handler(message, controller.signal));
-        },
-        correlationId === undefined ? {} : { correlationId },
+      const handled = this._turns.run(turn, () =>
+        asl.run(
+          'event',
+          () => {
+            messaging.setAll({
+              system: 'mqtt',
+              destination: filter,
+              ...(group === undefined ? {} : { group }),
+            });
+            mqttCall.setAll({
+              topic,
+              qos: wire.qos,
+              isRetained: wire.isRetained,
+              isDuplicate: wire.isDuplicate,
+            });
+            // The fields the publisher propagated (W3C baggage), through their rules, only when the
+            // publishers are trusted: devices could set any field.
+            if (isBaggageTrusted) {
+              propagation.fromHeaders(wire.headers);
+            }
+            // The handler runs in a context of kind `mqtt`, with the fields above: a message comes
+            // from outside the service (a device), so the core treats it as a caller and its writes
+            // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`
+            // contexts, so they are set in the `event` context around it.
+            return asl.fork('mqtt', () => running.handler(message, controller.signal));
+          },
+          correlationId === undefined ? {} : { correlationId },
+        ),
       );
       await this._timed(handled, timeoutMs, graceMs, controller, filter);
     } catch (e) {
       result = 'failed';
       log.error('an MQTT message could not be handled', e, { filter });
+    } finally {
+      if (running.turn === turn) {
+        running.turn = undefined;
+      }
     }
     mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
   }

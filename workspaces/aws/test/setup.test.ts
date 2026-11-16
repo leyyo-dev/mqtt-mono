@@ -1,7 +1,15 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
-import { config, ConfigLoadError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
+import {
+  config,
+  ConfigLoadError,
+  envSource,
+  logger,
+  registry,
+  Sealed,
+  stereotypes,
+} from '@leyyo/core';
 import {
   MqttPublishRefusedError,
   MqttQuotaError,
@@ -11,6 +19,7 @@ import {
 } from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
 import { MQTT_AWS_CONFIG, MqttAws, MqttAwsConfig } from '@leyyo/mqtt-aws';
+import { mqtt5 } from 'aws-crt';
 
 /** The endpoint of the tests; nothing connects to it. */
 const ENDPOINT = 'abc-ats.iot.eu-central-1.amazonaws.com';
@@ -245,5 +254,37 @@ describe('[3.6] the health check', () => {
     }
     assert.equal(packets.length, 1);
     assert.ok(packets[0]?.topicFilters[0]?.startsWith('leyyo/ping/'));
+  });
+});
+
+describe('[3.7] failures of the client itself', () => {
+  test("[3.7.1] an error event of aws-crt is logged from the client's creation on, never thrown", async () => {
+    const seen: number[] = [];
+    const start = vi.spyOn(mqtt5.Mqtt5Client.prototype, 'start').mockImplementation(function (
+      this: mqtt5.Mqtt5Client,
+    ) {
+      seen.push(this.listenerCount('error'));
+      // A failure of the native part, then the first attempt fails.
+      this.emit('error', new Error('napi failure'));
+      this.emit('connectionFailure', { error: new Error('refused') });
+    });
+    const stop = vi.spyOn(mqtt5.Mqtt5Client.prototype, 'stop').mockImplementation(() => undefined);
+    const lines = logger.$testCapture();
+    try {
+      const mqtt = MqttAws.create('crt-failure')
+        .configure({ endpoint: ENDPOINT, auth: 'none' })
+        .native({ disableMetrics: true })
+        .attach();
+      await assert.rejects(mqtt.connect(), MqttUnavailableError);
+      testMatch.same(seen, [1]);
+      assert.equal(
+        lines.some((l) => l.message === 'an AWS IoT client failed'),
+        true,
+      );
+    } finally {
+      start.mockRestore();
+      stop.mockRestore();
+      logger.$testReset();
+    }
   });
 });

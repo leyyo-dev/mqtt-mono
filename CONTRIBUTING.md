@@ -76,6 +76,15 @@ standard TC39 decorators, `@leyyo/core` imported first.
   acknowledged and has no manual acknowledgement, so `MqttJs` resolves such calls once MQTT.js
   took them (the outgoing store for QoS 1 and 2) and logs a later refusal; aws-crt acknowledges
   through its handle and reads on meanwhile.
+- A handler may stop its own subscription (`[n.1.9]` of `mqttSuite`): `stop()` knows from an
+  `AsyncLocalStorage` of the base which message's handler calls it and then does not wait for that
+  subscriber's chain, which holds the calling handler; until 2026-11-16 it waited for itself until
+  `handlerTimeoutMs` and the grace, the handler was aborted and the message counted as failed. A
+  stop from anywhere else (another handler, a callback the handler left behind) still waits.
+  `drain()` and `close()` from a handler skip that handler's own subscriber the same way
+  (`[n.4.1]`, last in the suite since it closes the suite's connection).
+  A `close()` from a handler also begins the driver's end of the client without waiting for it
+  (MQTT.js ends only after the packet in hand, so after that handler).
 - `@MqttSubscriber` / `@OnTopic` and `@MqttPublisher` / `@PublishTopic` are stereotypes
   (`mqtt-subscriber`, `mqtt-publisher`), the MQTT side of the pub/sub's `@Subscriber` and
   `@Publisher`.
@@ -108,6 +117,19 @@ to one of them is made in all four:
   driver within it (`bounded`); past it the call fails with `MqttTimeoutError` (504), which never
   marks the connection down (a ping past it is `MqttUnavailableError`), and a subscription the
   server takes later is unsubscribed.
+- Fencing (2026-11-16): a driver whose server lends a message or a job for a while (a visibility,
+  a lock, an ack deadline, a claim) and that cannot keep it (no extension worked for the lease
+  less one interval, or the library says the lease is gone) aborts the `leaseLost` signal of the
+  wire message; the base aborts the handler's signal with that reason, stops waiting like at the
+  timeout and fails the try back without retrying it here, so it never runs next to the consumer
+  that has it now. SQS (broker and queue), NATS `working()`, RabbitMQ (the channel of the
+  message closed), BullMQ (`lockRenewalFailed`, or no `locksRenewed` in time) and the pg-boss
+  claim do it; GCP, Service Bus and Kafka keep their leases inside the library; pub/sub and MQTT
+  lend nothing.
+- A close gives the driver's close of the connection `callTimeoutMs` too: past it the close is
+  given up with one warning, so a half-open socket never holds the shutdown. A call a driver makes
+  on its own, outside the base (a receive, a delete or a visibility change of an SQS loop), gets
+  the same limit through its library's abort signal; a library without one is bounded by the base.
 - Health check (`inf.8.2`, `inf.3.4`): `ping` asks the server one cheap question (`sendPing`, here
   an UNSUBSCRIBE of a filter nobody has) that changes no state; a driver whose server has none only
   checks the connection, and the README says so. The host probes a connection known to be down

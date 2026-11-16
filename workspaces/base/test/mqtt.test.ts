@@ -485,3 +485,145 @@ describe('[5.9] grace and backlog of a subscriber', () => {
     );
   });
 });
+
+describe('[5.10] stopping a subscriber', () => {
+  const wireOf = (data: number): MqttWireIncoming => ({
+    topic: 'orders/order-created',
+    payload: Buffer.from(String(data)),
+    qos: 1,
+    isRetained: false,
+    isDuplicate: false,
+    headers: {},
+  });
+
+  test('[5.10.1] a handler stops its own subscriber at once; the messages received before are still handled', async () => {
+    const mqtt = await open();
+    const lines = logger.$testCapture();
+    const events: string[] = [];
+    const sub = await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 500,
+      handler: async (m, signal) => {
+        if (m.data === 1) {
+          await sub.stop();
+          events.push(`stopped ${String(signal.aborted)}`);
+          return;
+        }
+        events.push(`handled ${String(m.data)}`);
+      },
+    });
+    const started = performance.now();
+    // Both are acknowledged once handled, without waiting for the handler's time limit.
+    await Promise.all([receive(mqtt, wireOf(1)), receive(mqtt, wireOf(2))]);
+    assert.ok(performance.now() - started < 400);
+    testMatch.same(events, ['stopped false', 'handled 2']);
+    // Stopped: a later message reaches nobody.
+    await receive(mqtt, wireOf(3));
+    testMatch.same(events, ['stopped false', 'handled 2']);
+    assert.equal(lines.filter((l) => l.level === 'error' || l.level === 'warn').length, 0);
+  });
+
+  test('[5.10.2] a stop from another handler, or from a callback a handler left behind, waits for the messages received', async () => {
+    const mqtt = await open();
+    const events: string[] = [];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let late: Promise<void> | undefined;
+    const sub = await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handler: async (m) => {
+        if (m.data === 1) {
+          // Runs after this handler ended, while the next message is handled.
+          setTimeout(() => {
+            late = sub.stop().then(() => {
+              events.push('late stop');
+            });
+          }, 0);
+          return;
+        }
+        await gate;
+        events.push(`handled ${String(m.data)}`);
+      },
+    });
+    const received = [receive(mqtt, wireOf(1)), receive(mqtt, wireOf(2))];
+    await testTool.settle(20);
+    testMatch.same(events, []);
+    release();
+    await Promise.all(received);
+    await late;
+    testMatch.same(events, ['handled 2', 'late stop']);
+
+    // From the handler of another subscriber: it waits for the stopped one's messages.
+    let open2: () => void = () => undefined;
+    const gate2 = new Promise<void>((resolve) => {
+      open2 = resolve;
+    });
+    const order: string[] = [];
+    const slow = await mqtt.subscribe<number>({
+      filters: 'orders/order-placed',
+      handler: async () => {
+        await gate2;
+        order.push('slow handled');
+      },
+    });
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-stopping',
+      handler: async () => {
+        await slow.stop();
+        order.push('slow stopped');
+      },
+    });
+    const first = mqtt.publish('orders/order-placed', { data: 1 });
+    const second = mqtt.publish('orders/order-stopping', { data: 2 });
+    await testTool.settle(20);
+    open2();
+    await Promise.all([first, second]);
+    await mqtt.drain();
+    testMatch.same(order, ['slow handled', 'slow stopped']);
+  });
+
+  test('[5.10.3] drain and close from a handler skip its own subscriber and wait for the others', async () => {
+    const mqtt = await open();
+    const events: string[] = [];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-placed',
+      handler: async () => {
+        await gate;
+        events.push('other handled');
+      },
+    });
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 500,
+      handler: async (m, signal) => {
+        if (m.data === 1) {
+          await mqtt.drain();
+          events.push(`drained ${String(signal.aborted)}`);
+          return;
+        }
+        await mqtt.close();
+        events.push(`closed ${String(signal.aborted)}`);
+      },
+    });
+    const started = performance.now();
+    const other = receive(mqtt, { ...wireOf(0), topic: 'orders/order-placed' });
+    const first = receive(mqtt, wireOf(1));
+    await testTool.settle(20);
+    testMatch.same(events, []);
+    release();
+    await Promise.all([other, first]);
+    testMatch.same(events, ['other handled', 'drained false']);
+    const second = receive(mqtt, wireOf(2));
+    void second;
+    await testTool.settle(20);
+    testMatch.same(events, ['other handled', 'drained false', 'closed false']);
+    assert.equal(mqtt.isConnected, false);
+    assert.ok(performance.now() - started < 400);
+  });
+});

@@ -173,6 +173,11 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       await this.disconnect();
     }
     const client = new mqtt5.Mqtt5Client(this._clientConfig());
+    // Before anything else: aws-crt emits 'error' for a serious failure of the client (invalid
+    // input, a failure of its native part), which would end the process without a listener.
+    client.on('error', (e) => {
+      log.error('an AWS IoT client failed', e, { mqtt: this.name });
+    });
     let hasConnected = false;
     client.on('messageReceived', (event) => {
       // Taken while the event is emitted, or aws-crt acknowledges the message itself.
@@ -191,9 +196,14 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         ...(message.subscriptionIdentifiers === undefined
           ? {}
           : { subscriptionIds: message.subscriptionIdentifiers }),
-      }).then(() => {
-        handle?.invokeAcknowledgement();
-      });
+      })
+        .then(() => {
+          handle?.invokeAcknowledgement();
+        })
+        // Observed: an acknowledgement on a client that went away is logged, never unhandled.
+        .catch((e: unknown) => {
+          log.warn('a message could not be acknowledged', e, { mqtt: this.name });
+        });
     });
     client.on('connectionSuccess', (event) => {
       this._isConnected = true;

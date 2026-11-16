@@ -403,3 +403,44 @@ describe('[4.8] the health check and refused credentials', () => {
     assert.ok(map(new ErrorWithReasonCode('Server busy', 0x89)) instanceof MqttUnavailableError);
   });
 });
+
+describe('[4.9] a message that cannot be handled', () => {
+  test('[4.9.1] a failed hand-over is logged and leaves the packet unacknowledged; MQTT.js takes the next one, nothing is unhandled', async () => {
+    const js = MqttJs.create('failing').configure({ url, protocolVersion: 4 }).attach();
+    await js.connect();
+    const inner = js as unknown as { receive(wire: object): Promise<void> };
+    inner.receive = () => Promise.reject(new Error('the base failed'));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    const lines = logger.$testCapture();
+    try {
+      const answers: unknown[] = [];
+      js.native.handleMessage(
+        {
+          cmd: 'publish',
+          topic: 'devices/1',
+          payload: Buffer.from('{}'),
+          qos: 1,
+          retain: false,
+          dup: false,
+          messageId: 7,
+        },
+        (e?: Error) => {
+          answers.push(e);
+        },
+      );
+      await testTool.settle(20);
+      assert.equal(answers.length, 1);
+      assert.ok(answers[0] instanceof Error);
+      testMatch.same(unhandled, []);
+      assert.equal(
+        lines.some((l) => l.message === 'a message could not be handled'),
+        true,
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await js.close();
+    }
+  });
+});

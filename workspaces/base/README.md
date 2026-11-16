@@ -81,6 +81,14 @@ await devices.subscribe({
   the result `dropped` in the metrics, so a flood of devices never grows the memory without end.
   MQTT.js reads one message at a time; aws-crt delivers every message at once and acknowledges
   QoS 0 itself, so this bound is its only backpressure.
+- `stop()` of a subscription unsubscribes it, then waits for the messages it received. Called from
+  its own handler (a subscriber that stops itself after a message), it does not wait for them,
+  which would wait for that handler until its time limit: it ends once the server is told, and the
+  messages received before are still handled after the handler.
+- `drain()` and `close()` called from a handler do not wait for that handler's own subscriber
+  either (the other subscribers are waited for); a `close()` from a handler closes the connection
+  while the handler still runs, and its message is not acknowledged, so the server sends it again
+  to the next session.
 - `callTimeoutMs` (120 000 by default, `0` turns it off) is the longest one call of the connection
   may take: connecting, a publish, a subscribe or unsubscribe, the health check. It only ends a
   call that would wait forever; the library's own timeouts (`connectTimeoutMs`) still apply within
