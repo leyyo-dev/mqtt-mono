@@ -4,15 +4,14 @@ import {
   lazyRef,
   type Connection,
   OnBootstrap,
+  healthChecks,
   OnShutdown,
-  packageGuard,
   provider,
   tasks,
 } from '@leyyo/core';
 import type { MqttBase } from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { MqttBrokerProvider } from './broker.ts';
-import { mqttMetrics } from './metrics.ts';
 import { mqtts, type MqttPoolImpl } from './pool.ts';
 import { mqttPublishers } from './publisher.ts';
 import { mqttSubscribers } from './subscriber.ts';
@@ -42,10 +41,10 @@ export class MqttBrokerHost {
 
 /**
  * Puts the MQTT connections into the lifecycle: they open at bootstrap, once the broker of the
- * process listens, and close at shutdown. When the application has imported `@leyyo/app-infra`,
- * every connection gets a non-critical health check, `mqtt-<name>`, and `mqttMetrics` measures the
- * messages. Joins the application when
- * the package is imported; never call it yourself.
+ * process listens, and close at shutdown. Every connection gets a non-critical health check,
+ * `mqtt-<name>`, through `healthChecks` of `@leyyo/core`, and `mqttMetrics` measures the messages;
+ * both reach the endpoints once the application plugs a health and metrics package into the core.
+ * Joins the application when the package is imported; never call it yourself.
  */
 @Injectable()
 export class MqttHost {
@@ -72,7 +71,7 @@ export class MqttHost {
         }),
       ),
     );
-    await this._attachInfra();
+    this._registerChecks();
     mqttPublishers.declare();
     if (!tasks.isTask) {
       await mqttSubscribers.mount();
@@ -92,26 +91,17 @@ export class MqttHost {
     await mqttSubscribers.stop();
   }
 
-  /**
-   * A check per connection and the metrics of `mqttMetrics`, when the application has imported
-   * `@leyyo/app-infra`; it is never loaded from here, so an application without it gets no infra endpoints.
-   */
-  private async _attachInfra(): Promise<void> {
-    if (!packageGuard.has('@leyyo/app-infra')) {
-      return;
-    }
-    const infra = await import('@leyyo/app-infra');
-    mqttMetrics.attach(infra.metrics);
+  /** A non-critical health check per connection, once per process. */
+  private _registerChecks(): void {
     for (const connection of mqttPool.list()) {
       const name = `mqtt-${connection.name}`;
-      if (!mqttPool.checked.has(name)) {
-        infra.health.register({
+      if (!healthChecks.has(name)) {
+        healthChecks.register({
           name,
           critical: false,
           ...this._connectionOf(connection.name),
           check: () => connection.ping(),
         });
-        mqttPool.checked.add(name);
       }
     }
   }

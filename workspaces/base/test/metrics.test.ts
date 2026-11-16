@@ -1,7 +1,7 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, container } from '@leyyo/core';
-import { MetricsService } from '@leyyo/app-infra';
+import { config, container, testResets, type MetricLabels } from '@leyyo/core';
+import { testTool, type RecordingInfra } from '@leyyo/core/testing';
 import {
   MqttPublisher,
   mqttMetrics,
@@ -20,18 +20,31 @@ class MeteredPublisher {
   }
 }
 
-afterEach(() => {
+afterEach(async () => {
   mqttMetrics.$testReset();
   mqtts.$testReset();
   config.$testReset();
+  await testResets.$testRun();
 });
+
+/** The sum of what `name` measured under exactly `labels`, and how many measurements it took. */
+function measured(
+  infra: RecordingInfra,
+  name: string,
+  labels: MetricLabels,
+): { sum: number; count: number } {
+  const calls = (infra.metrics.get(name)?.calls ?? []).filter(
+    (c) =>
+      Object.keys(c.labels).length === Object.keys(labels).length &&
+      Object.entries(labels).every(([k, v]) => c.labels[k] === v),
+  );
+  return { sum: calls.reduce((total, c) => total + c.value, 0), count: calls.length };
+}
 
 describe('[12.1] metrics', () => {
   test('[12.1.1] messages are labelled by template and filter, never by the filled topic', async () => {
     mqttTesting.loadConfig();
-    const service = new MetricsService();
-    mqttMetrics.attach(service);
-    mqttMetrics.attach(service);
+    const infra = testTool.infra();
     const mqtt = MqttMemory.create('main').configure({}).attach();
     await mqtt.connect();
     let calls = 0;
@@ -47,26 +60,33 @@ describe('[12.1] metrics', () => {
     await publisher.send(2, { params: { deviceId: 'CD34' } });
     await mqtt.publish('devices/EF56/telemetry', { data: 'not json', format: 'text' });
     await mqtt.drain();
-    const text = await service.render();
-    assert.ok(
-      text.includes(
-        'mqtt_messages_published_total{connection="main",topic="devices/{deviceId}/telemetry"} 2',
-      ),
+    assert.equal(
+      measured(infra, 'mqtt_messages_published_total', {
+        connection: 'main',
+        topic: 'devices/{deviceId}/telemetry',
+      }).sum,
+      2,
     );
-    assert.ok(text.includes('mqtt_messages_published_total{connection="main",topic="(direct)"} 1'));
+    assert.equal(
+      measured(infra, 'mqtt_messages_published_total', { connection: 'main', topic: '(direct)' })
+        .sum,
+      1,
+    );
+    const filter = 'devices/+/telemetry';
     for (const result of ['failed', 'ok', 'invalid']) {
-      assert.ok(
-        text.includes(
-          `mqtt_messages_received_total{connection="main",filter="devices/+/telemetry",result="${result}"} 1`,
-        ),
+      assert.equal(
+        measured(infra, 'mqtt_messages_received_total', { connection: 'main', filter, result }).sum,
+        1,
       );
     }
-    assert.ok(
-      text.includes(
-        'mqtt_message_duration_seconds_count{connection="main",filter="devices/+/telemetry"} 2',
-      ),
+    assert.equal(
+      measured(infra, 'mqtt_message_duration_seconds', { connection: 'main', filter }).count,
+      2,
     );
-    assert.ok(!text.includes('AB12'));
+    const labelValues = [...infra.metrics.values()].flatMap((m) =>
+      m.calls.flatMap((c) => Object.values(c.labels)),
+    );
+    assert.ok(labelValues.every((v) => !v.includes('AB12')));
     await mqtt.close();
   });
 });

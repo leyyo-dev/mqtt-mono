@@ -34,13 +34,7 @@ export {
   type MqttWireIncoming,
   type MqttWireOutgoing,
 } from './base.ts';
-export {
-  DIRECT_TOPIC,
-  mqttMetrics,
-  type MetricFactory,
-  type MqttMetrics,
-  type MqttReceiveResult,
-} from './metrics.ts';
+export { DIRECT_TOPIC, mqttMetrics, type MqttMetrics, type MqttReceiveResult } from './metrics.ts';
 export { mqttCall, type MqttCallFields } from './mqtt-call.ctx.ts';
 export { MqttFormatItems, type MqttFormat } from './mqtt-format.ts';
 export { mqtts, type MqttPool } from './pool.ts';

@@ -277,9 +277,11 @@ shows `required: false`, and `usedBy` lists its `@MqttSubscriber` and `@MqttPubl
 
 ## Health and metrics
 
-When the application has imported `@leyyo/app-infra`, `MqttHost` gives every connection a
-non-critical health check, `mqtt-<name>` (`MqttBase.ping`), and `mqttMetrics` measures the messages on
-the metrics endpoint. The check fails when the connection is not open, and otherwise asks the
+`MqttHost` gives every connection a non-critical health check, `mqtt-<name>` (`MqttBase.ping`),
+through `healthChecks` of `@leyyo/core`, and `mqttMetrics` measures the messages through
+`metricFactory` of the core. `@leyyo/app-infra` plugs into these contracts when the application
+imports it, so the checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package
+never imports it. The check fails when the connection is not open, and otherwise asks the
 server a question within `callTimeoutMs` that changes nothing on it:
 
 | Driver        | Question                                                                         |
@@ -305,4 +307,5 @@ Labels never carry a filled topic, which may hold ids without bound. `topic` is 
 `publish(topic, ...)` without one is labelled `(direct)` (`DIRECT_TOPIC`). `clearRetained` is not
 counted. `filter` is the filter of the subscription that matched (`devices/+/telemetry`). `result`
 is `ok`, `failed` (the handler threw, `@Input` included), `invalid` (a payload the format cannot
-read, e.g. not JSON; it has no duration) or `dropped` (its subscriber held `maxPending` messages). Without `@leyyo/app-infra` nothing is measured.
+read, e.g. not JSON; it has no duration) or `dropped` (its subscriber held `maxPending` messages). Without a metrics package plugged into the core (the
+application imports no `@leyyo/app-infra`) nothing is measured.

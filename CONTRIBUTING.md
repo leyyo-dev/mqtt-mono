@@ -88,8 +88,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - `@MqttSubscriber` / `@OnTopic` and `@MqttPublisher` / `@PublishTopic` are stereotypes
   (`mqtt-subscriber`, `mqtt-publisher`), the MQTT side of the pub/sub's `@Subscriber` and
   `@Publisher`.
-- When the application has imported `@leyyo/app-infra`, `MqttHost` registers a non-critical
-  health check per connection (`mqtt-<name>`); the package never loads it itself.
+- `MqttHost` registers a non-critical health check per connection (`mqtt-<name>`) through
+  `healthChecks` of `@leyyo/core`, and `mqttMetrics` creates its metrics through `metricFactory` at
+  their first use (`inf.8`); `@leyyo/app-infra` plugs into these contracts when the application
+  imports it. The package never depends on it or imports it, not even in its tests: they plug
+  `testTool.infra()` of `@leyyo/core/testing` (`infra: true` of the contract suite).
 - The base sends the hooks of `mqtts.hook(...)` (`docs/hooks.md` of leyyo/common-mono): `connect()`
   calls `sourceHookTool.opened` after a successful open and `close()` calls `sourceHookTool.closed`,
   with the settings and the `.native(...)` the base keeps; drivers, the memory one included, only

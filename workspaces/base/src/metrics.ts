@@ -1,28 +1,4 @@
-import { testResets } from '@leyyo/core';
-
-/** A counter of `@leyyo/app-infra`, as far as MQTT uses it. */
-interface MetricCounter {
-  inc(labels: Readonly<Record<string, string>>, value?: number): void;
-}
-
-/** A histogram of `@leyyo/app-infra`, as far as MQTT uses it. */
-interface MetricHistogram {
-  observe(labels: Readonly<Record<string, string>>, value: number): void;
-}
-
-/** The part of `metrics` of `@leyyo/app-infra` MQTT needs. */
-export interface MetricFactory {
-  createCounter(config: {
-    name: string;
-    help: string;
-    labelNames: readonly string[];
-  }): MetricCounter;
-  createHistogram(config: {
-    name: string;
-    help: string;
-    labelNames: readonly string[];
-  }): MetricHistogram;
-}
+import { metricFactory, testResets, type MetricCounter, type MetricHistogram } from '@leyyo/core';
 
 /**
  * How a received message ended: handled, failed in its handler, a payload it could not read, or
@@ -34,14 +10,13 @@ export type MqttReceiveResult = 'ok' | 'failed' | 'invalid' | 'dropped';
 export const DIRECT_TOPIC = '(direct)';
 
 /**
- * The Prometheus metrics of the MQTT connections. Nothing is measured until the host attaches
- * them, which it does only when the application has imported `@leyyo/app-infra`. Labels never
+ * The Prometheus metrics of the MQTT connections, created through `metricFactory` of `@leyyo/core`
+ * at their first use. Nothing is measured until the application plugs a metrics package into the
+ * core. Labels never
  * carry a filled topic: a published message is labelled with its template, a received one with
  * the filter of its subscription.
  */
 export interface MqttMetrics {
-  /** Creates the metrics once; later calls do nothing. */
-  attach(factory: MetricFactory): void;
   /** Counts a published message by the template of its topic (`DIRECT_TOPIC` without one). */
   published(connection: string, template: string): void;
   /**
@@ -49,7 +24,7 @@ export interface MqttMetrics {
    * gives how long its handler took.
    */
   received(connection: string, filter: string, result: MqttReceiveResult, seconds?: number): void;
-  /** Only for tests: forgets the metrics, so another factory can be attached. */
+  /** Only for tests: forgets the metrics, so they are created again at their next use. */
   $testReset(): void;
 }
 
@@ -58,35 +33,29 @@ class MqttMetricsImpl implements MqttMetrics {
   private _received: MetricCounter | undefined;
   private _duration: MetricHistogram | undefined;
 
-  attach(factory: MetricFactory): void {
-    if (this._published !== undefined) {
-      return;
-    }
-    this._published = factory.createCounter({
+  published(connection: string, template: string): void {
+    this._published ??= metricFactory.createCounter({
       name: 'mqtt_messages_published_total',
       help: 'Messages published, by the template of their topic',
       labelNames: ['connection', 'topic'],
     });
-    this._received = factory.createCounter({
+    this._published.inc({ connection, topic: template });
+  }
+
+  received(connection: string, filter: string, result: MqttReceiveResult, seconds?: number): void {
+    this._received ??= metricFactory.createCounter({
       name: 'mqtt_messages_received_total',
       help: 'Messages received, by the filter that matched them and how their handling ended',
       labelNames: ['connection', 'filter', 'result'],
     });
-    this._duration = factory.createHistogram({
-      name: 'mqtt_message_duration_seconds',
-      help: 'How long the handler of a received message took',
-      labelNames: ['connection', 'filter'],
-    });
-  }
-
-  published(connection: string, template: string): void {
-    this._published?.inc({ connection, topic: template });
-  }
-
-  received(connection: string, filter: string, result: MqttReceiveResult, seconds?: number): void {
-    this._received?.inc({ connection, filter, result });
+    this._received.inc({ connection, filter, result });
     if (seconds !== undefined) {
-      this._duration?.observe({ connection, filter }, seconds);
+      this._duration ??= metricFactory.createHistogram({
+        name: 'mqtt_message_duration_seconds',
+        help: 'How long the handler of a received message took',
+        labelNames: ['connection', 'filter'],
+      });
+      this._duration.observe({ connection, filter }, seconds);
     }
   }
 

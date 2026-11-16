@@ -1,9 +1,14 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { config, connections, logger, ServiceUnavailableError, tasks } from '@leyyo/core';
-import '@leyyo/app-infra';
-import { health } from '@leyyo/app-infra';
+import {
+  config,
+  connections,
+  logger,
+  ServiceUnavailableError,
+  tasks,
+  testResets,
+} from '@leyyo/core';
 import {
   MqttAuthenticationError,
   MqttHost,
@@ -27,8 +32,8 @@ afterEach(async () => {
   connections.$testReset();
   mqttSubscribers.$testReset();
   mqtts.$testReset();
-  health.$testReset();
   config.$testReset();
+  await testResets.$testRun();
 });
 
 describe('[8.1] health checks', () => {
@@ -54,15 +59,15 @@ describe('[8.1] health checks', () => {
     }
     const devices = FlakyMqtt.flaky('devices').configure({}).optional().attach();
     devices.failOpen = new MqttUnavailableError({ mqtt: 'devices', op: 'connect' });
+    const infra = testTool.infra();
     const host = new MqttHost();
     await host.connect();
     assert.equal(mqttSubscribers.list().length, 0);
-    testMatch.like((await health.check()).components['mqtt-devices'], {
-      status: 'DOWN',
-      critical: false,
-      required: false,
-      usedBy: [TelemetryPublisher.name, TelemetrySubscriber.name],
-    });
+    const check = infra.checks.get('mqtt-devices');
+    assert.equal(check?.critical, false);
+    assert.equal(check.connection?.isRequired, false);
+    testMatch.same(check.connection.users, [TelemetryPublisher.name, TelemetrySubscriber.name]);
+    await assert.rejects(check.check(new AbortController().signal));
     await assert.rejects(
       devices.publish('devices/d-1/telemetry', { data: 1 }),
       MqttUnavailableError,
