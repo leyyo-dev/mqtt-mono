@@ -34,7 +34,7 @@ class Telemetry {
 }
 
 class Command {
-  @Field('text')
+  @Field('leyyo.core.PlainText')
   action!: string;
 }
 

@@ -26,8 +26,8 @@ export interface MqttCallFields {
 export const mqttCall: AslRuleSet<MqttCallFields> = defineAslRules<MqttCallFields>(
   FQN.of('MqttCall'),
   {
-    topic: { type: 'text', kinds: ['event'], pii: true },
-    qos: { type: 'integer', kinds: ['event'] },
+    topic: { type: 'leyyo.core.PlainText', kinds: ['event'], pii: true },
+    qos: { type: 'leyyo.core.Integer', kinds: ['event'] },
     isRetained: { type: 'boolean', kinds: ['event'] },
     isDuplicate: { type: 'boolean', kinds: ['event'] },
   },

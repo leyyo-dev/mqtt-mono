@@ -163,7 +163,7 @@ describe('[5.3] publishing', () => {
 describe('[5.4] propagation', () => {
   test('[5.4.1] with isBaggageTrusted the propagated context fields reach the subscriber, in the baggage property', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Tenant', {
-      tenantId: { type: 'text', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
     });
     const mqtt = await open(undefined, true);
     const seen: (string | undefined)[] = [];
@@ -186,7 +186,7 @@ describe('[5.4] propagation', () => {
 
   test('[5.4.2] the baggage of a received message is ignored by default', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Device', {
-      tenantId: { type: 'text', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
     });
     const mqtt = await open();
     const seen: (string | undefined)[] = [];
