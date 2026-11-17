@@ -1,0 +1,370 @@
+# Use cases
+
+The reasons behind features, written down when they were decided, so the examples, the tutorials
+and the getting-started guide (Phase 6 of leyyo/common-mono's `todo.md`) can tell the story behind
+each API. One section per feature: the situation, what NestJS does, what Leyyo offers, what it
+brings and why it is shaped this way. The dated decisions are in `decisions.md`.
+
+## Acknowledged once the handler ran
+
+**Situation.** Devices send telemetry with QoS 1. A service writes each reading to a database. If
+the pod dies between receiving a message and writing it, the reading must come again; with an
+early acknowledgement it is gone.
+
+**In NestJS.** The MQTT transport of `@nestjs/microservices` runs on MQTT.js, which acknowledges a
+QoS 1 message on its own when it hands it out; the transport does not wait for an async handler to
+end. Acknowledging after the work means replacing MQTT.js's message handling by hand.
+
+**What Leyyo offers.** Every received message is acknowledged once its handlers ran, also when one
+failed (logged), on MQTT.js and on aws-crt alike.
+
+```ts
+@MqttSubscriber({ mqtt: 'devices' })
+export class TelemetrySubscriber {
+  @OnTopic('devices/+/telemetry', { group: 'telemetry-writer' })
+  @Input(TelemetryDto)
+  async received(data: TelemetryDto, ctx: HandlerContext): Promise<void> {
+    const { topic } = ctx.get(MQTT_MESSAGE);
+    await readings.insert(topic, data);
+  }
+}
+```
+
+**What it brings.**
+
+- At least once for real: a crash before the write means the server sends the message again.
+- A message that comes while a connection closes is not acknowledged, so the next session gets it.
+- Messages of one subscription are handled one after the other, in order.
+
+**Why it is shaped this way.** A failed handler is still acknowledged: MQTT has no negative
+acknowledgement and no dead letter, and a message that is never acknowledged would block the
+session. Work that needs retries and a DLQ goes through a broker (leyyo/broker-mono).
+
+## Persistent sessions survive a deploy
+
+**Situation.** A gateway service subscribes with a persistent session (`clean: false`), so the
+server queues messages while the service is away. A rolling deploy must not throw that queue away.
+
+**In NestJS.** Closing the microservice ends the MQTT.js client; whether the subscriptions survive
+depends on how the team wrote the close.
+
+**What Leyyo offers.** At shutdown `MqttHost` closes the connections first, without unsubscribing.
+The server keeps the subscriptions of a persistent session and queues their messages for the next
+session.
+
+```ts
+MqttJs.create('devices')
+  .configure({ url: 'mqtts://broker:8883', clientId: 'gateway', clean: false })
+  .attach();
+```
+
+**What it brings.**
+
+- Nothing published during a deploy is lost for a persistent session.
+- A reconnect into a new session subscribes every subscriber again (aws-crt does not do it on its
+  own); an open during a reconnect ends the old client first, so there is never a second client
+  with the same client id.
+
+## A broker inside the process
+
+**Situation.** A small installation (a factory floor, an edge box, a demo) has a handful of
+devices and one service. Running Mosquitto or EMQX next to it is another server to install and
+secure. Integration tests also need a broker without Docker.
+
+**In NestJS.** Nest has no broker; a team embeds Aedes by hand and starts and stops it in its own
+lifecycle code, making sure it starts before the MQTT transport connects.
+
+**What Leyyo offers.** `@leyyo/mqtt-aedes`: `AedesProvider`, the provider of the `mqtt-broker`
+area. `MqttBrokerHost` starts it at bootstrap before the connections open and closes it after them.
+
+```ts
+AedesProvider.create()
+  .aedes({ authenticate, authorizePublish, authorizeSubscribe })
+  .broker({ port: 1883 })
+  .attach();
+```
+
+**What it brings.**
+
+- One process for the broker and the service; the service's own connections point at it.
+- Safe by default: it listens on `127.0.0.1`; on another host it refuses to start without
+  `authenticate` (`leyyo.mqtt.unauthenticated-broker`), unless `isAnonymousAllowed` says it is
+  local development.
+- Client errors are logged without the client id, which names a device.
+- In a task of `leyyo run` it still listens (decided 2026-11-12), so a task that publishes to it
+  works, while no subscriber is subscribed.
+
+**Why it is shaped this way.** The broker is a provider, not a data source (decided 2026-11-08):
+it is something the process serves, not something it connects to, so it keeps its own setup and
+has no connection hooks.
+
+## AWS IoT Core with X.509, SigV4 and custom authorizers (acc, todo [1])
+
+**Situation.** Devices live in AWS IoT Core. A service in EKS must connect with the pod's IAM role,
+another one with a certificate, and both should look like any other MQTT connection to the code.
+
+**In NestJS.** The MQTT transport speaks plain MQTT.js; X.509 works through its TLS options, but
+SigV4 over WebSocket, custom authorizers and PKCS#11 need the AWS IoT Device SDK, wired by hand
+outside the transport.
+
+**What Leyyo offers.** `@leyyo/mqtt-aws`: `MqttAws` on the MQTT 5 client of aws-crt, with `auth`
+`x509`, `sigv4` (the default AWS credentials chain, IRSA included) or `none` with the transport
+given in `.native(...)`.
+
+```ts
+// MQTT_AWS_ENDPOINT, MQTT_AWS_CLIENT_ID and, for X.509, MQTT_AWS_CERT_PATH + MQTT_AWS_KEY_PATH
+MqttAws.configure(MQTT_AWS_CONFIG);
+MqttAws.named('things').configure({ endpoint, clientId, credentialsProvider });
+```
+
+**What it brings.**
+
+- The same subscribers, publishers, metrics and hooks as on any other server.
+- A refused policy is a `MqttPublishRefusedError` or `MqttSubscriptionRefusedError` with the reason
+  code; a quota a `MqttQuotaError` (429) that does not mark the connection down.
+- `maxPending` is the backpressure aws-crt lacks: it delivers every message at once.
+
+**Status.** Built and run with the shared suite against Mosquitto (`MQTT_AWS_AUTH=none`); X.509,
+SigV4 and custom authorizers are not yet tried on an AWS account (todo [1], `acc`). Azure Event
+Grid's MQTT broker works through `@leyyo/mqtt-js` today; a package of its own, `@leyyo/mqtt-azure`,
+is planned for when a need comes (todo [2]).
+
+## Messages from devices are not trusted
+
+**Situation.** An MQTT message often comes from a device, not from a service of the platform. A
+compromised device could set any header, and its topic names it (`devices/AB12/telemetry`), which
+can be personal data.
+
+**In NestJS.** The transport treats every message the same; what enters the request context and
+what is logged is left to the team.
+
+**What Leyyo offers.** Handlers run in a context of kind `mqtt` inside an `event` context, so their
+writes follow the field rules like those of an HTTP call. The received baggage enters the context
+only with `isBaggageTrusted` (false by default, `MQTT_JS_IS_BAGGAGE_TRUSTED`); the topic is marked
+as personal data in `mqttCall`.
+
+**What it brings.**
+
+- A device cannot set a tenant or a user for the service through a user property.
+- Endpoint reports never carry a received topic; metrics label the filter
+  (`devices/+/telemetry`) or the publisher's template, never a filled topic, so label values stay
+  bounded and no device id leaks into Prometheus.
+- A payload the format cannot read, or a bad `data-version`, is dropped and counted as `invalid`
+  before the handler.
+
+## Topic templates for publishers
+
+**Situation.** A service sends commands to `devices/{deviceId}/commands`. Building the topic by
+string concatenation spreads the shape over the code, and reporting or counting by the concrete
+topic would create one series per device.
+
+**In NestJS.** `ClientProxy.emit(topic, data)` takes a finished string; the template exists only in
+the developer's head.
+
+**What Leyyo offers.** `@PublishTopic` takes the template; the call gives the params.
+`mqttTopic.fill` does the same for a direct `publish`, whose `template` labels it.
+
+```ts
+@MqttPublisher({ mqtt: 'devices' })
+export class CommandPublisher {
+  @PublishTopic('devices/{deviceId}/commands', { qos: 1 })
+  @Input(CommandDto)
+  send(data: CommandDto, options: PublishTopicOptions): Promise<void> {
+    return publishedTopic(data, options); // options.params = { deviceId }
+  }
+}
+```
+
+**What it brings.**
+
+- The topic shape is written once, next to the publisher, and validated with `@Input`.
+- Metrics and endpoint reports use the template; a direct publish without one is `(direct)`.
+- A `prefix` (`MQTT_JS_PREFIX`) adds a first segment on the wire only, so environments can share a
+  server and the handlers never see it.
+
+## Correlation id and data version as MQTT 5 user properties
+
+**Situation.** A command published by one service is handled by another; their logs must share a
+correlation id. When the payload changes, old and new pods run side by side.
+
+**In NestJS.** `MqttRecordBuilder` can set MQTT 5 user properties per message, so the means exist;
+filling the correlation id and a version, and reading them back into the context, is left to the
+team.
+
+**What Leyyo offers.** On MQTT 5, every publish writes the correlation id, the data version, own
+headers and the propagated context fields (the W3C `baggage`) as user properties; the subscriber's
+context takes them back.
+
+```ts
+await devices.publish('devices/AB12/commands', { data: { action: 'reboot' }, qos: 1 });
+```
+
+**What it brings.**
+
+- Joined logs without code; the version travels outside the topic name.
+- On MQTT 5, overlapping filters get a message once each, through subscription identifiers.
+- On MQTT 3.1.1 (`protocolVersion: 4`) nothing travels and own headers are refused, so a team
+  learns at once that its server cannot carry them.
+
+## A time limit for every handler, and a bounded backlog
+
+**Situation.** MQTT.js handles the messages of a connection one at a time. One hung handler holds
+every other subscriber of the connection, and even the keepalive answers behind it; a flood of
+devices fills the memory.
+
+**In NestJS.** Handlers have no time limit or abort signal, and nothing bounds the backlog.
+
+**What Leyyo offers.** `handlerTimeoutMs` (60000 by default): when it passes, the handler's signal
+aborts, the subscriber waits `handlerGraceMs` (5 % of the timeout, at least 1 s), counts the
+message as failed and acknowledges it. A subscriber holds at most `maxPending` messages (1000 by
+default); past it a message is dropped and acknowledged, counted as `dropped`.
+
+**What it brings.**
+
+- A hung handler never stalls the client.
+- A flood degrades into counted drops instead of a crashed pod.
+- The same grace rule holds in broker, queue, pub/sub and MQTT (decided 2026-11-16).
+- `callTimeoutMs` (120000 by default) bounds every call, the close included, so a half-open socket
+  never holds the shutdown.
+
+## Optional connections
+
+**Situation.** A service reports to an MQTT dashboard on the side. When that broker is down at
+start, the service should still start.
+
+**In NestJS.** A microservice that cannot connect fails the start; making it optional is code by
+hand.
+
+**What Leyyo offers.** `.optional()` where the connection is defined.
+
+```ts
+MqttJs.named('devices').configure(MQTT_JS_CONFIG).optional();
+```
+
+**What it brings.**
+
+- The start goes on; the connection is tried again in the background, its publishes fail at once
+  with `MqttUnavailableError`, its subscribers subscribe once it is back.
+- The ready report shows `required: false` and lists its `@MqttSubscriber` and `@MqttPublisher`
+  classes in `usedBy`.
+- Only an unavailable server marks it down; a quota or a timeout fails that call only.
+
+## Pausing subscribers from the hub, on every pod
+
+**Situation.** The database behind the telemetry writer is in maintenance. The operator wants the
+writer to stop on every pod for an hour, while other subscribers of the same connection go on.
+
+**In NestJS.** There is no runtime control of MQTT handlers; a feature flag in the handler or a
+redeploy.
+
+**What Leyyo offers.** With `HUB_MESSAGING_COMMANDS=mqtt` (`@leyyo/app-hub`), subscribers take the
+hub's `mqtt.pause-reader` and `mqtt.resume-reader`, named by `service`, `pod`, `source`, `target`
+(the filter) and `group`.
+
+**What it brings.**
+
+- One command, every pod; a pod or a subscriber that starts later starts paused.
+- A resume subscribes again with the same QoS, shared group and subscription identifier, and the
+  server sends the retained messages again.
+- Messages the server sent before it took the unsubscribe are kept (at most 1000) and handled
+  first on the resume.
+
+**Why it is shaped this way.** MQTT has no pause, so a pause unsubscribes: the server keeps nothing
+for the filter meanwhile, even in a persistent session. In a shared group the other members still
+get the messages; when every member is paused, they are lost.
+
+## Topic policies and endpoint reports
+
+**Situation.** Many services and devices share one broker. Nobody knows who writes to
+`devices/{deviceId}/commands`, and a new service starts sending commands it should not.
+
+**In NestJS.** Topics are strings in decorators; no inventory, no check.
+
+**What Leyyo offers.** Every place that takes a filter or a topic also takes its `MessagingPolicy`
+(`@leyyo/core`), kept by its owner in its types package. Endpoints are reported through hooks
+(`mqtt.endpoint-declared`, `mqtt.endpoint-observed`); `MqttHost` declares every `@PublishTopic` at
+bootstrap.
+
+```ts
+const DeviceCommands: MessagingPolicy = {
+  target: 'devices/{deviceId}/commands',
+  owner: 'device-service',
+  access: { writers: ['fleet-service'] },
+};
+await mqtt.publish(mqttTopic.fill(DeviceCommands.target, { deviceId }), {
+  data,
+  template: DeviceCommands,
+});
+```
+
+**What it brings.**
+
+- A subscriber, or a declared publisher, outside the policy fails at start
+  (`leyyo.core.messaging.not-allowed`); a publish outside it goes, with one warning.
+- A registry learns the real map of readers, writers, shared groups and QoS, by filter and
+  template, never by a topic that names a device.
+
+## Connection hooks, a memory server and the shared suite
+
+**Situation.** A platform team wants to know which MQTT connections each service opens, without
+seeing secrets; developers want tests without a broker.
+
+**In NestJS.** Nothing reports transports; tests mock `ClientProxy`.
+
+**What Leyyo offers.** `mqtts.hook(...)` sends `mqtt.opened` and `mqtt.closed` with the resolved
+options, every `@Secret()` field as an HMAC-SHA256 digest. `MqttMemory` of `@leyyo/mqtt/testing` is
+a server in memory (`{ hasProperties: false }` acts as MQTT 3.1.1), and `mqttSuite` is the
+behaviour every driver passes, against Aedes in the test process and against Mosquitto on MQTT 5
+when `MQTT_JS_URL` is set.
+
+**What it brings.**
+
+- An inventory of connections without leaking credentials.
+- Fast tests on the real subscribe, ack and context code.
+- MQTT.js and aws-crt behave the same, so switching servers keeps the behaviour.
+
+## Broker over WebSocket (planned, todo [3])
+
+**Situation.** Browsers and devices behind HTTP proxies cannot open raw TCP to port 1883.
+
+**In NestJS.** Nest has no broker; Aedes over `ws` is wired by hand.
+
+**What Leyyo plans.** The in-process broker of `@leyyo/mqtt-aedes` listens on WebSocket too, through
+`ws`, on a port of its own or on the `http-server`. Today it listens on TCP only.
+
+**What it would bring.** One broker for devices on TCP and browsers on WebSocket, in the same
+process and lifecycle.
+
+## Broker clustering on Redis (planned, todo [5])
+
+**Situation.** The in-process broker keeps subscriptions and retained messages in memory, so it
+works on one pod only.
+
+**In NestJS.** Nothing; Aedes's Redis persistence and emitter would be wired by hand.
+
+**What Leyyo plans.** Several pods of the broker sharing state through `aedes-persistence-redis`
+and `mqemitter-redis`, on the connection of `@leyyo/cache-redis`. Today a team can pass its own
+`.aedes({ persistence, mq })`.
+
+**What it would bring.** The in-process broker scales out with the service, on the Redis it already
+runs.
+
+## Connections by DI token (planned, todo [8])
+
+**Situation.** `@MqttSubscriber({ mqtt })` and `@MqttPublisher({ mqtt })` take a connection by
+name only.
+
+**What Leyyo plans.** A DI token or the instance as the other forms, as for every provider area.
+
+**What it would bring.** A library can ship subscribers bound to a connection without knowing the
+name the application gives it.
+
+## At parity with NestJS
+
+MQTT 3.1.1 and 5 over TCP, TLS and WebSocket, QoS 0 to 2, retained messages, shared subscriptions
+(`group`, `$share/...` on the wire) and MQTT 5 properties are available in Nest's MQTT transport too
+(`MqttRecordBuilder`). Leyyo adds the same API over aws-crt, `clearRetained(topic)` and payload
+formats (`format: 'text'` or `'binary'` besides JSON); health checks (`mqtt-<name>`, an
+UNSUBSCRIBE of a topic no one has) and the metrics `mqtt_messages_published_total`,
+`mqtt_messages_received_total` and `mqtt_message_duration_seconds` come built in, where Nest needs
+`@nestjs/terminus` and `@willsoto/nestjs-prometheus` with code of its own.
