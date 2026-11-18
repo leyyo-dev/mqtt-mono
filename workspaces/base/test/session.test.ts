@@ -1,7 +1,7 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
-import type { HookSet } from '@leyyo/core';
+import { logger, type HookSet } from '@leyyo/core';
 import {
   MqttHost,
   mqtts,
@@ -54,6 +54,44 @@ class CountingMemory extends MqttMemory {
   }
 }
 
+/** A memory connection whose server refuses the next subscribes, as after a new session. */
+class RefusingMemory extends MqttMemory {
+  static createRefusing(name: string): MqttSetup<RefusingMemory, MqttMemoryOptions> {
+    return new MqttSetup<RefusingMemory, MqttMemoryOptions>(
+      name,
+      (settings, n, _library, hooks) => new RefusingMemory(n, settings, hooks),
+      undefined,
+    );
+  }
+
+  /** How many of the next subscribes the server refuses. */
+  refusals = 0;
+  /** How many subscribes reached the server. */
+  subscribes = 0;
+
+  protected constructor(
+    name: string,
+    settings: MqttSettings<MqttMemoryOptions, MqttMemoryOptions>,
+    hooks: HookSet<MqttHook> | undefined,
+  ) {
+    super(name, settings, hooks);
+  }
+
+  protected override subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
+    this.subscribes++;
+    if (this.refusals > 0) {
+      this.refusals--;
+      return Promise.reject(new Error('not authorized'));
+    }
+    return super.subscribeWire(filters, id);
+  }
+
+  /** What a driver does after a reconnect into a new session. */
+  newSession(): Promise<void> {
+    return this.resubscribe();
+  }
+}
+
 /** Mounted by the host at its bootstrap. */
 @MqttSubscriber({ mqtt: 'persistent' })
 export class TelemetrySubscriber {
@@ -99,6 +137,101 @@ describe('[14.1] sessions', () => {
     await mqtt.drain();
     testMatch.same(got, []);
     await mqtt.$leyyo.resumeReaders({ target: 'alerts/fire' });
+    await mqtt.drain();
+    testMatch.same(got, [{ id: 1 }]);
+    await subscription.stop();
+    await mqtt.close();
+  });
+
+  test('[14.1.3] a subscription refused after a new session is tried again until the server takes it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mqtt = RefusingMemory.createRefusing('refused').configure({}).attach();
+      await mqtt.connect();
+      const subscription = await mqtt.subscribe({
+        filters: 'alerts/fire',
+        handler: () => Promise.resolve(),
+      });
+      const lines = logger.$testCapture();
+      mqtt.subscribes = 0;
+      mqtt.refusals = 2;
+      await mqtt.newSession();
+      assert.ok(mqtt.subscribes >= 1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      assert.equal(mqtt.subscribes, 3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      assert.equal(mqtt.subscribes, 3);
+      testMatch.same(
+        lines.map((l) => l.message),
+        [
+          'an MQTT subscriber could not be subscribed again',
+          'an MQTT subscriber could not be subscribed again; it is tried again',
+        ],
+      );
+      await subscription.stop();
+      await mqtt.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('[14.1.4] a close stops the tries of a refused subscription', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mqtt = RefusingMemory.createRefusing('closed').configure({}).attach();
+      await mqtt.connect();
+      await mqtt.subscribe({ filters: 'alerts/fire', handler: () => Promise.resolve() });
+      mqtt.subscribes = 0;
+      mqtt.refusals = Number.MAX_SAFE_INTEGER;
+      await mqtt.newSession();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await mqtt.close();
+      const after = mqtt.subscribes;
+      assert.ok(after >= 2);
+      await vi.advanceTimersByTimeAsync(120_000);
+      assert.equal(mqtt.subscribes, after);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('[14.1.5] a resume the server refuses is tried again in the background until the subscriber runs', async () => {
+    const mqtt = RefusingMemory.createRefusing('resume-retry').configure({}).attach();
+    await mqtt.connect();
+    const got: unknown[] = [];
+    const subscription = await mqtt.subscribe({
+      filters: 'alerts/fire',
+      handler: (message) => {
+        got.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    await mqtt.$leyyo.pauseReaders({ target: 'alerts/fire' });
+    // The resume and the first try in the background are refused.
+    mqtt.subscribes = 0;
+    mqtt.refusals = 2;
+    const lines = logger.$testCapture();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await mqtt.$leyyo.resumeReaders({ target: 'alerts/fire' });
+      assert.equal(mqtt.subscribes, 1);
+      // No other resume comes: the waits of the tries (about 1 s, then 2 s) subscribe it.
+      await vi.advanceTimersByTimeAsync(5_000);
+      assert.equal(mqtt.subscribes, 3);
+      assert.equal(mqtt.refusals, 0);
+      assert.equal(
+        lines.filter(
+          (l) =>
+            l.message ===
+            'an MQTT subscriber could not be subscribed again to resume it; trying later',
+        ).length,
+        1,
+      );
+    } finally {
+      vi.useRealTimers();
+      logger.$testReset();
+    }
+    await mqtt.publish('alerts/fire', { data: { id: 1 } });
     await mqtt.drain();
     testMatch.same(got, [{ id: 1 }]);
     await subscription.stop();

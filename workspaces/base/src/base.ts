@@ -21,6 +21,7 @@ import {
   type SourceSettings,
   propagation,
 } from '@leyyo/core';
+import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import type { MqttAuthenticationError } from './errors/mqtt-authentication.error.ts';
 import type { MqttQuotaError } from './errors/mqtt-quota.error.ts';
 import { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
@@ -281,6 +282,8 @@ interface Running {
   held: { readonly topic: string; readonly filter: string; readonly wire: MqttWireIncoming }[];
   /** The message its chain waits for now, while its handler runs within the time limit. */
   turn: Turn | undefined;
+  /** Ends the tries in the background after a resume that failed (`_retryResume`). */
+  resuming?: AbortController | undefined;
 }
 
 /** One message of a subscriber being handled: what its handler's calls run inside. */
@@ -299,6 +302,18 @@ const MAX_HANDLER_TIMEOUT_MS = 3_600_000;
 const DEFAULT_CALL_TIMEOUT_MS = 120_000;
 /** The most messages a subscriber holds when `maxPending` says nothing. */
 const DEFAULT_MAX_PENDING = 1000;
+
+/**
+ * The tries of a subscription the server refused after a new session: 1 s, doubling up to 30 s,
+ * until it is taken or the connection closes.
+ */
+const RESUBSCRIBE_RETRY: RetryOptions = {
+  times: Number.MAX_SAFE_INTEGER,
+  delayMs: 1000,
+  maxDelayMs: 30_000,
+};
+/** The waits between the tries of a resume that failed: 1 s doubled up to 30 s, spread by ±20 %. */
+const RESUME_RETRY: RetryOptions = { times: 0, delayMs: 1000, maxDelayMs: 30_000, jitter: 0.2 };
 /** The numeric options with the smallest and the largest value each takes. */
 const LIMITED_OPTIONS = {
   handlerGraceMs: [0, 600_000],
@@ -375,6 +390,8 @@ export abstract class MqttBase<
   private _mqttEpoch = 0;
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _mqttOpening: Promise<void> | undefined;
+  /** Ends the background tries of the last `resubscribe`: a new session or a close. */
+  private _resubscribing: AbortController | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from, what `.native(...)` gave and the
@@ -554,7 +571,10 @@ export abstract class MqttBase<
    */
   async close(): Promise<void> {
     this._mqttEpoch++;
+    this._resubscribing?.abort();
+    this._resubscribing = undefined;
     const running = [...this._running, ...this._paused];
+    running.forEach((r) => r.resuming?.abort());
     const isFromHandler = running.some((r) => this._isOwnTurn(r));
     this._isClosing = true;
     const finish = (): void => {
@@ -893,6 +913,7 @@ export abstract class MqttBase<
         // From its own handler the chain holds that handler: waiting for it would wait for itself
         // until the handler's time limit (and abort it), while the message stays unacknowledged.
         const isOwn = this._isOwnTurn(running);
+        running.resuming?.abort();
         if (this._paused.delete(running)) {
           this._dropHeld(running, 'stopped');
           if (!isOwn) {
@@ -1035,6 +1056,12 @@ export abstract class MqttBase<
    * the messages already received are handled. A subscriber of several filters pauses as a whole.
    */
   private async _pauseReaders(command: MessagingReaderCommand): Promise<void> {
+    // A pause ends the tries of a failed resume; the next resume begins them again.
+    for (const running of this._paused) {
+      if (running.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
+        running.resuming?.abort();
+      }
+    }
     for (const running of [...this._running]) {
       if (!running.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
         continue;
@@ -1060,50 +1087,127 @@ export abstract class MqttBase<
 
   /**
    * Subscribes again the paused subscribers the command names, with the same filters, QoS, group
-   * and subscription identifier, when no other pause holds them.
+   * and subscription identifier, when no other pause holds them. One the server refuses is logged,
+   * stays paused and is tried again in the background with a growing wait (`_retryResume`), so it
+   * never stays paused once nothing holds it; the others still resume.
    */
   private async _resumeReaders(command: MessagingReaderCommand): Promise<void> {
     for (const running of [...this._paused]) {
-      if (
-        !running.endpoints.some((e) => messagingCommandTool.matches(command, e)) ||
-        this._pauseOf(running) !== undefined
-      ) {
+      if (!running.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
         continue;
       }
-      this._paused.delete(running);
-      // Added before the server knows it: a retained message may come before the call returns.
-      this._running.add(running);
-      try {
-        await this._run(
-          'subscribe',
-          () => this.subscribeWire(running.wire, running.id),
-          () => this._unsubscribeLate(running),
-        );
-      } catch (e) {
-        this._running.delete(running);
-        this._paused.add(running);
-        log.error('an MQTT subscriber could not be subscribed again to resume it', e, {
+      const result = await this._tryResume(running, command);
+      if (result !== undefined) {
+        log.error('an MQTT subscriber could not be subscribed again to resume it', result, {
           mqtt: this.name,
           filters: running.filters,
         });
-        continue;
+        this._retryResume(running, command);
       }
-      // What came while it paused goes first, in the order it came.
-      for (const { topic, filter, wire } of running.held.splice(0)) {
-        running.readers.get(filter)?.();
-        this._enqueue(running, topic, filter, wire);
-      }
-      this._tellPaused(running, command, false);
     }
+  }
+
+  /**
+   * One try to subscribe a paused subscriber again: `undefined` when it runs or need not (it is not
+   * paused, stopped, or a pause holds it), otherwise why it could not. It stays paused then.
+   */
+  private async _tryResume(running: Running, command: MessagingReaderCommand): Promise<unknown> {
+    if (!this._paused.has(running) || this._pauseOf(running) !== undefined) {
+      return undefined;
+    }
+    this._paused.delete(running);
+    // Added before the server knows it: a retained message may come before the call returns.
+    this._running.add(running);
+    try {
+      await this._run(
+        'subscribe',
+        () => this.subscribeWire(running.wire, running.id),
+        () => this._unsubscribeLate(running),
+      );
+    } catch (e) {
+      // Still paused, unless it was stopped or the connection closed meanwhile.
+      if (this._running.delete(running)) {
+        this._paused.add(running);
+      }
+      return e ?? new MqttUnavailableError({ mqtt: this.name, op: 'subscribe' });
+    }
+    // What came while it paused goes first, in the order it came.
+    for (const { topic, filter, wire } of running.held.splice(0)) {
+      running.readers.get(filter)?.();
+      this._enqueue(running, topic, filter, wire);
+    }
+    this._tellPaused(running, command, false);
+    return undefined;
+  }
+
+  /**
+   * Tries to subscribe again a subscriber whose resume failed, in the background, with the growing
+   * wait of `RESUME_RETRY` (`@leyyo/util-retry`), until the server takes it, a pause holds it, it is
+   * stopped or the connection closes. Each failure is logged.
+   */
+  private _retryResume(running: Running, command: MessagingReaderCommand): void {
+    if (running.resuming !== undefined && !running.resuming.signal.aborted) {
+      return;
+    }
+    const controller = new AbortController();
+    running.resuming = controller;
+    const signal = controller.signal;
+    // Read anew after every await: the compiler would narrow `signal.aborted`.
+    const isStopped = (): boolean => signal.aborted;
+    void (async () => {
+      for (let failures = 1; !isStopped(); failures++) {
+        await retryTool.wait(retryTool.delayOf(RESUME_RETRY, failures), signal);
+        if (isStopped()) {
+          return;
+        }
+        let result: unknown;
+        try {
+          result = await this._tryResume(running, command);
+        } catch (e) {
+          result = e;
+        }
+        if (result === undefined) {
+          if (this._running.has(running)) {
+            log.info('a paused MQTT subscriber was subscribed again', {
+              mqtt: this.name,
+              filters: running.filters,
+            });
+          }
+          return;
+        }
+        if (isStopped()) {
+          return;
+        }
+        log.warn(
+          'an MQTT subscriber could not be subscribed again to resume it; trying later',
+          result,
+          {
+            mqtt: this.name,
+            filters: running.filters,
+            failures,
+          },
+        );
+      }
+    })().finally(() => {
+      if (running.resuming === controller) {
+        running.resuming = undefined;
+      }
+    });
   }
 
   /**
    * Subscribes every running subscriber again, with its filters and subscription identifier. A
    * driver calls it when the server knows none of them: a new session after a reconnect
-   * (`sessionPresent` false), or a new client in place of one that was lost. A subscriber that
-   * fails is logged and stays; the next call tries it again.
+   * (`sessionPresent` false), or a new client in place of one that was lost. A subscriber the
+   * server refuses is logged and tried again in the background, with a doubling wait (1 s up to
+   * 30 s), each failure logged, until the server takes it, it stops or pauses, or the connection
+   * closes; a later call (another new session) ends those tries and starts over.
    */
   protected async resubscribe(): Promise<void> {
+    this._resubscribing?.abort();
+    const controller = new AbortController();
+    this._resubscribing = controller;
+    const refused: Running[] = [];
     for (const running of [...this._running]) {
       try {
         await this.bounded('subscribe', () => this.subscribeWire(running.wire, running.id));
@@ -1112,7 +1216,53 @@ export abstract class MqttBase<
           mqtt: this.name,
           filters: running.filters,
         });
+        refused.push(running);
       }
+    }
+    for (const running of refused) {
+      void this._resubscribeLater(running, controller.signal);
+    }
+  }
+
+  /**
+   * Tries a refused subscriber again in the background until the server takes it, it no longer
+   * runs (stopped, paused) or `signal` aborts (a close, a new session).
+   */
+  private async _resubscribeLater(running: Running, signal: AbortSignal): Promise<void> {
+    try {
+      await retryTool.run(
+        async () => {
+          if (signal.aborted || !this._running.has(running)) {
+            return;
+          }
+          if (!this.isConnected) {
+            throw new MqttUnavailableError({ mqtt: this.name, op: 'subscribe' });
+          }
+          await this.bounded(
+            'subscribe',
+            () => this.subscribeWire(running.wire, running.id),
+            () => this._unsubscribeLate(running),
+          );
+        },
+        {
+          ...RESUBSCRIBE_RETRY,
+          signal,
+          onRetry: ({ attempt, error, delayMs }) => {
+            log.error(
+              'an MQTT subscriber could not be subscribed again; it is tried again',
+              error,
+              {
+                mqtt: this.name,
+                filters: running.filters,
+                attempt,
+                delayMs,
+              },
+            );
+          },
+        },
+      );
+    } catch {
+      // Only an abort ends the tries (a close or a new session); each failure was logged.
     }
   }
 

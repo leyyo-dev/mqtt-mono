@@ -20,7 +20,7 @@ The AWS IoT Core driver of the Leyyo MQTT, on the MQTT 5 client of aws-crt (the 
 IoT Device SDK v2): X.509 over MQTT, SigV4 over WebSocket, custom authorizers, PKCS#11.
 
 ```bash
-npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-aws
+npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-aws
 ```
 
 ```ts

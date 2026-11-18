@@ -139,14 +139,17 @@ to one of them is made in all four:
   with `isConnected ? ping() : connect()`.
 - Pause and resume of readers: a reader is registered before it starts, so a pause or a close
   that comes while it starts reaches it; a resume that fails is logged, the reader stays paused
-  for the next resume, and the other readers still resume.
+  and is tried again in the background with the waits of `@leyyo/util-retry` (1 s doubled up to
+  30 s, ±20 %) until the server takes it, a pause holds it, it stops or the connection closes
+  (2026-11-18), and the other readers still resume.
 - Errors of the library: Unavailable (503, marks the connection down), Quota (429), Timeout (504),
   a refused message or filter (413, 403), and `MqttAuthenticationError` (500, refused credentials
   or grants, never marks the connection down), per driver.
 - Backlogs are bounded (`prd.6.1`): `maxPending` (1000) messages per subscriber here; past it a
   message is dropped and acknowledged, with a warning and the result `dropped`.
-- Waits between tries come from `@leyyo/util-retry`, never a local copy (`prd.5.4`); mqtt has none:
-  MQTT.js and aws-crt reconnect on their own.
+- Waits between tries come from `@leyyo/util-retry`, never a local copy (`prd.5.4`). MQTT.js and
+  aws-crt reconnect on their own; the base tries again, in the background, a subscription the
+  server refused after a new session (`resubscribe`), until it is taken or the connection closes.
 
 ## Tests
 

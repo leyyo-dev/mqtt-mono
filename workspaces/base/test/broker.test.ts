@@ -96,4 +96,22 @@ describe('[10.1] mqtt-broker area', () => {
     const exposed = FakeBrokerProvider.create().broker({ port: 0, host: '0.0.0.0' }).attach();
     assert.equal(exposed.isLoopback, false);
   });
+
+  test('[10.1.5] the broker takes maxPacketBytes, 1 MiB by default, and checks it', async () => {
+    await testResets.$testRun();
+    assert.equal(
+      FakeBrokerProvider.create().broker({ port: 0 }).attach().maxPacketBytes,
+      1_048_576,
+    );
+    for (const maxPacketBytes of [0, 1.5, 268_435_456, Number.NaN]) {
+      await testResets.$testRun();
+      assert.throws(
+        () => FakeBrokerProvider.create().broker({ port: 0, maxPacketBytes }).attach(),
+        testMatch.error({ code: 'leyyo.mqtt.invalid-options' }),
+      );
+    }
+    await testResets.$testRun();
+    const broker = FakeBrokerProvider.create().broker({ port: 0, maxPacketBytes: 4096 }).attach();
+    assert.equal(broker.maxPacketBytes, 4096);
+  });
 });

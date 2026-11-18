@@ -28,7 +28,7 @@ The broker inside the process for the Leyyo MQTT: the provider of the `mqtt-brok
 over TCP. Devices and other MQTT clients connect to it; Aedes speaks MQTT 3.1 and 3.1.1.
 
 ```bash
-npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-aedes
+npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-aedes
 ```
 
 ```ts

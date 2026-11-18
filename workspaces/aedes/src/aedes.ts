@@ -8,6 +8,7 @@ import {
   type MqttBrokerSetupOptions,
 } from '@leyyo/mqtt';
 import { Aedes, type AedesOptions } from 'aedes';
+import { PacketLimitStream } from './packet-limit.ts';
 
 /** Options an Aedes setup collects, by setup method. */
 export interface AedesSetupOptions extends MqttBrokerSetupOptions {
@@ -31,7 +32,8 @@ const log = logger.named('leyyo.mqtt.AedesProvider');
  * An MQTT broker inside the process, on Aedes, over TCP:
  * `AedesProvider.create().aedes({ authenticate }).broker({ port: 1883 }).attach()`. It speaks MQTT
  * 3.1 and 3.1.1; clients on MQTT 5 are refused. `native` is the Aedes instance. It listens on
- * `127.0.0.1` by default; another host needs `authenticate` (or `isAnonymousAllowed`).
+ * `127.0.0.1` by default; another host needs `authenticate` (or `isAnonymousAllowed`). A packet
+ * larger than `maxPacketBytes` (1 MiB by default) closes the client's connection before it is read.
  */
 export class AedesProvider extends MqttBrokerProvider<Aedes> {
   readonly native: Aedes;
@@ -64,7 +66,18 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     emitter.on('error', (e: unknown) => {
       log.error('the MQTT broker failed', e);
     });
-    this._server = createServer((socket) => this.native.handle(socket));
+    // Aedes and its parser have no packet size limit: a client could make it buffer 256 MB before
+    // it is authenticated. The socket is read through a guard that closes it first.
+    this._server = createServer((socket) => {
+      const guarded = new PacketLimitStream(socket, this.maxPacketBytes, (length) => {
+        // The client id and the address name a device (personal data), so they are not logged.
+        log.warn('an MQTT client sent a packet over maxPacketBytes; its connection is closed', {
+          length,
+          maxPacketBytes: this.maxPacketBytes,
+        });
+      });
+      this.native.handle(guarded);
+    });
     // Errors after the start (EMFILE, ...) are logged; without a listener they would stop the process.
     this._server.on('error', (e) => {
       if (this._address !== undefined) {

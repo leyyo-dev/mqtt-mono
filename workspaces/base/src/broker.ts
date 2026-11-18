@@ -1,6 +1,12 @@
 import { isIP } from 'node:net';
 import { DeveloperError, provider, Provider, ProviderSetup } from '@leyyo/core';
 
+/** The largest remaining length MQTT can encode (four bytes of 7 bits). */
+const MQTT_MAX_REMAINING_LENGTH = 268_435_455;
+
+/** The largest packet a broker takes when the options give none: 1 MiB. */
+const DEFAULT_MAX_PACKET_BYTES = 1_048_576;
+
 /** Where the broker listens once it started. */
 export interface MqttBrokerAddress {
   readonly host: string;
@@ -21,6 +27,12 @@ export interface MqttBrokerOptions {
    * by default. Only for local development: anyone who reaches the port can publish and subscribe.
    */
   readonly isAnonymousAllowed?: boolean;
+  /**
+   * The largest MQTT packet a client may send, in bytes of its remaining length; 1 MiB (1048576)
+   * by default, a whole number from 1 to 268435455 (the most MQTT can say). A larger packet closes
+   * the connection before it is buffered, also before the client is authenticated.
+   */
+  readonly maxPacketBytes?: number;
 }
 
 /** Options an MQTT broker setup collects, by setup method. */
@@ -50,10 +62,12 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
   readonly host: string;
   /** Whether it may listen beyond loopback without authenticating its clients. */
   readonly isAnonymousAllowed: boolean;
+  /** The largest MQTT packet a client may send, in bytes of its remaining length. */
+  readonly maxPacketBytes: number;
 
   /**
    * Takes the technology, the name and the options every broker shares; `127.0.0.1` by default.
-   * @throws {DeveloperError} `leyyo.mqtt.invalid-options`.
+   * @throws {DeveloperError} `leyyo.mqtt.invalid-options` for a wrong port or maxPacketBytes.
    */
   protected constructor(tech: string, name: string | undefined, options: MqttBrokerOptions = {}) {
     super(tech, name);
@@ -73,6 +87,24 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
     this.port = port;
     this.host = options.host ?? '127.0.0.1';
     this.isAnonymousAllowed = options.isAnonymousAllowed ?? false;
+    const maxPacketBytes = options.maxPacketBytes ?? DEFAULT_MAX_PACKET_BYTES;
+    if (
+      !Number.isInteger(maxPacketBytes) ||
+      maxPacketBytes < 1 ||
+      maxPacketBytes > MQTT_MAX_REMAINING_LENGTH
+    ) {
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-options',
+        `The maxPacketBytes ${String(maxPacketBytes)} of the MQTT broker must be a whole number from 1 to ${String(MQTT_MAX_REMAINING_LENGTH)}`,
+        {
+          option: 'maxPacketBytes',
+          value: maxPacketBytes,
+          hint: 'It bounds the memory one client can make the broker hold for a packet; MQTT says at most 268435455 bytes.',
+          fix: 'Pass a whole number of bytes: .broker({ maxPacketBytes: 1048576 }).',
+        },
+      );
+    }
+    this.maxPacketBytes = maxPacketBytes;
   }
 
   /** Whether the host reaches only the same machine (`localhost`, `127.x.x.x`, `::1`). */

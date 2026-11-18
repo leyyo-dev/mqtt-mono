@@ -92,4 +92,77 @@ describe('[2.1] the Aedes broker', () => {
       ['the MQTT broker failed'],
     );
   });
+
+  test('[2.1.7] a packet over maxPacketBytes closes the connection before it is buffered, also before the client is authenticated', async () => {
+    let authenticated = 0;
+    const broker = AedesProvider.create()
+      .aedes({
+        authenticate: (_client, _user, _password, done) => {
+          authenticated++;
+          done(null, true);
+        },
+      })
+      .broker({ port: 0, maxPacketBytes: 1024 })
+      .attach();
+    const address = await broker.listen();
+    onTestFinished(() => broker.close());
+    const lines = logger.$testCapture();
+    // A CONNECT whose remaining length says 200 MB: only its fixed header is sent.
+    const socket = connect(address.port, address.host);
+    let received = 0;
+    socket.on('data', (chunk: Buffer) => {
+      received += chunk.length;
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => {
+        socket.write(Buffer.from([0x10, 0x80, 0x80, 0xe4, 0x5f]));
+      });
+      socket.once('close', () => {
+        resolve();
+      });
+      socket.once('error', reject);
+    });
+    testMatch.same(
+      lines.map((l) => l.message),
+      ['an MQTT client sent a packet over maxPacketBytes; its connection is closed'],
+    );
+    testMatch.like(lines[0]?.fields, { length: 200867840, maxPacketBytes: 1024 });
+    testMatch.same([authenticated, received], [0, 0]);
+  });
+
+  test('[2.1.8] packets within maxPacketBytes pass, split over chunks or several in one', async () => {
+    const broker = AedesProvider.create().broker({ port: 0, maxPacketBytes: 64 }).attach();
+    const address = await broker.listen();
+    onTestFinished(() => broker.close());
+    const lines = logger.$testCapture();
+    const socket = connect(address.port, address.host);
+    onTestFinished(() => {
+      socket.destroy();
+    });
+    const answers: Buffer[] = [];
+    // CONNECT (MQTT 3.1.1, client id "a", keep-alive 0), then PINGREQ twice in one write.
+    const connectPacket = Buffer.from([
+      0x10, 0x0d, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x00, 0x00, 0x01, 0x61,
+    ]);
+    await new Promise<void>((resolve, reject) => {
+      socket.on('data', (chunk: Buffer) => {
+        answers.push(chunk);
+        // CONNACK (4 bytes) and two PINGRESP (2 bytes each).
+        if (Buffer.concat(answers).length >= 8) {
+          resolve();
+        }
+      });
+      socket.once('error', reject);
+      socket.once('connect', () => {
+        socket.write(connectPacket.subarray(0, 3));
+        setImmediate(() => {
+          socket.write(
+            Buffer.concat([connectPacket.subarray(3), Buffer.from([0xc0, 0x00, 0xc0, 0x00])]),
+          );
+        });
+      });
+    });
+    testMatch.same([...Buffer.concat(answers)], [0x20, 0x02, 0x00, 0x00, 0xd0, 0x00, 0xd0, 0x00]);
+    testMatch.same(lines, []);
+  });
 });

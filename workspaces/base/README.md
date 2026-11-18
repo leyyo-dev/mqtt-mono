@@ -21,7 +21,7 @@ retained messages and shared subscriptions, subscriber and publisher classes, th
 area for a broker inside the process, a memory server and the shared driver tests.
 
 ```bash
-npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-js
+npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-js
 ```
 
 ## Connections

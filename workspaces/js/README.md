@@ -20,7 +20,7 @@ The MQTT.js driver of the Leyyo MQTT: MQTT 3.1.1 and 5 over TCP, TLS and WebSock
 (Mosquitto, EMQX, HiveMQ, AWS IoT, Azure Event Grid, Aedes). It was `@leyyo/mqtt-mqttjs`.
 
 ```bash
-npm install @leyyo/core @leyyo/mqtt @leyyo/mqtt-js
+npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-js
 ```
 
 ```ts
