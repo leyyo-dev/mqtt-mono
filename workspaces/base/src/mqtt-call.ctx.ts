@@ -1,5 +1,5 @@
 import { defineAslRules, type AslRuleSet } from '@leyyo/core';
-import { FQN } from './fqn.ts';
+import { FQN } from './namespace.ts';
 
 /**
  * What only an MQTT message knows about itself, next to `messaging` of `@leyyo/core` (whose

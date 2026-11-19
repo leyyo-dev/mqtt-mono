@@ -1,5 +1,5 @@
 import { ErrorDef, ForbiddenError } from '@leyyo/core';
-import { FQN } from '../fqn.ts';
+import { FQN } from '../namespace.ts';
 
 /** The MQTT server refused a subscription, usually for want of a permission. */
 @ErrorDef({

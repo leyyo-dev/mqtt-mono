@@ -17,7 +17,7 @@ import type { MqttQos } from './base.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts } from './pool.ts';
 import { mqttTopic } from './topic.ts';
-import { FQN } from './fqn.ts';
+import { FQN } from './namespace.ts';
 
 /** Options of `@MqttPublisher`. */
 export interface MqttPublisherOptions {

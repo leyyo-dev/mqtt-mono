@@ -1,5 +1,5 @@
 import { ErrorDef, TooManyRequestsError } from '@leyyo/core';
-import { FQN } from '../fqn.ts';
+import { FQN } from '../namespace.ts';
 
 /**
  * The MQTT server refused a call for a limit of it: a quota exceeded (reason code 0x97 of a PUBACK

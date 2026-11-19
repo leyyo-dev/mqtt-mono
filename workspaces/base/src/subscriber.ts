@@ -22,7 +22,7 @@ import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts } from './pool.ts';
 import { mqttTopic } from './topic.ts';
-import { FQN } from './fqn.ts';
+import { FQN } from './namespace.ts';
 
 const log = logger.named('leyyo.mqtt.MqttSubscriberPool');
 
