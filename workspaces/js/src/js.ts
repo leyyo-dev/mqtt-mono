@@ -37,7 +37,7 @@ export type MqttJsNative = IClientOptions;
  */
 export class MqttJsSetup extends MqttSetup<MqttJs, MqttJsOptions, MqttJsOptions, MqttJsNative> {}
 
-const log = logger.named('leyyo.mqtt.js');
+const log = logger.named('leyyo.mqtt.MqttJs');
 
 /** The options of MQTT.js that the URL gives; `.native(...)` cannot set them. */
 const URL_KEYS: readonly string[] = ['host', 'hostname', 'port', 'protocol', 'path', 'servers'];

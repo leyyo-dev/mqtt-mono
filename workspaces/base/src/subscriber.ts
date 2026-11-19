@@ -24,7 +24,7 @@ import { mqtts } from './pool.ts';
 import { mqttTopic } from './topic.ts';
 import { FQN } from './fqn.ts';
 
-const log = logger.named('leyyo.mqtt.subscribers');
+const log = logger.named('leyyo.mqtt.MqttSubscriberPool');
 
 /** A subscriber method of an optional connection that is down, subscribed once it is back. */
 interface WaitingSubscriber {

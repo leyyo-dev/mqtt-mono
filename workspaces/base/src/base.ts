@@ -257,7 +257,7 @@ const CONTENT_TYPES: Readonly<Record<MqttFormat, string>> = {
   binary: 'application/octet-stream',
 };
 
-const log = logger.named('leyyo.mqtt');
+const log = logger.named('leyyo.mqtt.MqttBase');
 
 interface Running {
   /** The subscription identifier of MQTT 5, unique on the connection. */
@@ -485,7 +485,10 @@ export abstract class MqttBase<
     const dropped = new Set(keys);
     for (const [key, value] of Object.entries(library)) {
       if (dropped.has(key) && value !== undefined) {
-        log.warn(`${path}${key} of .native(...) is overridden by the options`, { mqtt: this.name });
+        log.warn(`${path}${key} of .native(...) is overridden by the options`, {
+          mqtt: this.name,
+          driver: this.tech,
+        });
       }
     }
     return Object.fromEntries(
@@ -612,6 +615,7 @@ export abstract class MqttBase<
       closing.catch((e: unknown) => {
         log.warn('an MQTT connection closed from its own handler did not close', e, {
           mqtt: this.name,
+          driver: this.tech,
         });
       });
       return;
@@ -638,6 +642,7 @@ export abstract class MqttBase<
       }
       log.warn('an MQTT connection did not close within callTimeoutMs; the close is given up', e, {
         mqtt: this.name,
+        driver: this.tech,
       });
     }
   }
@@ -695,6 +700,7 @@ export abstract class MqttBase<
       .catch((e: unknown) => {
         log.warn('what a timed-out MQTT call made later could not be undone', e, {
           mqtt: this.name,
+          driver: this.tech,
           op,
         });
       });
@@ -964,6 +970,7 @@ export abstract class MqttBase<
         } else {
           log.warn('a paused MQTT subscriber holds too many messages; one is dropped', {
             mqtt: this.name,
+            driver: this.tech,
             filter,
             held: MAX_HELD,
           });
@@ -1007,6 +1014,7 @@ export abstract class MqttBase<
     mqttMetrics.received(this.name, filter, 'dropped');
     const context = {
       mqtt: this.name,
+      driver: this.tech,
       filter,
       maxPending: this.resolved().maxPending ?? DEFAULT_MAX_PENDING,
     };
@@ -1077,6 +1085,7 @@ export abstract class MqttBase<
       } catch (e) {
         log.error('an MQTT subscriber could not be unsubscribed to pause it', e, {
           mqtt: this.name,
+          driver: this.tech,
           filters: running.filters,
         });
       }
@@ -1100,6 +1109,7 @@ export abstract class MqttBase<
       if (result !== undefined) {
         log.error('an MQTT subscriber could not be subscribed again to resume it', result, {
           mqtt: this.name,
+          driver: this.tech,
           filters: running.filters,
         });
         this._retryResume(running, command);
@@ -1170,6 +1180,7 @@ export abstract class MqttBase<
           if (this._running.has(running)) {
             log.info('a paused MQTT subscriber was subscribed again', {
               mqtt: this.name,
+              driver: this.tech,
               filters: running.filters,
             });
           }
@@ -1183,6 +1194,7 @@ export abstract class MqttBase<
           result,
           {
             mqtt: this.name,
+            driver: this.tech,
             filters: running.filters,
             failures,
           },
@@ -1214,6 +1226,7 @@ export abstract class MqttBase<
       } catch (e) {
         log.error('an MQTT subscriber could not be subscribed again', e, {
           mqtt: this.name,
+          driver: this.tech,
           filters: running.filters,
         });
         refused.push(running);
@@ -1253,6 +1266,7 @@ export abstract class MqttBase<
               error,
               {
                 mqtt: this.name,
+                driver: this.tech,
                 filters: running.filters,
                 attempt,
                 delayMs,
@@ -1272,6 +1286,7 @@ export abstract class MqttBase<
     if (count > 0) {
       log.warn('a paused MQTT subscriber ended; the messages kept for its resume are dropped', {
         mqtt: this.name,
+        driver: this.tech,
         filters: running.filters,
         count,
         why,
@@ -1553,7 +1568,10 @@ export abstract class MqttBase<
   ): Promise<void> {
     if (wire.payload.length === 0) {
       // An empty payload clears a retained message; it carries no data for the handler.
-      log.debug('an empty MQTT message (a retained message cleared) was skipped', { filter });
+      log.debug('an empty MQTT message (a retained message cleared) was skipped', {
+        driver: this.tech,
+        filter,
+      });
       return;
     }
     const version = wire.headers['data-version'];
@@ -1565,6 +1583,7 @@ export abstract class MqttBase<
       // A device may send anything; the value is cut, it may be long.
       log.warn('an MQTT message with an invalid data-version is dropped', {
         mqtt: this.name,
+        driver: this.tech,
         filter,
         dataVersion: version.slice(0, 32),
       });
@@ -1584,7 +1603,11 @@ export abstract class MqttBase<
         isDuplicate: wire.isDuplicate,
       };
     } catch (e) {
-      log.error('an MQTT payload could not be read', e, { filter, format: running.format });
+      log.error('an MQTT payload could not be read', e, {
+        driver: this.tech,
+        filter,
+        format: running.format,
+      });
       mqttMetrics.received(this.name, filter, 'invalid');
       return;
     }
@@ -1633,7 +1656,7 @@ export abstract class MqttBase<
       await this._timed(handled, timeoutMs, graceMs, controller, filter);
     } catch (e) {
       result = 'failed';
-      log.error('an MQTT message could not be handled', e, { filter });
+      log.error('an MQTT message could not be handled', e, { driver: this.tech, filter });
     } finally {
       if (running.turn === turn) {
         running.turn = undefined;
@@ -1668,7 +1691,7 @@ export abstract class MqttBase<
       log.error(
         'a timed-out MQTT handler did not end within its grace; the subscriber takes the next message while it runs',
         error,
-        { mqtt: this.name, filter, timeoutMs: ms, graceMs },
+        { mqtt: this.name, driver: this.tech, filter, timeoutMs: ms, graceMs },
       );
     }
     throw error;

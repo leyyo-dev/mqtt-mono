@@ -33,7 +33,7 @@ export type MqttAwsNative = Partial<mqtt5.Mqtt5ClientConfig>;
  */
 export class MqttAwsSetup extends MqttSetup<MqttAws, MqttAwsOptions, MqttAwsConf, MqttAwsNative> {}
 
-const log = logger.named('leyyo.mqtt.aws');
+const log = logger.named('leyyo.mqtt.MqttAws');
 
 /** The first reason code of a refusal in a PUBACK or SUBACK. */
 const REFUSED = 0x80;
