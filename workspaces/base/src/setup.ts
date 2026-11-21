@@ -11,10 +11,9 @@ import {
 } from '@leyyo/core';
 import { MQTT_DEFAULT_NAME, type MqttBase, type MqttSettings } from './base.ts';
 import type { MqttHook } from './hooks.ts';
-import { mqtts, type MqttPoolImpl } from './pool.ts';
+import { mqtts } from './pool.ts';
 
 // The pool with the methods the package uses itself.
-const mqttPool = mqtts as MqttPoolImpl;
 
 /**
  * Creates an MQTT connection from where its settings come from, its name, `.native(...)` and its
@@ -75,7 +74,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
       owner: '@leyyo/mqtt',
       skipCreator: true,
     });
-    mqttPool.track(this);
+    mqtts.$leyyo.track(this);
   }
 
   /**
@@ -147,7 +146,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
     this._assertOpen();
     attachGuard.check({ kind: 'MQTT connection', name: this._name, owner: '@leyyo/mqtt' });
     const connection = this._build();
-    mqttPool.add(this, connection);
+    mqtts.$leyyo.add(this, connection);
     return connection;
   }
 
@@ -160,7 +159,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
       build: () => {
         this._assertOpen();
         const connection = this._build();
-        mqttPool.untrack(this);
+        mqtts.$leyyo.untrack(this);
         return connection;
       },
     };

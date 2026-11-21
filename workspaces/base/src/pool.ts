@@ -46,10 +46,63 @@ export interface MqttPool {
   hook(hook: MqttHook | HookTransport, options?: HookAddOptions): void;
   /** Only for tests: forgets every connection, setup and hook without closing them. */
   $testReset(): void;
+  /**
+   * Members only leyyo packages use.
+   * @internal
+   */
+  readonly $leyyo: MqttPoolLeyyo;
+}
+
+/**
+ * The members of `MqttPool` only leyyo packages use: its `$leyyo` view.
+ * @internal
+ */
+interface MqttPoolLeyyo {
+  /** Remembers a setup until it is attached. */
+  track(setup: object): void;
+
+  /** Forgets a setup that was built outside the pool (`MqttSetup.$leyyo.build()`). */
+  untrack(setup: object): void;
+
+  /**
+   * Adds an attached connection.
+   * @throws {DeveloperError} `leyyo.mqtt.duplicate-name`.
+   */
+  add(setup: object, connection: MqttBase): void;
+
+  /**
+   * Attaches every setup left without `.attach()`, in the order they were created; the host calls
+   * it before it opens the connections.
+   */
+  verify(): void;
 }
 
 /** The pool with the methods the package uses itself; not exported from the package. */
-export class MqttPoolImpl implements MqttPool {
+class MqttPoolImpl implements MqttPool {
+  private _view: MqttPoolLeyyo | undefined;
+
+  /**
+   * Members only leyyo packages use.
+   * @internal
+   */
+  get $leyyo(): MqttPoolLeyyo {
+    this._view ??= {
+      track: (setup) => {
+        this._track(setup);
+      },
+      untrack: (setup) => {
+        this._untrack(setup);
+      },
+      add: (setup, connection) => {
+        this._add(setup, connection);
+      },
+      verify: () => {
+        this._verify();
+      },
+    };
+    return this._view;
+  }
+
   private readonly _connections = new Map<string, MqttBase>();
   private readonly _pending = new Set<object>();
 
@@ -88,12 +141,12 @@ export class MqttPoolImpl implements MqttPool {
   }
 
   /** Remembers a setup until it is attached. */
-  track(setup: object): void {
+  private _track(setup: object): void {
     this._pending.add(setup);
   }
 
   /** Forgets a setup that was built outside the pool (`MqttSetup.$leyyo.build()`). */
-  untrack(setup: object): void {
+  private _untrack(setup: object): void {
     this._pending.delete(setup);
   }
 
@@ -101,7 +154,7 @@ export class MqttPoolImpl implements MqttPool {
    * Adds an attached connection.
    * @throws {DeveloperError} `leyyo.mqtt.duplicate-name`.
    */
-  add(setup: object, connection: MqttBase): void {
+  private _add(setup: object, connection: MqttBase): void {
     this._pending.delete(setup);
     if (this._connections.has(connection.name)) {
       throw new DeveloperError(
@@ -122,7 +175,7 @@ export class MqttPoolImpl implements MqttPool {
    * Attaches every setup left without `.attach()`, in the order they were created; the host calls
    * it before it opens the connections.
    */
-  verify(): void {
+  private _verify(): void {
     for (const setup of [...this._pending]) {
       (setup as { attach(): unknown }).attach();
     }

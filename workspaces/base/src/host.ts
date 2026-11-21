@@ -13,12 +13,11 @@ import {
 import type { MqttBase } from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { MqttBrokerProvider } from './broker.ts';
-import { mqtts, type MqttPoolImpl } from './pool.ts';
+import { mqtts } from './pool.ts';
 import { mqttPublishers } from './publisher.ts';
 import { mqttSubscribers } from './subscriber.ts';
 
 // The pool with the methods the package uses itself.
-const mqttPool = mqtts as MqttPoolImpl;
 
 /**
  * Puts the broker of the process, when one is attached, into the lifecycle: it listens at
@@ -60,9 +59,9 @@ export class MqttHost {
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
-    mqttPool.verify();
+    mqtts.$leyyo.verify();
     await Promise.all(
-      mqttPool.list().map((m) =>
+      mqtts.list().map((m) =>
         connections.open({
           area: 'mqtt',
           name: m.name,
@@ -90,7 +89,7 @@ export class MqttHost {
     connections.stop('mqtt');
     // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(
-      mqttPool
+      mqtts
         .list()
         .map((c) => closing.quietly(() => c.close(), { area: 'mqtt', connection: c.name })),
     );
@@ -99,7 +98,7 @@ export class MqttHost {
 
   /** A non-critical health check per connection, once per process. */
   private _registerChecks(): void {
-    for (const connection of mqttPool.list()) {
+    for (const connection of mqtts.list()) {
       const name = `mqtt-${connection.name}`;
       if (!healthChecks.has(name)) {
         healthChecks.register({
