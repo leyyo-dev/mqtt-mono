@@ -1,4 +1,4 @@
-// samet-define:literal
+// leyyo-define:literal
 const ITEMS = ['x509', 'sigv4', 'none'] as const;
 /**
  * How an AWS IoT connection signs in: X.509 from the certificate files over MQTT (port 8883),
