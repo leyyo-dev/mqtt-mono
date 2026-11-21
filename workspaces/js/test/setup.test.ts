@@ -284,11 +284,10 @@ describe('[4.4] setup methods', () => {
     await mqtt.connect();
     onTestFinished(() => mqtt.close());
     testMatch.same(
-      lines.map((l) => l.message).filter((m) => m.includes('.native(...)')),
-      [
-        'clientId of .native(...) is overridden by the options',
-        'host of .native(...) is overridden by the options',
-      ],
+      lines
+        .filter((l) => l.message === 'an option of .native(...) is overridden by the options')
+        .map((l) => l.fields?.['option']),
+      ['clientId', 'host'],
     );
   });
 });

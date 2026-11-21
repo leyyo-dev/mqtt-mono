@@ -483,7 +483,8 @@ export abstract class MqttBase<
     const dropped = new Set(keys);
     for (const [key, value] of Object.entries(library)) {
       if (dropped.has(key) && value !== undefined) {
-        log.warn(`${path}${key} of .native(...) is overridden by the options`, {
+        log.warn('an option of .native(...) is overridden by the options', {
+          option: `${path}${key}`,
           mqtt: this.name,
           driver: this.tech,
         });
