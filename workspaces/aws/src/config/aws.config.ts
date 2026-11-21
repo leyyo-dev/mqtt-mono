@@ -74,7 +74,10 @@ export class MqttAwsConfig implements MqttAwsConf {
   @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() password: string | undefined;
   /** `MQTT_AWS_PREFIX`: a first segment before every topic on the wire. */
   @Field('leyyo.core.PlainText | undefined') @Sealed() prefix: string | undefined;
-  /** `MQTT_AWS_IS_BAGGAGE_TRUSTED`: whether received baggage enters the context; false by default. */
+  /**
+   * `MQTT_AWS_IS_BAGGAGE_TRUSTED`: whether received baggage enters the context. The transport's own
+   * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default).
+   */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
   /** `MQTT_AWS_HANDLER_TIMEOUT_MS`: how long a handler may take with one message; 60 000 by default. */
   @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;

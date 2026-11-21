@@ -140,7 +140,9 @@ what is logged is left to the team.
 
 **What Leyyo offers.** Handlers run in a context of kind `mqtt` inside an `event` context, so their
 writes follow the field rules like those of an HTTP call. The received baggage enters the context
-only with `isBaggageTrusted` (false by default, `MQTT_JS_IS_BAGGAGE_TRUSTED`); the topic is marked
+only from trusted publishers: the transport's own setting wins (`isBaggageTrusted`,
+`MQTT_JS_IS_BAGGAGE_TRUSTED`); without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides
+for the `mqtt` kind (none by default). The topic is marked
 as personal data in `mqttCall`.
 
 **What it brings.**

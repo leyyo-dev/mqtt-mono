@@ -105,9 +105,11 @@ await devices.subscribe({
 - On MQTT 5 the correlation id, the data version, own headers and the context fields marked
   `propagate` (the W3C `baggage` property, `propagation` of `@leyyo/core`, as on a broker) travel
   as user properties, and the subscriber's context takes the correlation id back (when it is
-  well-formed). The baggage is taken back only with `isBaggageTrusted` (`MqttOptions`, a field of
-  every driver's options and config, false by default): MQTT messages often come from devices,
-  which could set any context field (a tenant, a user). On MQTT 3.1.1
+  well-formed). The baggage is taken back only from trusted publishers: the transport's own
+  setting wins (`isBaggageTrusted`, `MqttOptions`, a field of every driver's options and config);
+  without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides for the `mqtt` kind (none by
+  default). MQTT messages often come from devices, which could set any context field (a tenant, a
+  user). The trace context is read either way. On MQTT 3.1.1
   (`hasProperties` false) nothing travels and own headers are refused.
 - Every message runs in an `event` context: `messaging.system` is `mqtt`, `messaging.destination`
   the filter that matched, `messaging.group` the shared group; `mqttCall` holds the topic (marked

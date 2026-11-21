@@ -216,7 +216,7 @@ describe('[4.3] config', () => {
     assert.equal(process.env['MQTT_JS_URL'], undefined);
   });
 
-  test('[4.3.6] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; off by default', () => {
+  test('[4.3.6] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_TRUSTED_URL', 'mqtt://trusted:1883');
     vi.stubEnv('MQTT_JS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');

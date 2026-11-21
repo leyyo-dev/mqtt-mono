@@ -92,7 +92,7 @@ MqttAws.create('things')
 | `MQTT_AWS_USERNAME`           | `username`         | of the CONNECT packet                                                                       |
 | `MQTT_AWS_PASSWORD`           | `password`         | secret                                                                                      |
 | `MQTT_AWS_PREFIX`             | `prefix`           | a first topic segment on the wire                                                           |
-| `MQTT_AWS_IS_BAGGAGE_TRUSTED` | `isBaggageTrusted` | received baggage enters the context; false by default                                       |
+| `MQTT_AWS_IS_BAGGAGE_TRUSTED` | `isBaggageTrusted` | received baggage enters the context; unset leaves it to `PROPAGATION_TRUSTED_KINDS`         |
 | `MQTT_AWS_HANDLER_TIMEOUT_MS` | `handlerTimeoutMs` | how long a handler may take with one message; 60 000 by default                             |
 | `MQTT_AWS_HANDLER_GRACE_MS`   | `handlerGraceMs`   | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
 | `MQTT_AWS_CALL_TIMEOUT_MS`    | `callTimeoutMs`    | the longest one call may take; 120 000 by default, 0 turns it off                           |

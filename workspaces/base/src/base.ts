@@ -51,8 +51,10 @@ export interface MqttOptions {
   readonly prefix?: string | undefined;
   /**
    * Whether the context fields of a received message's W3C `baggage` (tenant, user, ...) are taken
-   * into the handler's context; false by default. MQTT messages often come from devices, which
-   * could set any field, so turn it on only when every publisher on the server is trusted.
+   * into the handler's context. MQTT messages often come from devices, which could set any field,
+   * so turn it on only when every publisher on the server is trusted. The transport's own setting
+   * wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides for the `mqtt` kind
+   * (none by default). The trace context is read either way.
    */
   readonly isBaggageTrusted?: boolean | undefined;
   /**
@@ -1615,7 +1617,7 @@ export abstract class MqttBase<
     let result: MqttReceiveResult = 'ok';
     const correlationId = correlation.fromEvent(wire.headers);
     const options = this.resolved();
-    const isBaggageTrusted = options.isBaggageTrusted === true;
+    const isBaggageTrusted = options.isBaggageTrusted;
     const timeoutMs =
       running.handlerTimeoutMs ?? options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
     const graceMs = options.handlerGraceMs ?? graceOf(timeoutMs);
@@ -1639,11 +1641,13 @@ export abstract class MqttBase<
               isRetained: wire.isRetained,
               isDuplicate: wire.isDuplicate,
             });
-            // The fields the publisher propagated (W3C baggage), through their rules, only when the
-            // publishers are trusted: devices could set any field.
-            if (isBaggageTrusted) {
-              propagation.fromHeaders(wire.headers);
-            }
+            // The publisher's trace context always; the fields it propagated (W3C baggage),
+            // through their rules, only when the publishers are trusted: devices could set any
+            // field. The connection's own setting wins, else the core decides for the `mqtt` kind
+            // of the handler's context (the fork below), never for `event`.
+            propagation.fromInbound(wire.headers, {
+              trusted: isBaggageTrusted ?? asl.fork('mqtt', () => propagation.isTrusted()),
+            });
             // The handler runs in a context of kind `mqtt`, with the fields above: a message comes
             // from outside the service (a device), so the core treats it as a caller and its writes
             // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`

@@ -127,7 +127,7 @@ describe('[3.2] config', () => {
     assert.throws(() => main.$leyyo.options(), ConfigLoadError);
   });
 
-  test('[3.2.4] MQTT_AWS_IS_BAGGAGE_TRUSTED turns the received baggage on; off by default', () => {
+  test('[3.2.4] MQTT_AWS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
     vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
     vi.stubEnv('MQTT_AWS_TRUSTED_ENDPOINT', ENDPOINT);
     vi.stubEnv('MQTT_AWS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');

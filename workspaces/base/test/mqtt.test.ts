@@ -1,6 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { asl, defineAslRules, logger, messaging } from '@leyyo/core';
+import { asl, config, defineAslRules, logger, messaging } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
@@ -230,6 +230,40 @@ describe('[5.4] propagation', () => {
     await receive(mqtt, wire('corr-42'));
     assert.notEqual(seen[0], 'bad id\nwith a line break');
     assert.equal(seen[1], 'corr-42');
+  });
+
+  test('[5.4.4] without isBaggageTrusted, PROPAGATION_TRUSTED_KINDS decides for the mqtt kind; event does not count', async () => {
+    const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Kind', {
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+    });
+    const mqtt = await open();
+    const seen: (string | undefined)[] = [];
+    await mqtt.subscribe({
+      filters: 'tenants/tenant-seen',
+      handler: () => {
+        seen.push(tenant.tenantId);
+        return Promise.resolve();
+      },
+    });
+    const deliver = (): Promise<void> =>
+      receive(mqtt, {
+        topic: 'tenants/tenant-seen',
+        payload: Buffer.from('1'),
+        qos: 1,
+        isRetained: false,
+        isDuplicate: false,
+        headers: { baggage: 'test.mqtt.Kind.tenantId=%22t-k%22' },
+      });
+    try {
+      config.load({ sources: [testTool.source({ PROPAGATION_TRUSTED_KINDS: 'event' }, 'env')] });
+      await deliver();
+      config.$testReset();
+      config.load({ sources: [testTool.source({ PROPAGATION_TRUSTED_KINDS: 'mqtt' }, 'env')] });
+      await deliver();
+    } finally {
+      config.$testReset();
+    }
+    testMatch.same(seen, [undefined, 't-k']);
   });
 });
 

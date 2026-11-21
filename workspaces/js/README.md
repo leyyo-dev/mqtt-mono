@@ -79,7 +79,7 @@ MqttJs.create('devices')
 | `MQTT_JS_RECONNECT_PERIOD_MS` | `reconnectPeriodMs` | 1000 by default, 0 for none                                                                 |
 | `MQTT_JS_SOCKS_PROXY`         | `socksProxy`        | alias `MQTTJS_SOCKS_PROXY` of MQTT.js                                                       |
 | `MQTT_JS_PREFIX`              | `prefix`            | a first topic segment on the wire                                                           |
-| `MQTT_JS_IS_BAGGAGE_TRUSTED`  | `isBaggageTrusted`  | received baggage enters the context; false by default                                       |
+| `MQTT_JS_IS_BAGGAGE_TRUSTED`  | `isBaggageTrusted`  | received baggage enters the context; unset leaves it to `PROPAGATION_TRUSTED_KINDS`         |
 | `MQTT_JS_HANDLER_TIMEOUT_MS`  | `handlerTimeoutMs`  | how long a handler may take with one message; 60 000 by default                             |
 | `MQTT_JS_HANDLER_GRACE_MS`    | `handlerGraceMs`    | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
 | `MQTT_JS_CALL_TIMEOUT_MS`     | `callTimeoutMs`     | the longest one call may take; 120 000 by default, 0 turns it off                           |
