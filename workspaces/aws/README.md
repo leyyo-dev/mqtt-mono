@@ -14,6 +14,16 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 mqtt
+🟩 aws
+🟩 iot
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
 # @leyyo/mqtt-aws
 
 The AWS IoT Core driver of the Leyyo MQTT, on the MQTT 5 client of aws-crt (the client of the AWS

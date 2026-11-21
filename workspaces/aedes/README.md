@@ -22,6 +22,16 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 mqtt
+🟩 broker
+🟩 aedes
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
 # @leyyo/mqtt-aedes
 
 The broker inside the process for the Leyyo MQTT: the provider of the `mqtt-broker` area, on Aedes,

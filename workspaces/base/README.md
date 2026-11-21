@@ -14,6 +14,15 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 mqtt
+🟩 iot
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
 # @leyyo/mqtt
 
 The MQTT base of the Leyyo platform for Node.js: named connections, topics and filters, QoS,

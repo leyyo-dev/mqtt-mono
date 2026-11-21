@@ -20,6 +20,13 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+🟩 leyyo
+🟩 monorepo
+
+🟦 typescript
+
+🟥 x-monorepo
+
 # @leyyo/mqtt-mono
 
 MQTT of the Leyyo platform for Node.js: the MQTT base, its client drivers and a broker inside the
