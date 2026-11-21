@@ -28,7 +28,7 @@ describe('[3.2] setup', () => {
     const setup = MqttMemory.create('a').configure({ prefix: 'dev' });
     assert.equal(
       mqttTesting.codeOf(() => setup.configure({ prefix: 'prod' })),
-      'leyyo.mqtt.repeated-option',
+      'leyyo.core.setup.repeated-option',
     );
   });
 

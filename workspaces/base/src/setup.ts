@@ -1,12 +1,13 @@
 import {
   attachGuard,
+  type ConfigClass,
+  type ConfigRef,
   connections,
   DeveloperError,
   HookSet,
-  sourceSettings,
-  type ConfigClass,
-  type ConfigRef,
   type HookTransport,
+  setupChecks,
+  sourceSettings,
   type TransportHookOptions,
 } from '@leyyo/core';
 import { MQTT_DEFAULT_NAME, type MqttBase, type MqttSettings } from './base.ts';
@@ -35,7 +36,7 @@ export interface MqttSetupLeyyo<D extends MqttBase> {
    * Creates the connection without adding it to the pool, for a package that owns it: no
    * `attachGuard`, no name in `mqtts`; the package opens and closes it.
    * @throws {DeveloperError} `leyyo.mqtt.missing-options`, `leyyo.mqtt.no-config`,
-   * `leyyo.mqtt.attached`.
+   * `leyyo.core.setup.attached`.
    */
   build(): D;
 }
@@ -82,7 +83,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
    * read at bootstrap from the environment and the config files: the FQN token (`MQTT_JS_CONFIG`),
    * the config class, or an arrow returning it. A connection named other than `main` reads
    * `<PREFIX>_<NAME>_*` (`MQTT_JS_DEVICES_URL`).
-   * @throws {DeveloperError} `leyyo.mqtt.repeated-option`, `leyyo.mqtt.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   configure(value: O | ConfigRef<C>): this {
     this._assertOpen();
@@ -94,7 +95,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
   /**
    * The library's own options, which no environment variable carries (TLS objects, credentials,
    * reconnects). Leyyo's own settings win over them, with a warning; the driver says which.
-   * @throws {DeveloperError} `leyyo.mqtt.repeated-option`, `leyyo.mqtt.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   native(options: L): this {
     this._assertOpen();
@@ -108,7 +109,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
    * logged once as down and tried again in the background; its publishes fail at once with
    * `MqttUnavailableError` until it is back, and its subscribers subscribe once it is back. Every
    * connection is required otherwise.
-   * @throws {DeveloperError} `leyyo.mqtt.repeated-option`, `leyyo.mqtt.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   optional(): this {
     this._assertOpen();
@@ -124,7 +125,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
    * method that may be called several times; each call adds a hook. A connection with hooks of its
    * own sends its events only to them, not to the defaults (`sourceHooks.hook` of `@leyyo/core`,
    * `mqtts.hook`), unless a default was attached with `override`. Only the application attaches.
-   * @throws {DeveloperError} `leyyo.mqtt.attached`, `leyyo.core.pool.attach-in-construction`,
+   * @throws {DeveloperError} `leyyo.core.setup.attached`, `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package`.
    */
   hook(value: MqttHook | HookTransport, options?: TransportHookOptions): this {
@@ -139,7 +140,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
    * Creates the connection and adds it to the pool; it opens at bootstrap.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.mqtt.missing-options` without
-   * `.configure(...)`, `leyyo.mqtt.no-config`, `leyyo.mqtt.attached`, `leyyo.mqtt.duplicate-name`
+   * `.configure(...)`, `leyyo.mqtt.no-config`, `leyyo.core.setup.attached`, `leyyo.mqtt.duplicate-name`
    * and the checks of the connection.
    */
   attach(): D {
@@ -191,31 +192,10 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
   }
 
   private _assertOnce(value: unknown, method: string): void {
-    if (value !== undefined) {
-      throw new DeveloperError(
-        'leyyo.mqtt.repeated-option',
-        `.${method}() is called twice on the MQTT setup "${this._name}"`,
-        {
-          name: this._name,
-          method,
-          hint: 'Each setup method but .hook(...) is called once, so the settings come from one place.',
-          fix: `Call .${method}(...) once, with everything in one object; a second connection needs its own setup with another name.`,
-        },
-      );
-    }
+    setupChecks.once(value, method, { area: 'mqtt', name: this._name });
   }
 
   private _assertOpen(): void {
-    if (this._isUsed) {
-      throw new DeveloperError(
-        'leyyo.mqtt.attached',
-        `The MQTT setup "${this._name}" is already attached; create a new one`,
-        {
-          name: this._name,
-          hint: 'A setup builds its connection once; changes after .attach() would never reach it.',
-          fix: 'Call .configure(...), .native(...) and .hook(...) before .attach(); for another connection create a new setup with another name.',
-        },
-      );
-    }
+    setupChecks.open(this._isUsed, { area: 'mqtt', name: this._name });
   }
 }

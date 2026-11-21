@@ -237,7 +237,7 @@ describe('[4.4] setup methods', () => {
     const setup = MqttJs.create('twice').configure({ url });
     assert.equal(
       mqttTesting.codeOf(() => setup.configure(MQTT_JS_CONFIG)),
-      'leyyo.mqtt.repeated-option',
+      'leyyo.core.setup.repeated-option',
     );
   });
 
@@ -245,7 +245,7 @@ describe('[4.4] setup methods', () => {
     const setup = MqttJs.create('lib').native({ keepalive: 5 });
     assert.equal(
       mqttTesting.codeOf(() => setup.native({ keepalive: 10 })),
-      'leyyo.mqtt.repeated-option',
+      'leyyo.core.setup.repeated-option',
     );
     testMatch.same(setup.configure({ url }).attach().$leyyo.library, { keepalive: 5 });
   });

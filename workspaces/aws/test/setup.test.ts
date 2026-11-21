@@ -148,7 +148,7 @@ describe('[3.3] setup methods', () => {
     const setup = MqttAws.create('twice').configure({ endpoint: ENDPOINT });
     assert.equal(
       mqttTesting.codeOf(() => setup.configure(MQTT_AWS_CONFIG)),
-      'leyyo.mqtt.repeated-option',
+      'leyyo.core.setup.repeated-option',
     );
   });
 
@@ -156,7 +156,7 @@ describe('[3.3] setup methods', () => {
     const setup = MqttAws.create('lib').native({ disableMetrics: true });
     assert.equal(
       mqttTesting.codeOf(() => setup.native({})),
-      'leyyo.mqtt.repeated-option',
+      'leyyo.core.setup.repeated-option',
     );
     const mqtt = setup.configure({ endpoint: ENDPOINT }).attach();
     testMatch.same(mqtt.$leyyo.library, { disableMetrics: true });
