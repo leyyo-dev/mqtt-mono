@@ -1,10 +1,11 @@
 import {
+  closing,
+  type Connection,
   connections,
+  healthChecks,
   Injectable,
   lazyRef,
-  type Connection,
   OnBootstrap,
-  healthChecks,
   OnShutdown,
   provider,
   tasks,
@@ -87,7 +88,12 @@ export class MqttHost {
   @OnShutdown()
   async close(): Promise<void> {
     connections.stop('mqtt');
-    await Promise.allSettled(mqttPool.list().map((c) => c.close()));
+    // One failed close never stops the others, and it is logged, never swallowed.
+    await Promise.all(
+      mqttPool
+        .list()
+        .map((c) => closing.quietly(() => c.close(), { area: 'mqtt', connection: c.name })),
+    );
     await mqttSubscribers.stop();
   }
 
@@ -111,7 +117,7 @@ export class MqttHost {
    * for it subscribe (not in a task of `leyyo run`).
    */
   private async _probe(mqtt: MqttBase): Promise<void> {
-    await (mqtt.isConnected ? mqtt.ping() : mqtt.connect());
+    await connections.probe(mqtt);
     // Up before the subscribers subscribe, or their calls would fail at once again.
     connections.find('mqtt', mqtt.name)?.report();
     if (!tasks.isTask) {

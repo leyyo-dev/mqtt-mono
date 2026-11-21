@@ -2,24 +2,25 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   asl,
   BaseError,
-  HandlerTimeoutError,
   connections,
   correlation,
   DeveloperError,
+  HandlerTimeoutError,
+  type HookSet,
   logger,
   messaging,
   messagingCommandTool,
-  messagingHookTool,
-  messagingPolicyTool,
-  sourceHookTool,
-  sourceSettings,
-  type HookSet,
   type MessagingEndpointInput,
+  messagingHookTool,
   type MessagingPolicy,
+  messagingPolicyTool,
   type MessagingReaderCommand,
   type MessagingTarget,
-  type SourceSettings,
   propagation,
+  sourceHookTool,
+  sourceSettings,
+  type SourceSettings,
+  timeLimits,
 } from '@leyyo/core';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import type { MqttAuthenticationError } from './errors/mqtt-authentication.error.ts';
@@ -31,6 +32,9 @@ import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts'
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqttTopic } from './topic.ts';
+
+/** A `data-version` header: a positive integer without leading zeros. */
+const DATA_VERSION = /^[1-9][0-9]*$/;
 
 /** The error classes a driver maps an error of its library to (`MqttBase.errorClassOf`). */
 export type MqttErrorClass =
@@ -324,14 +328,6 @@ const LIMITED_OPTIONS = {
 } as const;
 /** What `bounded` races a call with. */
 const LATE = Symbol('late');
-
-/**
- * The grace of a timed-out handler without `handlerGraceMs`: 5 % of its timeout, at least 1 s, as
- * in every messaging area of Leyyo.
- */
-const graceOf = (timeoutMs: number): number => Math.max(1000, Math.ceil(timeoutMs / 20));
-/** A `data-version` header: a positive integer without leading zeros. */
-const DATA_VERSION = /^[1-9][0-9]*$/;
 
 /**
  * A named connection to an MQTT server. Drivers extend it and implement the protected methods;
@@ -1620,7 +1616,7 @@ export abstract class MqttBase<
     const isBaggageTrusted = options.isBaggageTrusted;
     const timeoutMs =
       running.handlerTimeoutMs ?? options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
-    const graceMs = options.handlerGraceMs ?? graceOf(timeoutMs);
+    const graceMs = options.handlerGraceMs ?? timeLimits.graceOf(timeoutMs);
     const controller = new AbortController();
     const { group } = running;
     const turn: Turn = { running };
