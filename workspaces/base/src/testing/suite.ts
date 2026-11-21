@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { asl, DeveloperError, messaging } from '@leyyo/core';
 import { mqttCall, MqttUnavailableError, type MqttBase, type MqttMessage } from '@leyyo/mqtt';
 
@@ -14,23 +14,6 @@ export interface MqttSuiteTarget {
 export type MqttSuiteFactory = (prefix: string) => Promise<MqttSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
-async function until(check: () => boolean, timeoutMs: number): Promise<void> {
-  const end = Date.now() + timeoutMs;
-  while (!check()) {
-    if (Date.now() > end) {
-      throw new DeveloperError(
-        'leyyo.mqtt.testing.timed-out',
-        `The MQTT suite waited ${String(timeoutMs)} ms in vain`,
-        {
-          timeoutMs,
-          hint: 'The shared suite waits a bounded time for a message the driver should have delivered.',
-          fix: 'Check that the server is up and the driver delivers to its subscribers; on a slow server raise the timeout of the test.',
-        },
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
 
 /** Collects the messages of a subscription. */
 function collect<D>(into: MqttMessage<D>[]): (message: MqttMessage<D>) => Promise<void> {
@@ -91,7 +74,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
           }),
         { correlationId: 'corr-1' },
       );
-      await until(() => got.length === 1, waitMs);
+      await testTool.until(() => got.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.like(got[0], { topic: name, filter: name, data: { orderId: 1 }, qos: 1 });
       if (mqtt.hasProperties) {
         assert.equal(got[0]?.dataVersion, 2);
@@ -127,7 +110,10 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       for (const data of [1, 2, 3]) {
         await mqtt.publish(topic('orders/order-paid'), { data });
       }
-      await until(() => a.length === 3 && b.length === 3, waitMs);
+      await testTool.until(() => a.length === 3 && b.length === 3, {
+        timeoutMs: waitMs,
+        intervalMs: 20,
+      });
       testMatch.same(a, [1, 2, 3]);
       testMatch.same(b, [1, 2, 3]);
       await subA.stop();
@@ -156,7 +142,10 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await mqtt.publish(topic('devices/CD34/telemetry'), { data: 3 });
       await mqtt.publish(topic('alerts/fire/floor-2'), { data: 4 });
       await mqtt.publish(topic('alerts/smoke'), { data: 5 });
-      await until(() => plus.length === 2 && hash.length === 2, waitMs);
+      await testTool.until(() => plus.length === 2 && hash.length === 2, {
+        timeoutMs: waitMs,
+        intervalMs: 20,
+      });
       testMatch.same(plus, [topic('devices/AB12/telemetry'), topic('devices/CD34/telemetry')]);
       testMatch.same(hash, [topic('alerts/fire/floor-2'), topic('alerts/smoke')]);
       await subPlus.stop();
@@ -180,7 +169,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         },
       });
       await mqtt.publish(topic('meters/m-7/reading'), { data: 1, qos: 0 });
-      await until(() => seen.length === 1, waitMs);
+      await testTool.until(() => seen.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(seen, [
         {
           system: 'mqtt',
@@ -211,7 +200,10 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         data: new Uint8Array([1, 2, 255]),
         format: 'binary',
       });
-      await until(() => texts.length === 1 && bytes.length === 1, waitMs);
+      await testTool.until(() => texts.length === 1 && bytes.length === 1, {
+        timeoutMs: waitMs,
+        intervalMs: 20,
+      });
       assert.equal(texts[0]?.data, 'started');
       testMatch.same([...(bytes[0]?.data ?? [])], [1, 2, 255]);
       await subText.stop();
@@ -230,7 +222,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       });
       await mqtt.publish(name, { data: 1 });
       await mqtt.publish(name, { data: 2 });
-      await until(() => got.length === 2, waitMs);
+      await testTool.until(() => got.length === 2, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(got, [1, 2]);
       await sub.stop();
     });
@@ -251,7 +243,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       });
       await mqtt.publish(name, { data: 1 });
       await mqtt.publish(name, { data: 2 });
-      await until(() => got.length === 2, waitMs);
+      await testTool.until(() => got.length === 2, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(got, [1, 2]);
       assert.equal(signals[0]?.aborted, true);
       await sub.stop();
@@ -274,7 +266,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         },
       });
       await mqtt.publish(request, { data: 4, qos: 1 });
-      await until(() => replies.length === 1, waitMs);
+      await testTool.until(() => replies.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(finished, [true]);
       assert.equal(replies[0]?.data, 40);
       await replySub?.stop();
@@ -299,12 +291,12 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       });
       const otherSub = await mqtt.subscribe<number>({ filters: other, handler: collect(others) });
       await mqtt.publish(name, { data: 1, qos: 1 });
-      await until(() => finished.length === 1, waitMs);
+      await testTool.until(() => finished.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(finished, [true]);
       // The connection goes on reading, and the stopped subscription gets nothing more.
       await mqtt.publish(name, { data: 2, qos: 1 });
       await mqtt.publish(other, { data: 3, qos: 1 });
-      await until(() => others.length === 1, waitMs);
+      await testTool.until(() => others.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(got, [1]);
       // A second stop, from outside, is a no-op.
       await sub.stop();
@@ -322,7 +314,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         format: 'text',
         handler: collect(first),
       });
-      await until(() => first.length === 1, waitMs);
+      await testTool.until(() => first.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.like(first[0], { data: 'debug', isRetained: true });
       await subFirst.stop();
       await mqtt.clearRetained(name);
@@ -333,7 +325,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         handler: collect(later),
       });
       await mqtt.publish(name, { data: 'live', format: 'text' });
-      await until(() => later.length === 1, waitMs);
+      await testTool.until(() => later.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(
         later.map((m) => m.data),
         ['live'],
@@ -404,9 +396,9 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
         },
       });
       await mqtt.publish(name, { data: 1, qos: 1 });
-      await until(() => finished.length === 1, waitMs);
+      await testTool.until(() => finished.length === 1, { timeoutMs: waitMs, intervalMs: 20 });
       await mqtt.publish(name, { data: 2, qos: 1 });
-      await until(() => finished.length === 2, waitMs);
+      await testTool.until(() => finished.length === 2, { timeoutMs: waitMs, intervalMs: 20 });
       testMatch.same(finished, ['drained false', 'closed false']);
       assert.equal(mqtt.isConnected, false);
     });
