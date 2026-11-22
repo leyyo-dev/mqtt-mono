@@ -2,6 +2,7 @@ import {
   closing,
   type Connection,
   connections,
+  containerOf,
   healthChecks,
   Injectable,
   lazyRef,
@@ -72,9 +73,11 @@ export class MqttHost {
       ),
     );
     this._registerChecks();
-    mqttPublishers.declare();
+    // The handlers of the application this host runs in, not every class of the process.
+    const container = containerOf(this);
+    mqttPublishers.declare(container);
     if (!tasks.isTask) {
-      await mqttSubscribers.mount();
+      await mqttSubscribers.mount({ container });
     }
   }
 

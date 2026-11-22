@@ -3,6 +3,7 @@ import {
   builtin,
   compileHandler,
   connections,
+  container as globalContainer,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -143,7 +144,10 @@ export const OnTopic = onTopicDef.factory(
 
 /** Options of `mqttSubscribers.mount`. */
 export interface MqttSubscriberMountOptions extends CompileOptions {
-  /** The subscriber classes; every `@MqttSubscriber` class by default. */
+  /**
+   * The subscriber classes; by default every `@MqttSubscriber` class of `container` (the global one by
+   * default), so an application with its own `classes` mounts only its own.
+   */
   readonly subscribers?: readonly AnyClass[];
 }
 
@@ -175,7 +179,12 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   private readonly _waiting: WaitingSubscriber[] = [];
 
   async mount(options: MqttSubscriberMountOptions = {}): Promise<void> {
-    const { subscribers = registry.classesBy(subscriberDef), ...compile } = options;
+    const {
+      container = globalContainer,
+      subscribers = container.classesBy(subscriberDef),
+      ...given
+    } = options;
+    const compile = { ...given, container };
     for (const cls of subscribers) {
       this._subscriptions.push(...(await this._subscribe(cls, compile)));
     }

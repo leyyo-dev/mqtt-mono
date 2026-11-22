@@ -1,6 +1,7 @@
 import {
   builtin,
   connections,
+  container as globalContainer,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -9,6 +10,7 @@ import {
   registry,
   stereotypes,
   type AnyClass,
+  type Container,
   type IoOptions,
   type MessagingTarget,
   type UniversalDecorator,
@@ -137,14 +139,16 @@ export interface MqttPublisherPool {
    * Declares the topic (template) of every `@PublishTopic` method to its connection, so the
    * central application learns of the publishers at start. `MqttHost` calls it at bootstrap, after
    * the connections open.
+   * Only the `@MqttPublisher` classes of `container` (the global one by default) are declared, so an
+   * application with its own `classes` declares only its own.
    * @throws {DeveloperError} `leyyo.mqtt.not-found`, `leyyo.core.messaging.not-allowed`.
    */
-  declare(): void;
+  declare(container?: Container): void;
 }
 
 class MqttPublisherPoolImpl implements MqttPublisherPool {
-  declare(): void {
-    for (const cls of registry.classesBy(publisherDef)) {
+  declare(container: Container = globalContainer): void {
+    for (const cls of container.classesBy(publisherDef)) {
       const [host] = registry.decoratorsOf(cls, { def: publisherDef });
       const mqtt = mqtts.get((host?.options as MqttPublisherOptions | undefined)?.mqtt);
       // The class publishes to the connection (`usedBy` of /infra/ready).
