@@ -44,7 +44,7 @@ acknowledged once its handlers ran. Each workspace versions on its own.
 | aws       | `workspaces/aws`   | `@leyyo/mqtt-aws`   | the AWS IoT Core driver, on aws-crt (X.509, SigV4, authorizers)   |
 
 Planned packages are in `workspaces.md`, the decisions in `docs/decisions.md`, later phases in
-`docs/todo.md`.
+`docs/todo.md` of leyyo/common-mono.
 
 ## Commands
 
