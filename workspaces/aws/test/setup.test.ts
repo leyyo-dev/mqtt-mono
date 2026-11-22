@@ -30,8 +30,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('[3.1] setup', () => {
-  test('[3.1.1] the client does not exist before connecting; it always has properties', () => {
+describe('setup', () => {
+  test('[mqtt-t38] the client does not exist before connecting; it always has properties', () => {
     const mqtt = MqttAws.create('early').configure({ endpoint: ENDPOINT }).attach();
     assert.equal(mqtt.isConnected, false);
     assert.equal(mqtt.hasProperties, true);
@@ -41,7 +41,7 @@ describe('[3.1] setup', () => {
     );
   });
 
-  test('[3.1.2] connecting without MQTT_AWS_ENDPOINT in the config fails on the config', async () => {
+  test('[mqtt-t39] connecting without MQTT_AWS_ENDPOINT in the config fails on the config', async () => {
     mqttTesting.loadConfig({});
     await assert.rejects(
       MqttAws.create().configure(MQTT_AWS_CONFIG).attach().connect(),
@@ -49,7 +49,7 @@ describe('[3.1] setup', () => {
     );
   });
 
-  test('[3.1.3] a certificate without its key is a developer error', async () => {
+  test('[mqtt-t40] a certificate without its key is a developer error', async () => {
     mqttTesting.loadConfig({ MQTT_AWS_ENDPOINT: ENDPOINT, MQTT_AWS_CERT_PATH: 'c.pem' });
     await assert.rejects(
       MqttAws.create().configure(MQTT_AWS_CONFIG).attach().connect(),
@@ -57,7 +57,7 @@ describe('[3.1] setup', () => {
     );
   });
 
-  test('[3.1.4] fails when the first attempt fails', async () => {
+  test('[mqtt-t41] fails when the first attempt fails', async () => {
     const mqtt = MqttAws.create('refused')
       .configure({ endpoint: '127.0.0.1', port: 1, auth: 'none' })
       .native({ disableMetrics: true })
@@ -66,25 +66,25 @@ describe('[3.1] setup', () => {
     assert.equal(mqtt.isConnected, false);
   });
 
-  test('[3.1.5] closing a connection that never opened does nothing', async () => {
+  test('[mqtt-t42] closing a connection that never opened does nothing', async () => {
     const mqtt = MqttAws.create('idle').configure({ endpoint: ENDPOINT }).attach();
     await assert.doesNotReject(mqtt.close());
   });
 
-  test('[3.1.6] an attached AWS IoT connection is an `mqtt:aws`', () => {
+  test('[mqtt-t43] an attached AWS IoT connection is an `mqtt:aws`', () => {
     const mqtt = MqttAws.create('typed').configure({ endpoint: ENDPOINT }).attach();
     assert.equal(stereotypes.of(mqtt)?.kind, 'mqtt');
     assert.equal(stereotypes.of(mqtt)?.sub, 'aws');
   });
 
-  test('[3.1.7] the auth x509 without a certificate is a developer error', async () => {
+  test('[mqtt-t44] the auth x509 without a certificate is a developer error', async () => {
     const mqtt = MqttAws.create('no-cert').configure({ endpoint: ENDPOINT, auth: 'x509' }).attach();
     await assert.rejects(mqtt.connect(), testMatch.error({ code: 'leyyo.mqtt.aws.missing-key' }));
   });
 });
 
-describe('[3.2] config', () => {
-  test('[3.2.1] the main connection reads MQTT_AWS_*, another name MQTT_AWS_<NAME>_*', () => {
+describe('config', () => {
+  test('[mqtt-t45] the main connection reads MQTT_AWS_*, another name MQTT_AWS_<NAME>_*', () => {
     vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
     vi.stubEnv('MQTT_AWS_CLIENT_ID', 'thing-1');
     vi.stubEnv('MQTT_AWS_CERT_PATH', 'cert.pem');
@@ -111,7 +111,7 @@ describe('[3.2] config', () => {
     assert.equal(things.$leyyo.options().clientId, undefined);
   });
 
-  test('[3.2.2] AWS_REGION, the variable of the AWS SDK, is the alias of MQTT_AWS_REGION', () => {
+  test('[mqtt-t46] AWS_REGION, the variable of the AWS SDK, is the alias of MQTT_AWS_REGION', () => {
     vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
     vi.stubEnv('AWS_REGION', 'eu-west-1');
     const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
@@ -119,7 +119,7 @@ describe('[3.2] config', () => {
     assert.equal(main.$leyyo.options().region, 'eu-west-1');
   });
 
-  test('[3.2.3] an auth other than x509, sigv4 or none fails on the config', () => {
+  test('[mqtt-t47] an auth other than x509, sigv4 or none fails on the config', () => {
     vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
     vi.stubEnv('MQTT_AWS_AUTH', 'basic');
     const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
@@ -127,7 +127,7 @@ describe('[3.2] config', () => {
     assert.throws(() => main.$leyyo.options(), ConfigLoadError);
   });
 
-  test('[3.2.4] MQTT_AWS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
+  test('[mqtt-t48] MQTT_AWS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
     vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
     vi.stubEnv('MQTT_AWS_TRUSTED_ENDPOINT', ENDPOINT);
     vi.stubEnv('MQTT_AWS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
@@ -139,8 +139,8 @@ describe('[3.2] config', () => {
   });
 });
 
-describe('[3.3] setup methods', () => {
-  test('[3.3.1] .configure(...) is required and called once', () => {
+describe('setup methods', () => {
+  test('[mqtt-t49] .configure(...) is required and called once', () => {
     assert.equal(
       mqttTesting.codeOf(() => MqttAws.create('bare').attach()),
       'leyyo.mqtt.missing-options',
@@ -152,7 +152,7 @@ describe('[3.3] setup methods', () => {
     );
   });
 
-  test('[3.3.2] .native(...) is optional and called once', () => {
+  test('[mqtt-t50] .native(...) is optional and called once', () => {
     const setup = MqttAws.create('lib').native({ disableMetrics: true });
     assert.equal(
       mqttTesting.codeOf(() => setup.native({})),
@@ -163,8 +163,8 @@ describe('[3.3] setup methods', () => {
   });
 });
 
-describe('[3.4] sealed fields', () => {
-  test('[3.4.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[mqtt-t51] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(MqttAwsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -185,8 +185,8 @@ describe('[3.4] sealed fields', () => {
   });
 });
 
-describe('[3.5] refusals and timeouts', () => {
-  test('[3.5.1] a PUBACK or SUBACK refused for a quota is MqttQuotaError, an operation timeout of aws-crt MqttTimeoutError; neither marks the connection down', async () => {
+describe('refusals and timeouts', () => {
+  test('[mqtt-t52] a PUBACK or SUBACK refused for a quota is MqttQuotaError, an operation timeout of aws-crt MqttTimeoutError; neither marks the connection down', async () => {
     const mqtt = MqttAws.create('limits').configure({ endpoint: ENDPOINT }).attach();
     let reasonCode = 0x97;
     const inner = mqtt as unknown as {
@@ -234,8 +234,8 @@ describe('[3.5] refusals and timeouts', () => {
   });
 });
 
-describe('[3.6] the health check', () => {
-  test('[3.6.1] the health check unsubscribes from a filter no subscriber has and waits for the UNSUBACK', async () => {
+describe('the health check', () => {
+  test('[mqtt-t53] the health check unsubscribes from a filter no subscriber has and waits for the UNSUBACK', async () => {
     const mqtt = MqttAws.create('pinged').configure({ endpoint: ENDPOINT }).attach();
     const packets: { topicFilters: string[] }[] = [];
     const inner = mqtt as unknown as { _client: unknown; _isConnected: boolean };
@@ -257,8 +257,8 @@ describe('[3.6] the health check', () => {
   });
 });
 
-describe('[3.7] failures of the client itself', () => {
-  test("[3.7.1] an error event of aws-crt is logged from the client's creation on, never thrown", async () => {
+describe('failures of the client itself', () => {
+  test("[mqtt-t54] an error event of aws-crt is logged from the client's creation on, never thrown", async () => {
     const seen: number[] = [];
     const start = vi.spyOn(mqtt5.Mqtt5Client.prototype, 'start').mockImplementation(function (
       this: mqtt5.Mqtt5Client,

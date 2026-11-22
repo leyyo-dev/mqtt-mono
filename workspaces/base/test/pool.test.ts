@@ -9,8 +9,8 @@ afterEach(() => {
   mqtts.$testReset();
 });
 
-describe('[3.1] pool', () => {
-  test('[3.1.1] finds an attached connection by its name, `main` without one', () => {
+describe('pool', () => {
+  test('[mqtt-t129] finds an attached connection by its name, `main` without one', () => {
     const main = MqttMemory.create().configure({}).attach();
     const events = MqttMemory.create('events').configure({}).attach();
     assert.equal(main.name, 'main');
@@ -23,8 +23,8 @@ describe('[3.1] pool', () => {
   });
 });
 
-describe('[3.2] setup', () => {
-  test('[3.2.1] each setup method is called once', () => {
+describe('setup', () => {
+  test('[mqtt-t130] each setup method is called once', () => {
     const setup = MqttMemory.create('a').configure({ prefix: 'dev' });
     assert.equal(
       mqttTesting.codeOf(() => setup.configure({ prefix: 'prod' })),
@@ -32,21 +32,21 @@ describe('[3.2] setup', () => {
     );
   });
 
-  test('[3.2.2] checks the prefix', () => {
+  test('[mqtt-t131] checks the prefix', () => {
     assert.equal(
       mqttTesting.codeOf(() => MqttMemory.create('b').configure({ prefix: 'a/b' }).attach()),
       'leyyo.mqtt.invalid-prefix',
     );
   });
 
-  test('[3.2.4] the memory connection has no config: a config source is refused', () => {
+  test('[mqtt-t132] the memory connection has no config: a config source is refused', () => {
     assert.equal(
       mqttTesting.codeOf(() => MqttMemory.create('conf').configure('leyyo.mqtt.Nothing').attach()),
       'leyyo.mqtt.no-config',
     );
   });
 
-  test('[3.2.5] create() and create("main") are the same name', () => {
+  test('[mqtt-t133] create() and create("main") are the same name', () => {
     MqttMemory.create().configure({}).attach();
     assert.equal(
       mqttTesting.codeOf(() => MqttMemory.create('main').configure({}).attach()),
@@ -54,7 +54,7 @@ describe('[3.2] setup', () => {
     );
   });
 
-  test('[3.2.6] $leyyo.build() makes a connection outside the pool, and the start goes on', async () => {
+  test('[mqtt-t134] $leyyo.build() makes a connection outside the pool, and the start goes on', async () => {
     const own = MqttMemory.create('owned').configure({}).$leyyo.build();
     assert.equal(own.name, 'owned');
     assert.equal(mqtts.find('owned'), undefined);
@@ -62,16 +62,16 @@ describe('[3.2] setup', () => {
   });
 });
 
-describe('[3.3] host', () => {
-  test('[3.3.2] a setup left without attach() is attached at the bootstrap', async () => {
+describe('host', () => {
+  test('[mqtt-t135] a setup left without attach() is attached at the bootstrap', async () => {
     MqttMemory.create('later').configure({});
     await new MqttHost().connect();
     assert.equal(mqtts.get('later').name, 'later');
   });
 });
 
-describe('[3.4] stereotype', () => {
-  test('[3.4.1] an attached connection is an `mqtt` with its driver as the sub-kind', () => {
+describe('stereotype', () => {
+  test('[mqtt-t136] an attached connection is an `mqtt` with its driver as the sub-kind', () => {
     const main = MqttMemory.create('main').configure({}).attach();
     assert.equal(stereotypes.of(main)?.kind, 'mqtt');
     assert.equal(stereotypes.of(main)?.sub, 'memory');

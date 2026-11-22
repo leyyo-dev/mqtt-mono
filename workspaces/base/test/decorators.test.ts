@@ -9,6 +9,7 @@ import {
   Input,
   logger,
   messaging,
+  Output,
   stereotypes,
   ValidationError,
   type HandlerContext,
@@ -46,6 +47,7 @@ const kinds: (string | undefined)[] = [];
 class TelemetrySubscriber {
   @OnTopic('devices/+/telemetry')
   @Input(Telemetry)
+  @Output('undefined')
   received(data: Telemetry, ctx: HandlerContext): Promise<void> {
     got.push({ data, message: ctx.get(MQTT_MESSAGE), correlationId: asl.correlationId });
     kinds.push(asl.kind);
@@ -53,7 +55,9 @@ class TelemetrySubscriber {
   }
 
   @OnTopic(['alerts/#'], { qos: 0, format: 'text' })
-  alert(data: unknown, ctx: HandlerContext): Promise<void> {
+  @Input('leyyo.core.PlainText')
+  @Output('undefined')
+  alert(data: string, ctx: HandlerContext): Promise<void> {
     seen.push({
       data,
       destination: messaging.destination,
@@ -112,8 +116,8 @@ afterEach(async () => {
   seen.length = 0;
 });
 
-describe('[7.1] subscriber', () => {
-  test('[7.1.1] handles a message with its input, message and correlation id', async () => {
+describe('subscriber', () => {
+  test('[mqtt-t76] handles a message with its input, message and correlation id', async () => {
     const mqtt = await open();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
     await asl.run(
@@ -131,7 +135,7 @@ describe('[7.1] subscriber', () => {
     assert.equal(got[0].correlationId, 'c-1');
   });
 
-  test('[7.1.2] one subscription per method, with its options', async () => {
+  test('[mqtt-t77] one subscription per method, with its options', async () => {
     const mqtt = await open();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
     testMatch.same(
@@ -151,7 +155,7 @@ describe('[7.1] subscriber', () => {
     ]);
   });
 
-  test('[7.1.3] data that does not pass its input is logged and dropped', async () => {
+  test('[mqtt-t78] data that does not pass its input is logged and dropped', async () => {
     const mqtt = await open();
     const lines = logger.$testCapture();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
@@ -161,12 +165,12 @@ describe('[7.1] subscriber', () => {
     assert.ok(lines.map((l) => l.message).includes('an MQTT message could not be handled'));
   });
 
-  test('[7.1.4] a subscriber class is an `mqtt-subscriber` and is injectable', () => {
+  test('[mqtt-t79] a subscriber class is an `mqtt-subscriber` and is injectable', () => {
     assert.equal(stereotypes.of(TelemetrySubscriber)?.kind, 'mqtt-subscriber');
     assert.ok(container.get(TelemetrySubscriber) instanceof TelemetrySubscriber);
   });
 
-  test('[7.1.5] a missing connection stops the mount', async () => {
+  test('[mqtt-t80] a missing connection stops the mount', async () => {
     await open();
     await assert.rejects(
       mqttSubscribers.mount({ subscribers: [ElsewhereSubscriber] }),
@@ -174,7 +178,7 @@ describe('[7.1] subscriber', () => {
     );
   });
 
-  test('[7.1.6] a filter handled by two methods of a class stops the mount', async () => {
+  test('[mqtt-t81] a filter handled by two methods of a class stops the mount', async () => {
     await open();
     await assert.rejects(
       mqttSubscribers.mount({ subscribers: [TwiceSubscriber] }),
@@ -182,7 +186,7 @@ describe('[7.1] subscriber', () => {
     );
   });
 
-  test('[7.1.7] a bad filter is refused where it is written', () => {
+  test('[mqtt-t82] a bad filter is refused where it is written', () => {
     assert.throws(
       () => {
         @MqttSubscriber()
@@ -198,7 +202,7 @@ describe('[7.1] subscriber', () => {
     );
   });
 
-  test("[7.1.8] a decorated subscriber runs in an `mqtt` call, so its writes are a caller's", async () => {
+  test("[mqtt-t83] a decorated subscriber runs in an `mqtt` call, so its writes are a caller's", async () => {
     const mqtt = await open();
     await mqttSubscribers.mount({ subscribers: [TelemetrySubscriber] });
     await mqtt.publish('devices/d1/telemetry', { data: { temperature: 21 } });
@@ -207,8 +211,8 @@ describe('[7.1] subscriber', () => {
   });
 });
 
-describe('[7.2] publisher', () => {
-  test('[7.2.1] publishes its data to the filled topic, with the QoS, version and headers', async () => {
+describe('publisher', () => {
+  test('[mqtt-t84] publishes its data to the filled topic, with the QoS, version and headers', async () => {
     const mqtt = await open();
     await container
       .get(CommandPublisher)
@@ -220,7 +224,7 @@ describe('[7.2] publisher', () => {
     assert.equal(sent.headers['tenant'], 't-1');
   });
 
-  test('[7.2.2] data that does not pass its input is not sent', async () => {
+  test('[mqtt-t85] data that does not pass its input is not sent', async () => {
     const mqtt = await open();
     await assert.rejects(
       container
@@ -231,7 +235,7 @@ describe('[7.2] publisher', () => {
     assert.equal(mqtt.native.published.size, 0);
   });
 
-  test('[7.2.3] a missing param of the topic is a developer error', async () => {
+  test('[mqtt-t86] a missing param of the topic is a developer error', async () => {
     await open();
     await assert.rejects(
       container.get(CommandPublisher).send({ action: 'reboot' }, {}),
@@ -239,11 +243,11 @@ describe('[7.2] publisher', () => {
     );
   });
 
-  test('[7.2.4] a publisher class is an `mqtt-publisher`', () => {
+  test('[mqtt-t87] a publisher class is an `mqtt-publisher`', () => {
     assert.equal(stereotypes.of(CommandPublisher)?.kind, 'mqtt-publisher');
   });
 
-  test('[7.2.5] a @PublishTopic method outside a publisher throws', () => {
+  test('[mqtt-t88] a @PublishTopic method outside a publisher throws', () => {
     assert.throws(() => publishedTopic(), DeveloperError);
   });
 });

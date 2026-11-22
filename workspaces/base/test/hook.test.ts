@@ -20,8 +20,8 @@ afterEach(() => {
   messagingHookTool.$testReset();
 });
 
-describe('[13.1] hooks (docs/hooks.md)', () => {
-  test('[13.1.1] a hook object and a transport get opened and closed', async () => {
+describe('hooks (docs/hooks.md)', () => {
+  test('[mqtt-t99] a hook object and a transport get opened and closed', async () => {
     const opened: SourceOpened[] = [];
     const closed: SourceClosed[] = [];
     const transport = testTool.transport();
@@ -54,7 +54,7 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
     testMatch.same(transport.sent[0]?.data, opened[0]);
   });
 
-  test('[13.1.2] without a hook nothing is built', async () => {
+  test('[mqtt-t100] without a hook nothing is built', async () => {
     let reads = 0;
     // A field only the hook's event reads, counting its reads.
     const probe = {
@@ -76,7 +76,7 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
     assert.ok(reads > 0);
   });
 
-  test('[13.1.5] closing a connection that never opened sends nothing', async () => {
+  test('[mqtt-t101] closing a connection that never opened sends nothing', async () => {
     const closed: SourceClosed[] = [];
     mqtts.hook({ closed: (e) => void closed.push(e) });
     const db = MqttMemory.create().configure({}).attach();
@@ -86,8 +86,8 @@ describe('[13.1] hooks (docs/hooks.md)', () => {
   });
 });
 
-describe('[13.2] endpoints', () => {
-  test('[13.2.1] a subscriber is declared at subscribe and observed at its first message; a publisher at its first publish', async () => {
+describe('endpoints', () => {
+  test('[mqtt-t102] a subscriber is declared at subscribe and observed at its first message; a publisher at its first publish', async () => {
     const declared: MessagingEndpoint[] = [];
     const observed: MessagingEndpoint[] = [];
     mqtts.hook({
@@ -165,7 +165,7 @@ describe('[13.2] endpoints', () => {
     await db.close();
   });
 
-  test('[13.2.2] a filter or a template given by its policy: readers outside it are refused, the endpoints carry the policy, never a concrete topic', async () => {
+  test('[mqtt-t103] a filter or a template given by its policy: readers outside it are refused, the endpoints carry the policy, never a concrete topic', async () => {
     const declared: MessagingEndpoint[] = [];
     const observed: MessagingEndpoint[] = [];
     mqtts.hook({
@@ -235,7 +235,7 @@ describe('[13.2] endpoints', () => {
     messagingPolicyTool.$testReset();
   });
 
-  test('[13.2.4] a command of the hub pauses a subscriber by its filter and a resume subscribes it again', async () => {
+  test('[mqtt-t104] a command of the hub pauses a subscriber by its filter and a resume subscribes it again', async () => {
     const changes: string[] = [];
     mqtts.hook({
       endpointPaused: (e) => void changes.push(`paused ${e.target} ${e.change?.reason ?? ''}`),

@@ -51,8 +51,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('[4.1] setup', () => {
-  test('[4.1.1] the client does not exist before connecting', () => {
+describe('setup', () => {
+  test('[mqtt-t149] the client does not exist before connecting', () => {
     const mqtt = MqttJs.create('early').configure({ url: 'mqtt://127.0.0.1:1' }).attach();
     assert.equal(mqtt.isConnected, false);
     assert.equal(mqtt.hasProperties, true);
@@ -62,7 +62,7 @@ describe('[4.1] setup', () => {
     );
   });
 
-  test('[4.1.2] connecting without MQTT_JS_URL in the config fails on the config', async () => {
+  test('[mqtt-t150] connecting without MQTT_JS_URL in the config fails on the config', async () => {
     mqttTesting.loadConfig();
     await assert.rejects(
       MqttJs.create().configure(MQTT_JS_CONFIG).attach().connect(),
@@ -70,7 +70,7 @@ describe('[4.1] setup', () => {
     );
   });
 
-  test('[4.1.3] reads MQTT_JS_URL, and fails when the first attempt fails', async () => {
+  test('[mqtt-t151] reads MQTT_JS_URL, and fails when the first attempt fails', async () => {
     const values: Readonly<Record<string, string>> = {
       MQTT_JS_URL: 'mqtt://127.0.0.1:1',
       MQTT_JS_PROTOCOL_VERSION: '4',
@@ -85,20 +85,20 @@ describe('[4.1] setup', () => {
     );
   });
 
-  test('[4.1.4] closing a connection that never opened does nothing', async () => {
+  test('[mqtt-t152] closing a connection that never opened does nothing', async () => {
     const mqtt = MqttJs.create('idle').configure({ url: 'mqtt://127.0.0.1:1' }).attach();
     await assert.doesNotReject(mqtt.close());
   });
 
-  test('[4.1.5] an attached MQTT.js connection is an `mqtt:js`', () => {
+  test('[mqtt-t153] an attached MQTT.js connection is an `mqtt:js`', () => {
     const mqtt = MqttJs.create('typed').configure({ url: 'mqtt://127.0.0.1:1' }).attach();
     assert.equal(stereotypes.of(mqtt)?.kind, 'mqtt');
     assert.equal(stereotypes.of(mqtt)?.sub, 'js');
   });
 });
 
-describe('[4.2] the server', () => {
-  test('[4.2.1] a refused subscription is a MqttSubscriptionRefusedError', async () => {
+describe('the server', () => {
+  test('[mqtt-t154] a refused subscription is a MqttSubscriptionRefusedError', async () => {
     const mqtt = MqttJs.create('refusing').configure({ url, protocolVersion: 4 }).attach();
     await mqtt.connect();
     onTestFinished(() => mqtt.close());
@@ -108,7 +108,7 @@ describe('[4.2] the server', () => {
     );
   });
 
-  test('[4.2.2] a message is acknowledged once its handler ran', async () => {
+  test('[mqtt-t155] a message is acknowledged once its handler ran', async () => {
     const mqtt = MqttJs.create('acking').configure({ url, protocolVersion: 4 }).attach();
     await mqtt.connect();
     onTestFinished(() => mqtt.close());
@@ -146,8 +146,8 @@ describe('[4.2] the server', () => {
   });
 });
 
-describe('[4.3] config', () => {
-  test('[4.3.1] the main connection reads MQTT_JS_*, another name MQTT_JS_<NAME>_*', () => {
+describe('config', () => {
+  test('[mqtt-t156] the main connection reads MQTT_JS_*, another name MQTT_JS_<NAME>_*', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_USERNAME', 'yelmer');
     vi.stubEnv('MQTT_JS_PASSWORD', 'secret');
@@ -173,7 +173,7 @@ describe('[4.3] config', () => {
     assert.equal(devices.$leyyo.options().username, undefined);
   });
 
-  test('[4.3.2] MQTTJS_SOCKS_PROXY, the variable of MQTT.js, is the alias of MQTT_JS_SOCKS_PROXY', () => {
+  test('[mqtt-t157] MQTTJS_SOCKS_PROXY, the variable of MQTT.js, is the alias of MQTT_JS_SOCKS_PROXY', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTTJS_SOCKS_PROXY', 'socks5://proxy:1080');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
@@ -181,7 +181,7 @@ describe('[4.3] config', () => {
     assert.equal(main.$leyyo.options().socksProxy, 'socks5://proxy:1080');
   });
 
-  test('[4.3.3] the token, the config class and an arrow returning it read the same section', () => {
+  test('[mqtt-t158] the token, the config class and an arrow returning it read the same section', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_A_URL', 'mqtt://a:1883');
     vi.stubEnv('MQTT_JS_B_URL', 'mqtt://b:1883');
@@ -197,7 +197,7 @@ describe('[4.3] config', () => {
     );
   });
 
-  test('[4.3.4] a topic prefix of the config that is not kebab-case is a developer error', () => {
+  test('[mqtt-t159] a topic prefix of the config that is not kebab-case is a developer error', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_PREFIX', 'a/b');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
@@ -208,7 +208,7 @@ describe('[4.3] config', () => {
     );
   });
 
-  test('[4.3.5] the url is a secret: it may hold a password, so it leaves the environment after the load', () => {
+  test('[mqtt-t160] the url is a secret: it may hold a password, so it leaves the environment after the load', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtts://yelmer:secret@devices:8883');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
@@ -216,7 +216,7 @@ describe('[4.3] config', () => {
     assert.equal(process.env['MQTT_JS_URL'], undefined);
   });
 
-  test('[4.3.6] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
+  test('[mqtt-t161] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
     vi.stubEnv('MQTT_JS_TRUSTED_URL', 'mqtt://trusted:1883');
     vi.stubEnv('MQTT_JS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
@@ -228,8 +228,8 @@ describe('[4.3] config', () => {
   });
 });
 
-describe('[4.4] setup methods', () => {
-  test('[4.4.1] .configure(...) is required and called once', () => {
+describe('setup methods', () => {
+  test('[mqtt-t162] .configure(...) is required and called once', () => {
     assert.equal(
       mqttTesting.codeOf(() => MqttJs.create('bare').attach()),
       'leyyo.mqtt.missing-options',
@@ -241,7 +241,7 @@ describe('[4.4] setup methods', () => {
     );
   });
 
-  test('[4.4.2] .native(...) is optional and called once', () => {
+  test('[mqtt-t163] .native(...) is optional and called once', () => {
     const setup = MqttJs.create('lib').native({ keepalive: 5 });
     assert.equal(
       mqttTesting.codeOf(() => setup.native({ keepalive: 10 })),
@@ -250,7 +250,7 @@ describe('[4.4] setup methods', () => {
     testMatch.same(setup.configure({ url }).attach().$leyyo.library, { keepalive: 5 });
   });
 
-  test('[4.4.3] the options win over .native(...), the URL over its host and port', async () => {
+  test('[mqtt-t164] the options win over .native(...), the URL over its host and port', async () => {
     const mqtt = MqttJs.create('merged')
       .configure({ url, protocolVersion: 4, clientId: 'own' })
       .native({ clientId: 'lib', host: 'elsewhere', port: 1, keepalive: 5 })
@@ -265,7 +265,7 @@ describe('[4.4] setup methods', () => {
     });
   });
 
-  test('[4.4.4] a protocol version other than 3, 4 or 5 is a developer error', async () => {
+  test('[mqtt-t165] a protocol version other than 3, 4 or 5 is a developer error', async () => {
     const mqtt = MqttJs.create('v6')
       .configure({ url, protocolVersion: 6 as 5 })
       .attach();
@@ -275,7 +275,7 @@ describe('[4.4] setup methods', () => {
     );
   });
 
-  test('[4.4.5] every field of .native(...) that the options or the URL override is warned once', async () => {
+  test('[mqtt-t166] every field of .native(...) that the options or the URL override is warned once', async () => {
     const mqtt = MqttJs.create('warned')
       .configure({ url, protocolVersion: 4, clientId: 'own' })
       .native({ clientId: 'lib', host: 'elsewhere', keepalive: 5 })
@@ -292,8 +292,8 @@ describe('[4.4] setup methods', () => {
   });
 });
 
-describe('[4.5] hooks', () => {
-  test('[4.5.1] a @Secret field given in options goes out as a digest, never in clear', async () => {
+describe('hooks', () => {
+  test('[mqtt-t167] a @Secret field given in options goes out as a digest, never in clear', async () => {
     const key = { id: 'k1', secret: 'hook-key' };
     const opened: SourceOpened[] = [];
     mqtts.hook({ opened: (e) => void opened.push(e) }, { digestKey: key });
@@ -317,8 +317,8 @@ describe('[4.5] hooks', () => {
   });
 });
 
-describe('[4.6] sealed fields', () => {
-  test('[4.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[mqtt-t168] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(MqttJsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -336,8 +336,8 @@ describe('[4.6] sealed fields', () => {
   });
 });
 
-describe('[4.7] refusals for a quota', () => {
-  test('[4.7.1] a PUBACK or SUBACK refused for a quota (0x97) is MqttQuotaError, which keeps the connection up; other refusals stay as they were', () => {
+describe('refusals for a quota', () => {
+  test('[mqtt-t169] a PUBACK or SUBACK refused for a quota (0x97) is MqttQuotaError, which keeps the connection up; other refusals stay as they were', () => {
     const js = MqttJs.create('quota').configure({ url: 'mqtt://localhost:1' }).attach();
     const inner = js as unknown as {
       _publishError(e: Error, topic: string): Error;
@@ -366,8 +366,8 @@ describe('[4.7] refusals for a quota', () => {
   });
 });
 
-describe('[4.8] the health check and refused credentials', () => {
-  test('[4.8.1] the health check unsubscribes from a filter no subscriber has and waits for the UNSUBACK', async () => {
+describe('the health check and refused credentials', () => {
+  test('[mqtt-t170] the health check unsubscribes from a filter no subscriber has and waits for the UNSUBACK', async () => {
     const js = MqttJs.create('pinged').configure({ url: 'mqtt://localhost:1' }).attach();
     const filters: unknown[] = [];
     const inner = js as unknown as { _client: unknown };
@@ -389,7 +389,7 @@ describe('[4.8] the health check and refused credentials', () => {
     assert.equal(filters[0], filters[1]);
   });
 
-  test('[4.8.2] a CONNACK that refuses the credentials or a grant is MqttAuthenticationError; other codes stay unavailable', () => {
+  test('[mqtt-t171] a CONNACK that refuses the credentials or a grant is MqttAuthenticationError; other codes stay unavailable', () => {
     const js = MqttJs.create('refused').configure({ url: 'mqtt://localhost:1' }).attach();
     const map = (e: unknown): unknown =>
       (js as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
@@ -403,8 +403,8 @@ describe('[4.8] the health check and refused credentials', () => {
   });
 });
 
-describe('[4.9] a message that cannot be handled', () => {
-  test('[4.9.1] a failed hand-over is logged and leaves the packet unacknowledged; MQTT.js takes the next one, nothing is unhandled', async () => {
+describe('a message that cannot be handled', () => {
+  test('[mqtt-t172] a failed hand-over is logged and leaves the packet unacknowledged; MQTT.js takes the next one, nothing is unhandled', async () => {
     const js = MqttJs.create('failing').configure({ url, protocolVersion: 4 }).attach();
     await js.connect();
     const inner = js as unknown as { receive(wire: object): Promise<void> };

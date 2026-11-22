@@ -106,8 +106,8 @@ afterEach(() => {
   mqtts.$testReset();
 });
 
-describe('[14.1] sessions', () => {
-  test('[14.1.1] a shutdown closes the connections without unsubscribing, so a persistent session keeps its subscriptions', async () => {
+describe('sessions', () => {
+  test('[mqtt-t137] a shutdown closes the connections without unsubscribing, so a persistent session keeps its subscriptions', async () => {
     const mqtt = CountingMemory.createCounting('persistent').configure({}).attach();
     const host = new MqttHost();
     await host.connect();
@@ -120,7 +120,7 @@ describe('[14.1] sessions', () => {
     testMatch.same(mqtt.unsubscribed, []);
   });
 
-  test('[14.1.2] a message that comes for a paused subscriber is kept and handled when it resumes', async () => {
+  test('[mqtt-t138] a message that comes for a paused subscriber is kept and handled when it resumes', async () => {
     const mqtt = CountingMemory.createCounting('paused').configure({}).attach();
     await mqtt.connect();
     const got: unknown[] = [];
@@ -143,7 +143,7 @@ describe('[14.1] sessions', () => {
     await mqtt.close();
   });
 
-  test('[14.1.3] a subscription refused after a new session is tried again until the server takes it', async () => {
+  test('[mqtt-t139] a subscription refused after a new session is tried again until the server takes it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const mqtt = RefusingMemory.createRefusing('refused').configure({}).attach();
@@ -175,7 +175,7 @@ describe('[14.1] sessions', () => {
     }
   });
 
-  test('[14.1.4] a close stops the tries of a refused subscription', async () => {
+  test('[mqtt-t140] a close stops the tries of a refused subscription', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const mqtt = RefusingMemory.createRefusing('closed').configure({}).attach();
@@ -195,7 +195,7 @@ describe('[14.1] sessions', () => {
     }
   });
 
-  test('[14.1.5] a resume the server refuses is tried again in the background until the subscriber runs', async () => {
+  test('[mqtt-t141] a resume the server refuses is tried again in the background until the subscriber runs', async () => {
     const mqtt = RefusingMemory.createRefusing('resume-retry').configure({}).attach();
     await mqtt.connect();
     const got: unknown[] = [];

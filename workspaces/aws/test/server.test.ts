@@ -11,7 +11,7 @@ const env = testTool.envOf('MQTT_AWS');
 const endpoint = env['endpoint'];
 const auth = MqttAwsAuthItems.find((a) => a === env['auth']) satisfies MqttAwsAuth | undefined;
 
-describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
+describe.skipIf(endpoint === undefined)('aws-crt on a server', () => {
   mqttSuite(2, async (prefix) => {
     const port = env['port'];
     const mqtt = MqttAws.create(prefix)
@@ -28,7 +28,7 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
     return { mqtt };
   });
 
-  describe('[2.4] reconnecting', () => {
+  describe('reconnecting', () => {
     /** A connection of its own on the server of the run. */
     function create(name: string): MqttAws {
       const port = env['port'];
@@ -44,7 +44,7 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
         .attach();
     }
 
-    test('[2.4.1] a reconnect into a new session subscribes the subscribers again', async () => {
+    test('[mqtt-t36] a reconnect into a new session subscribes the subscribers again', async () => {
       const prefix = `s${String(process.pid)}x${String(Date.now())}`;
       const mqtt = create(prefix);
       await mqtt.connect();
@@ -72,7 +72,7 @@ describe.skipIf(endpoint === undefined)('[2] aws-crt on a server', () => {
       }
     }, 30_000);
 
-    test('[2.4.2] an open while the client reconnects ends that client first', async () => {
+    test('[mqtt-t37] an open while the client reconnects ends that client first', async () => {
       const prefix = `o${String(process.pid)}x${String(Date.now())}`;
       const mqtt = create(prefix);
       await mqtt.connect();

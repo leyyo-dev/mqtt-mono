@@ -10,7 +10,7 @@ import { MqttJs } from '@leyyo/mqtt-js';
 const env = testTool.envOf('MQTT_JS');
 const url = env['url'];
 
-describe.skipIf(url === undefined)('[3] mqtt.js on a server', () => {
+describe.skipIf(url === undefined)('mqtt.js on a server', () => {
   mqttSuite(3, async (prefix) => {
     const mqtt = MqttJs.create(prefix)
       .configure({
@@ -23,8 +23,8 @@ describe.skipIf(url === undefined)('[3] mqtt.js on a server', () => {
     return { mqtt };
   });
 
-  describe('[3.4] reconnecting', () => {
-    test('[3.4.1] an open while the client reconnects ends that client first, and the subscribers listen on the new one', async () => {
+  describe('reconnecting', () => {
+    test('[mqtt-t148] an open while the client reconnects ends that client first, and the subscribers listen on the new one', async () => {
       const prefix = `r${String(process.pid)}x${String(Date.now())}`;
       const mqtt = MqttJs.create(prefix)
         .configure({

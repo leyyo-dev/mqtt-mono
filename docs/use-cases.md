@@ -40,6 +40,12 @@ export class TelemetrySubscriber {
 acknowledgement and no dead letter, and a message that is never acknowledged would block the
 session. Work that needs retries and a DLQ goes through a broker (leyyo/broker-mono).
 
+**mqtt-u10** mqtt-t155, mqtt-t76
+
+**mqtt-e173** mqtt-t108, mqtt-t109, mqtt-t126, mqtt-t127, mqtt-t172
+
+**mqtt-d174** mqtt-t80, mqtt-t81
+
 ## Persistent sessions survive a deploy
 
 **Situation.** A gateway service subscribes with a persistent session (`clean: false`), so the
@@ -64,6 +70,10 @@ MqttJs.create('devices')
 - A reconnect into a new session subscribes every subscriber again (aws-crt does not do it on its
   own); an open during a reconnect ends the old client first, so there is never a second client
   with the same client id.
+
+**mqtt-u11** mqtt-t137, mqtt-t36
+
+**mqtt-e175** mqtt-t139, mqtt-t140, mqtt-t37, mqtt-t148
 
 ## A broker inside the process
 
@@ -98,6 +108,12 @@ AedesProvider.create()
 it is something the process serves, not something it connects to, so it keeps its own setup and
 has no connection hooks.
 
+**mqtt-u12** mqtt-t28, mqtt-t29, mqtt-t73
+
+**mqtt-e176** mqtt-t32, mqtt-t34, mqtt-t35, mqtt-t71, mqtt-t75, mqtt-t90
+
+**mqtt-d177** mqtt-t30, mqtt-t72
+
 ## AWS IoT Core with X.509, SigV4 and custom authorizers (acc, todo [1])
 
 **Situation.** Devices live in AWS IoT Core. A service in EKS must connect with the pod's IAM role,
@@ -129,6 +145,12 @@ SigV4 and custom authorizers are not yet tried on an AWS account (todo [1], `acc
 Grid's MQTT broker works through `@leyyo/mqtt-js` today; a package of its own, `@leyyo/mqtt-azure`,
 is planned for when a need comes (todo [2]).
 
+**mqtt-u13** mqtt-t43, mqtt-t45
+
+**mqtt-e178** mqtt-t46, mqtt-t52, mqtt-t54
+
+**mqtt-d179** mqtt-t40, mqtt-t44, mqtt-t47
+
 ## Messages from devices are not trusted
 
 **Situation.** An MQTT message often comes from a device, not from a service of the platform. A
@@ -153,6 +175,10 @@ as personal data in `mqttCall`.
   bounded and no device id leaks into Prometheus.
 - A payload the format cannot read, or a bad `data-version`, is dropped and counted as `invalid`
   before the handler.
+
+**mqtt-u14** mqtt-t115, mqtt-t123, mqtt-t83
+
+**mqtt-e180** mqtt-t114, mqtt-t116, mqtt-t117, mqtt-t122, mqtt-t105, mqtt-t161
 
 ## Topic templates for publishers
 
@@ -184,6 +210,12 @@ export class CommandPublisher {
 - A `prefix` (`MQTT_JS_PREFIX`) adds a first segment on the wire only, so environments can share a
   server and the handlers never see it.
 
+**mqtt-u15** mqtt-t84, mqtt-t147, mqtt-t106
+
+**mqtt-e181** mqtt-t146, mqtt-t105
+
+**mqtt-d182** mqtt-t86, mqtt-t82, mqtt-t88, mqtt-t159
+
 ## Correlation id and data version as MQTT 5 user properties
 
 **Situation.** A command published by one service is handled by another; their logs must share a
@@ -208,6 +240,12 @@ await devices.publish('devices/AB12/commands', { data: { action: 'reboot' }, qos
 - On MQTT 3.1.1 (`protocolVersion: 4`) nothing travels and own headers are refused, so a team
   learns at once that its server cannot carry them.
 
+**mqtt-u16** mqtt-t76, mqtt-t112, mqtt-t111
+
+**mqtt-e183** mqtt-t107, mqtt-t116
+
+**mqtt-d184** mqtt-t113
+
 ## A time limit for every handler, and a bounded backlog
 
 **Situation.** MQTT.js handles the messages of a connection one at a time. One hung handler holds
@@ -228,6 +266,12 @@ default); past it a message is dropped and acknowledged, counted as `dropped`.
 - The same grace rule holds in broker, queue, pub/sub and MQTT (decided 2026-11-16).
 - `callTimeoutMs` (120000 by default) bounds every call, the close included, so a half-open socket
   never holds the shutdown.
+
+**mqtt-u17** mqtt-t120, mqtt-t124, mqtt-t125
+
+**mqtt-e185** mqtt-t128, mqtt-t92, mqtt-t94, mqtt-t98
+
+**mqtt-d186** mqtt-t121, mqtt-t97
 
 ## Optional connections
 
@@ -250,6 +294,10 @@ MqttJs.named('devices').configure(MQTT_JS_CONFIG).optional();
 - The ready report shows `required: false` and lists its `@MqttSubscriber` and `@MqttPublisher`
   classes in `usedBy`.
 - Only an unavailable server marks it down; a quota or a timeout fails that call only.
+
+**mqtt-u18** mqtt-t89
+
+**mqtt-e187** mqtt-t91, mqtt-t93, mqtt-t96, mqtt-t169, mqtt-t171
 
 ## Pausing subscribers from the hub, on every pod
 
@@ -274,6 +322,10 @@ hub's `mqtt.pause-reader` and `mqtt.resume-reader`, named by `service`, `pod`, `
 **Why it is shaped this way.** MQTT has no pause, so a pause unsubscribes: the server keeps nothing
 for the filter meanwhile, even in a persistent session. In a shared group the other members still
 get the messages; when every member is paused, they are lost.
+
+**mqtt-u19** mqtt-t104
+
+**mqtt-e188** mqtt-t138, mqtt-t141
 
 ## Topic policies and endpoint reports
 
@@ -306,6 +358,10 @@ await mqtt.publish(mqttTopic.fill(DeviceCommands.target, { deviceId }), {
 - A registry learns the real map of readers, writers, shared groups and QoS, by filter and
   template, never by a topic that names a device.
 
+**mqtt-u20** mqtt-t102
+
+**mqtt-d189** mqtt-t103
+
 ## Connection hooks, a memory server and the shared suite
 
 **Situation.** A platform team wants to know which MQTT connections each service opens, without
@@ -325,6 +381,31 @@ when `MQTT_JS_URL` is set.
 - Fast tests on the real subscribe, ack and context code.
 - MQTT.js and aws-crt behave the same, so switching servers keeps the behaviour.
 
+**mqtt-u21** mqtt-t99, mqtt-t132, mqtt-t167
+
+**mqtt-e190** mqtt-t100, mqtt-t101
+
+## Connection fields a change while running cannot touch
+
+**Situation.** The config of a running service changes. A new handler timeout should apply to the
+next message; a new broker URL or client id must not swap the connection under the running
+subscribers, and the URL, which may hold a password, should not stay readable in the environment.
+
+**In NestJS.** The transport options are read once at bootstrap; a change needs a restart, and the
+URL stays in `process.env` for any code to read.
+
+**What Leyyo offers.** Each driver marks its connection fields `@Sealed` (the URL, the client id,
+the endpoint, the certificates); a change while running never touches them, and the tuning fields
+(timeouts, bounds) stay open. `MQTT_JS_URL` is a secret: it leaves the environment after the load.
+
+**What it brings.**
+
+- Timeouts and bounds are tuned without a deploy.
+- A wrong value pushed while running cannot cut every pod off its broker.
+- A password in the URL is not left behind for other code or a crash dump.
+
+**mqtt-u22** mqtt-t168, mqtt-t160, mqtt-t51
+
 ## Broker over WebSocket (planned, todo [3])
 
 **Situation.** Browsers and devices behind HTTP proxies cannot open raw TCP to port 1883.
@@ -336,6 +417,8 @@ when `MQTT_JS_URL` is set.
 
 **What it would bring.** One broker for devices on TCP and browsers on WebSocket, in the same
 process and lifecycle.
+
+**mqtt-u23**
 
 ## Broker clustering on Redis (planned, todo [5])
 
@@ -351,6 +434,8 @@ and `mqemitter-redis`, on the connection of `@leyyo/cache-redis`. Today a team c
 **What it would bring.** The in-process broker scales out with the service, on the Redis it already
 runs.
 
+**mqtt-u24**
+
 ## Connections by DI token (planned, todo [8])
 
 **Situation.** `@MqttSubscriber({ mqtt })` and `@MqttPublisher({ mqtt })` take a connection by
@@ -361,6 +446,8 @@ name only.
 **What it would bring.** A library can ship subscribers bound to a connection without knowing the
 name the application gives it.
 
+**mqtt-u25**
+
 ## At parity with NestJS
 
 MQTT 3.1.1 and 5 over TCP, TLS and WebSocket, QoS 0 to 2, retained messages, shared subscriptions
@@ -370,3 +457,7 @@ formats (`format: 'text'` or `'binary'` besides JSON); health checks (`mqtt-<nam
 UNSUBSCRIBE of a topic no one has) and the metrics `mqtt_messages_published_total`,
 `mqtt_messages_received_total` and `mqtt_message_duration_seconds` come built in, where Nest needs
 `@nestjs/terminus` and `@willsoto/nestjs-prometheus` with code of its own.
+
+**mqtt-u26** mqtt-t110, mqtt-t118, mqtt-t170, mqtt-t53
+
+**mqtt-e191** mqtt-t119

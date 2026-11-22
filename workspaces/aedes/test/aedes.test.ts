@@ -10,8 +10,8 @@ afterEach(async () => {
   await testResets.$testRun();
 });
 
-describe('[2.1] the Aedes broker', () => {
-  test('[2.1.1] listens on a free port, takes TCP clients and closes', async () => {
+describe('the Aedes broker', () => {
+  test('[mqtt-t28] listens on a free port, takes TCP clients and closes', async () => {
     const broker = AedesProvider.create().broker({ port: 0, host: '127.0.0.1' }).attach();
     assert.equal(provider.get(MqttBrokerProvider), broker);
     assert.equal(stereotypes.of(broker)?.sub, 'mqtt-broker');
@@ -33,12 +33,12 @@ describe('[2.1] the Aedes broker', () => {
     await assert.doesNotReject(broker.close());
   });
 
-  test('[2.1.2] listens on 127.0.0.1 by default', () => {
+  test('[mqtt-t29] listens on 127.0.0.1 by default', () => {
     const broker = AedesProvider.create().broker({ port: 0 }).attach();
     assert.equal(broker.host, '127.0.0.1');
   });
 
-  test('[2.1.3] refuses another host without authenticate, unless anonymous clients are allowed', async () => {
+  test('[mqtt-t30] refuses another host without authenticate, unless anonymous clients are allowed', async () => {
     assert.throws(
       () => AedesProvider.create().broker({ port: 0, host: '0.0.0.0' }).attach(),
       testMatch.error({ code: 'leyyo.mqtt.unauthenticated-broker' }),
@@ -59,7 +59,7 @@ describe('[2.1] the Aedes broker', () => {
     assert.equal(anonymous.isAnonymousAllowed, true);
   });
 
-  test('[2.1.4] a server error after the start is logged, not thrown', async () => {
+  test('[mqtt-t31] a server error after the start is logged, not thrown', async () => {
     const broker = AedesProvider.create().broker({ port: 0 }).attach();
     await broker.listen();
     onTestFinished(() => broker.close());
@@ -72,7 +72,7 @@ describe('[2.1] the Aedes broker', () => {
     );
   });
 
-  test('[2.1.5] a client error is logged without the client id', () => {
+  test('[mqtt-t32] a client error is logged without the client id', () => {
     const broker = AedesProvider.create().broker({ port: 0 }).attach();
     const lines = logger.$testCapture();
     broker.native.emit('clientError', { id: 'device-ab12' }, new Error('bad packet'));
@@ -83,7 +83,7 @@ describe('[2.1] the Aedes broker', () => {
     assert.ok(!JSON.stringify(lines).includes('device-ab12'));
   });
 
-  test('[2.1.6] an error of the broker (its persistence) is logged, not thrown', () => {
+  test('[mqtt-t33] an error of the broker (its persistence) is logged, not thrown', () => {
     const broker = AedesProvider.create().broker({ port: 0 }).attach();
     const lines = logger.$testCapture();
     assert.doesNotThrow(() => broker.native.emit('error', new Error('persistence down')));
@@ -93,7 +93,7 @@ describe('[2.1] the Aedes broker', () => {
     );
   });
 
-  test('[2.1.7] a packet over maxPacketBytes closes the connection before it is buffered, also before the client is authenticated', async () => {
+  test('[mqtt-t34] a packet over maxPacketBytes closes the connection before it is buffered, also before the client is authenticated', async () => {
     let authenticated = 0;
     const broker = AedesProvider.create()
       .aedes({
@@ -130,7 +130,7 @@ describe('[2.1] the Aedes broker', () => {
     testMatch.same([authenticated, received], [0, 0]);
   });
 
-  test('[2.1.8] packets within maxPacketBytes pass, split over chunks or several in one', async () => {
+  test('[mqtt-t35] packets within maxPacketBytes pass, split over chunks or several in one', async () => {
     const broker = AedesProvider.create().broker({ port: 0, maxPacketBytes: 64 }).attach();
     const address = await broker.listen();
     onTestFinished(() => broker.close());

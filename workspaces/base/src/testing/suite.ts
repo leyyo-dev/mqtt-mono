@@ -29,8 +29,7 @@ function collect<D>(into: MqttMessage<D>[]): (message: MqttMessage<D>) => Promis
  * connection at the end, before `dispose`. On a connection without user properties (MQTT 3.1.1)
  * it checks that no header travels.
  */
-export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000): void {
-  const n = String(file);
+export function mqttSuite(_file: number, create: MqttSuiteFactory, waitMs = 5000): void {
   // The first segment of every topic of the run, unique per run.
   const domain = `t${String(process.pid)}x${String(Date.now())}`;
   const topic = (name: string): string => `${domain}/${name}`;
@@ -50,8 +49,8 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
     await target.dispose?.();
   });
 
-  describe(`[${n}.1] publish and subscribe`, () => {
-    test(`[${n}.1.1] delivers the data, and with MQTT 5 the version, headers and correlation id`, async () => {
+  describe(`publish and subscribe`, () => {
+    test(`[mqtt-t56] delivers the data, and with MQTT 5 the version, headers and correlation id`, async () => {
       const name = topic('orders/order-created');
       const got: MqttMessage<{ orderId: number }>[] = [];
       const correlations: (string | undefined)[] = [];
@@ -89,7 +88,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await sub.stop();
     });
 
-    test(`[${n}.1.2] every subscriber gets every message, in order`, async () => {
+    test(`[mqtt-t57] every subscriber gets every message, in order`, async () => {
       const a: number[] = [];
       const b: number[] = [];
       const subA = await mqtt.subscribe<number>({
@@ -120,7 +119,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await subB.stop();
     });
 
-    test(`[${n}.1.3] + matches one segment, # the rest`, async () => {
+    test(`[mqtt-t58] + matches one segment, # the rest`, async () => {
       const plus: string[] = [];
       const hash: string[] = [];
       const subPlus = await mqtt.subscribe({
@@ -152,7 +151,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await subHash.stop();
     });
 
-    test(`[${n}.1.4] writes the messaging fields with the filter, and the topic in mqttCall`, async () => {
+    test(`[mqtt-t59] writes the messaging fields with the filter, and the topic in mqttCall`, async () => {
       const seen: Record<string, unknown>[] = [];
       const sub = await mqtt.subscribe({
         filters: topic('meters/+/reading'),
@@ -182,7 +181,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await sub.stop();
     });
 
-    test(`[${n}.1.5] reads and writes text and bytes`, async () => {
+    test(`[mqtt-t60] reads and writes text and bytes`, async () => {
       const texts: MqttMessage<string>[] = [];
       const bytes: MqttMessage<Buffer>[] = [];
       const subText = await mqtt.subscribe({
@@ -210,7 +209,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await subBytes.stop();
     });
 
-    test(`[${n}.1.6] a failing handler drops its message and gets the next one`, async () => {
+    test(`[mqtt-t61] a failing handler drops its message and gets the next one`, async () => {
       const name = topic('orders/order-failed');
       const got: number[] = [];
       const sub = await mqtt.subscribe<number>({
@@ -227,7 +226,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await sub.stop();
     });
 
-    test(`[${n}.1.7] a hung handler is given up after handlerTimeoutMs and the next message comes`, async () => {
+    test(`[mqtt-t62] a hung handler is given up after handlerTimeoutMs and the next message comes`, async () => {
       const name = topic('orders/order-hung');
       const got: number[] = [];
       const signals: AbortSignal[] = [];
@@ -249,7 +248,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await sub.stop();
     });
 
-    test(`[${n}.1.8] a handler subscribes and publishes on its own connection without hanging`, async () => {
+    test(`[mqtt-t63] a handler subscribes and publishes on its own connection without hanging`, async () => {
       const request = topic('orders/order-asked');
       const reply = topic('orders/order-answered');
       const replies: MqttMessage<number>[] = [];
@@ -273,7 +272,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       await sub.stop();
     });
 
-    test(`[${n}.1.9] a handler stops its own subscription without waiting for itself`, async () => {
+    test(`[mqtt-t64] a handler stops its own subscription without waiting for itself`, async () => {
       const name = topic('orders/order-stopped');
       const other = topic('orders/order-other');
       const got: number[] = [];
@@ -304,8 +303,8 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
     });
   });
 
-  describe(`[${n}.2] retained messages`, () => {
-    test(`[${n}.2.1] a retained message reaches a later subscriber, until it is cleared`, async () => {
+  describe(`retained messages`, () => {
+    test(`[mqtt-t65] a retained message reaches a later subscriber, until it is cleared`, async () => {
       const name = topic('settings/level');
       await mqtt.publish(name, { data: 'debug', format: 'text', retain: true });
       const first: MqttMessage<string>[] = [];
@@ -334,8 +333,8 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
     });
   });
 
-  describe(`[${n}.3] checks`, () => {
-    test(`[${n}.3.1] refuses bad topics, filters, headers and a filter subscribed twice`, async () => {
+  describe(`checks`, () => {
+    test(`[mqtt-t66] refuses bad topics, filters, headers and a filter subscribed twice`, async () => {
       const handler = (): Promise<void> => Promise.resolve();
       await assert.rejects(mqtt.publish('Orders/x', { data: 1 }), DeveloperError);
       await assert.rejects(mqtt.publish('orders', { data: 1 }), DeveloperError);
@@ -367,7 +366,7 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
       }
     });
 
-    test(`[${n}.3.2] answers a ping, and fails with MqttUnavailableError once closed`, async () => {
+    test(`[mqtt-t67] answers a ping, and fails with MqttUnavailableError once closed`, async () => {
       await mqtt.ping();
       await mqtt.close();
       await assert.rejects(mqtt.ping(), MqttUnavailableError);
@@ -377,8 +376,8 @@ export function mqttSuite(file: number, create: MqttSuiteFactory, waitMs = 5000)
     });
   });
   // Last: it closes the connection of the suite.
-  describe(`[${n}.4] draining and closing from a handler`, () => {
-    test(`[${n}.4.1] a handler drains and closes its own connection without waiting for itself`, async () => {
+  describe(`draining and closing from a handler`, () => {
+    test(`[mqtt-t68] a handler drains and closes its own connection without waiting for itself`, async () => {
       const name = topic('orders/order-closing');
       const finished: string[] = [];
       await mqtt.subscribe<number>({

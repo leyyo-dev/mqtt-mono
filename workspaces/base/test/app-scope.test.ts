@@ -71,8 +71,8 @@ async function start(...classes: AnyClass[]) {
   return { mqtt, lifecycle };
 }
 
-describe('[15.1] handlers of the application', () => {
-  test('[15.1.1] subscribers and publishers loaded but not in the application are never started', async () => {
+describe('handlers of the application', () => {
+  test('[mqtt-t69] subscribers and publishers loaded but not in the application are never started', async () => {
     assert.ok(StraySubscriber.name !== '' && StrayPublisher.name !== '');
     await start(FirstSubscriber);
     testMatch.same(
@@ -81,7 +81,7 @@ describe('[15.1] handlers of the application', () => {
     );
   });
 
-  test('[15.1.2] two applications in one process do not share their subscribers', async () => {
+  test('[mqtt-t70] two applications in one process do not share their subscribers', async () => {
     const first = await start(FirstSubscriber);
     await first.mqtt.publish('scopes/first', { data: {} });
     await testTool.until(() => heard.length === 1);

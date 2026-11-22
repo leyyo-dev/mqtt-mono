@@ -3,8 +3,8 @@ import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
 import { mqttTopic } from '@leyyo/mqtt';
 
-describe('[9.1] topics and filters', () => {
-  test('[9.1.1] a topic has a kebab-case domain and segments that may hold ids', () => {
+describe('topics and filters', () => {
+  test('[mqtt-t144] a topic has a kebab-case domain and segments that may hold ids', () => {
     for (const topic of ['devices/AB12/telemetry', 'orders/order-created', 'a/1', 'x/a.b:c']) {
       assert.doesNotThrow(() => {
         mqttTopic.assertTopic(topic);
@@ -21,7 +21,7 @@ describe('[9.1] topics and filters', () => {
     }
   });
 
-  test('[9.1.2] a filter takes + for a segment and # last', () => {
+  test('[mqtt-t145] a filter takes + for a segment and # last', () => {
     for (const filter of ['devices/+/telemetry', 'alerts/#', 'a/+/+']) {
       assert.doesNotThrow(() => {
         mqttTopic.assertFilter(filter);
@@ -38,7 +38,7 @@ describe('[9.1] topics and filters', () => {
     }
   });
 
-  test('[9.1.3] matches + to one segment and # to the rest, its parent included', () => {
+  test('[mqtt-t146] matches + to one segment and # to the rest, its parent included', () => {
     assert.equal(mqttTopic.matches('devices/+/telemetry', 'devices/d1/telemetry'), true);
     assert.equal(mqttTopic.matches('devices/+/telemetry', 'devices/d1/x/telemetry'), false);
     assert.equal(mqttTopic.matches('devices/+', 'devices'), false);
@@ -47,7 +47,7 @@ describe('[9.1] topics and filters', () => {
     assert.equal(mqttTopic.matches('alerts/fire', 'alerts/fire/x'), false);
   });
 
-  test('[9.1.4] fills the params of a template', () => {
+  test('[mqtt-t147] fills the params of a template', () => {
     assert.equal(
       mqttTopic.fill('devices/{deviceId}/commands', { deviceId: 'AB12' }),
       'devices/AB12/commands',

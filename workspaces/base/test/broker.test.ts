@@ -52,15 +52,15 @@ afterEach(() => {
   calls.length = 0;
 });
 
-describe('[10.1] mqtt-broker area', () => {
-  test('[10.1.1] the hosts do nothing without a broker', async () => {
+describe('mqtt-broker area', () => {
+  test('[mqtt-t71] the hosts do nothing without a broker', async () => {
     const host = new MqttBrokerHost();
     await host.start();
     await host.stop();
     testMatch.same(calls, []);
   });
 
-  test('[10.1.2] the broker takes its options and checks the port', () => {
+  test('[mqtt-t72] the broker takes its options and checks the port', () => {
     assert.throws(
       () => FakeBrokerProvider.create().broker({ port: 70_000 }).attach(),
       testMatch.error({ code: 'leyyo.mqtt.invalid-options' }),
@@ -71,7 +71,7 @@ describe('[10.1] mqtt-broker area', () => {
     assert.equal(stereotypes.of(broker)?.kind, 'provider');
   });
 
-  test('[10.1.3] the broker listens before the connections open and closes after them', async () => {
+  test('[mqtt-t73] the broker listens before the connections open and closes after them', async () => {
     const mqtt = MqttMemory.create('main').configure({}).attach();
     const brokerHost = new MqttBrokerHost();
     const host = new MqttHost();
@@ -85,7 +85,7 @@ describe('[10.1] mqtt-broker area', () => {
     assert.equal(mqtt.isConnected, false);
   });
 
-  test('[10.1.4] the broker listens on 127.0.0.1 by default and knows loopback hosts', async () => {
+  test('[mqtt-t74] the broker listens on 127.0.0.1 by default and knows loopback hosts', async () => {
     await testResets.$testRun();
     const broker = FakeBrokerProvider.create().broker({ port: 0 }).attach();
     testMatch.same(
@@ -97,7 +97,7 @@ describe('[10.1] mqtt-broker area', () => {
     assert.equal(exposed.isLoopback, false);
   });
 
-  test('[10.1.5] the broker takes maxPacketBytes, 1 MiB by default, and checks it', async () => {
+  test('[mqtt-t75] the broker takes maxPacketBytes, 1 MiB by default, and checks it', async () => {
     await testResets.$testRun();
     assert.equal(
       FakeBrokerProvider.create().broker({ port: 0 }).attach().maxPacketBytes,

@@ -41,8 +41,8 @@ function measured(
   return { sum: calls.reduce((total, c) => total + c.value, 0), count: calls.length };
 }
 
-describe('[12.1] metrics', () => {
-  test('[12.1.1] messages are labelled by template and filter, never by the filled topic', async () => {
+describe('metrics', () => {
+  test('[mqtt-t105] messages are labelled by template and filter, never by the filled topic', async () => {
     mqttTesting.loadConfig();
     const infra = testTool.infra();
     const mqtt = MqttMemory.create('main').configure({}).attach();

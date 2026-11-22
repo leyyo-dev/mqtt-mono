@@ -4,7 +4,9 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   config,
   connections,
+  Input,
   logger,
+  Output,
   ServiceUnavailableError,
   tasks,
   testResets,
@@ -36,16 +38,18 @@ afterEach(async () => {
   await testResets.$testRun();
 });
 
-describe('[8.1] health checks', () => {
+describe('health checks', () => {
   // Last: its subscriber and publisher stay in the registry, bound to the connection `devices`.
-  test('[8.1.3] an optional connection that cannot open lets the start go on, fails fast, comes back and subscribes its subscribers', async () => {
+  test('[mqtt-t89] an optional connection that cannot open lets the start go on, fails fast, comes back and subscribes its subscribers', async () => {
     vi.useFakeTimers();
     mqttTesting.loadConfig();
     const got: unknown[] = [];
     @MqttSubscriber({ mqtt: 'devices' })
     class TelemetrySubscriber {
       @OnTopic('devices/+/telemetry')
-      received(data: unknown): Promise<void> {
+      @Input('leyyo.core.Integer')
+      @Output('undefined')
+      received(data: number): Promise<void> {
         got.push(data);
         return Promise.resolve();
       }
@@ -83,15 +87,17 @@ describe('[8.1] health checks', () => {
   });
 });
 
-describe('[8.2] tasks of leyyo run', () => {
-  // After [8.1.3]: its subscriber and publisher stay in the registry, bound to the connection `devices`.
-  test('[8.2.1] a task run opens the connection and declares the publishers but subscribes no subscriber', async () => {
+describe('tasks of leyyo run', () => {
+  // After mqtt-t89: its subscriber and publisher stay in the registry, bound to the connection `devices`.
+  test('[mqtt-t90] a task run opens the connection and declares the publishers but subscribes no subscriber', async () => {
     mqttTesting.loadConfig();
     const got: unknown[] = [];
     @MqttSubscriber({ mqtt: 'devices' })
     class AlarmSubscriber {
       @OnTopic('devices/+/alarm')
-      received(data: unknown): Promise<void> {
+      @Input('leyyo.core.Integer')
+      @Output('undefined')
+      received(data: number): Promise<void> {
         got.push(data);
         return Promise.resolve();
       }
@@ -116,9 +122,9 @@ describe('[8.2] tasks of leyyo run', () => {
   });
 });
 
-describe('[8.3] what a failed call tells of the connection', () => {
-  // After [8.2.1]: its subscribers stay in the registry, bound to the connection `devices`.
-  test('[8.3.1] a throttled or timed-out publish fails that call only; a failed ping marks the connection down', async () => {
+describe('what a failed call tells of the connection', () => {
+  // After mqtt-t90: its subscribers stay in the registry, bound to the connection `devices`.
+  test('[mqtt-t91] a throttled or timed-out publish fails that call only; a failed ping marks the connection down', async () => {
     mqttTesting.loadConfig();
     const devices = RefusingMqtt.refusing('devices').configure({}).optional().attach();
     const host = new MqttHost();
@@ -146,8 +152,8 @@ describe('[8.3] what a failed call tells of the connection', () => {
   });
 });
 
-describe('[8.4] the time limit of a call, the health check and refused grants', () => {
-  test('[8.4.1] a publish past callTimeoutMs fails with MqttTimeoutError (504); the connection stays up', async () => {
+describe('the time limit of a call, the health check and refused grants', () => {
+  test('[mqtt-t92] a publish past callTimeoutMs fails with MqttTimeoutError (504); the connection stays up', async () => {
     mqttTesting.loadConfig();
     const devices = RefusingMqtt.refusing('devices')
       .configure({ callTimeoutMs: 20 })
@@ -169,7 +175,7 @@ describe('[8.4] the time limit of a call, the health check and refused grants', 
     }
   });
 
-  test('[8.4.2] a ping the server does not answer within callTimeoutMs is MqttUnavailableError', async () => {
+  test('[mqtt-t93] a ping the server does not answer within callTimeoutMs is MqttUnavailableError', async () => {
     const mqtt = RefusingMqtt.refusing('silent').configure({ callTimeoutMs: 20 }).attach();
     await mqtt.connect();
     await mqtt.ping();
@@ -179,7 +185,7 @@ describe('[8.4] the time limit of a call, the health check and refused grants', 
     await mqtt.close();
   });
 
-  test('[8.4.3] a subscription the server takes after its subscribe timed out is unsubscribed', async () => {
+  test('[mqtt-t94] a subscription the server takes after its subscribe timed out is unsubscribed', async () => {
     const mqtt = RefusingMqtt.refusing('late').configure({ callTimeoutMs: 20 }).attach();
     await mqtt.connect();
     let open: () => void = () => undefined;
@@ -196,7 +202,7 @@ describe('[8.4] the time limit of a call, the health check and refused grants', 
     await mqtt.close();
   });
 
-  test('[8.4.4] an open past callTimeoutMs fails with MqttTimeoutError; the open that ends later leaves it open', async () => {
+  test('[mqtt-t95] an open past callTimeoutMs fails with MqttTimeoutError; the open that ends later leaves it open', async () => {
     const mqtt = RefusingMqtt.refusing('slow-open').configure({ callTimeoutMs: 20 }).attach();
     let open: () => void = () => undefined;
     mqtt.openGate = new Promise((resolve) => {
@@ -210,7 +216,7 @@ describe('[8.4] the time limit of a call, the health check and refused grants', 
     await mqtt.close();
   });
 
-  test('[8.4.5] refused credentials or grants fail the call with MqttAuthenticationError; the connection stays up', async () => {
+  test('[mqtt-t96] refused credentials or grants fail the call with MqttAuthenticationError; the connection stays up', async () => {
     mqttTesting.loadConfig();
     const devices = RefusingMqtt.refusing('devices').configure({}).optional().attach();
     const host = new MqttHost();
@@ -228,7 +234,7 @@ describe('[8.4] the time limit of a call, the health check and refused grants', 
     }
   });
 
-  test('[8.4.6] callTimeoutMs, handlerGraceMs and maxPending out of their ranges are refused', () => {
+  test('[mqtt-t97] callTimeoutMs, handlerGraceMs and maxPending out of their ranges are refused', () => {
     for (const options of [
       { callTimeoutMs: -1 },
       { callTimeoutMs: 3_600_001 },
@@ -244,7 +250,7 @@ describe('[8.4] the time limit of a call, the health check and refused grants', 
       mqtts.$testReset();
     }
   });
-  test('[8.4.7] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
+  test('[mqtt-t98] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
     const lines = logger.$testCapture();
     try {
       const mqtt = RefusingMqtt.refusing('stuck-close').configure({ callTimeoutMs: 30 }).attach();
