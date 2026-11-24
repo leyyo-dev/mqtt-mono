@@ -194,8 +194,10 @@ export interface MqttSubscribeOptions<D = unknown> {
    * subscription are handled one after the other, in the order they came; a failure is logged
    * and the message is dropped. A message with an empty payload clears a retained message (the
    * broker forwards it to the subscribers) and never reaches the handler, nor does one whose
-   * `data-version` is not a positive integer. `signal` aborts when the handler took longer than
-   * its `handlerTimeoutMs`.
+   * `data-version` is not a positive integer. `signal` aborts with `HandlerTimeoutError` when the
+   * handler took longer than its `handlerTimeoutMs`, and with `MqttUnavailableError`
+   * (`op: 'stop'`) when the subscription stops or the connection closes (not when this handler
+   * stops it or closes it itself).
    */
   readonly handler: (message: MqttMessage<D>, signal: AbortSignal) => Promise<void>;
 }
@@ -207,8 +209,9 @@ export interface MqttSubscription {
   /** The group of a shared subscription. */
   readonly group: string | undefined;
   /**
-   * Stops receiving, then waits for the messages already received. Called from its own handler it
-   * does not wait for them (they wait for that handler): it ends once the server is told, and the
+   * Stops receiving, aborts the signals of its handlers (`MqttUnavailableError`, `op: 'stop'`),
+   * then waits for the messages already received; a handler that ignores its signal is waited for
+   * up to its time limit. Called from its own handler it aborts nothing and does not wait for them (they wait for that handler): it ends once the server is told, and the
    * messages already received are still handled after the handler.
    */
   stop(): Promise<void>;
@@ -290,6 +293,11 @@ interface Running {
   turn: Turn | undefined;
   /** Ends the tries in the background after a resume that failed (`_retryResume`). */
   resuming?: AbortController | undefined;
+  /**
+   * Aborted when it stops or its connection closes (not from its own handler): the signals of its
+   * handlers abort with `MqttUnavailableError` (`op: 'stop'`), the one running and those after.
+   */
+  readonly stopping: AbortController;
 }
 
 /** One message of a subscriber being handled: what its handler's calls run inside. */
@@ -564,9 +572,11 @@ export abstract class MqttBase<
   }
 
   /**
-   * Stops the subscribers, waits for their messages, then closes the connection. The server keeps
-   * the subscriptions of a persistent session; a message that comes while closing is not
-   * acknowledged, so the server sends it again to the next session. Called from a handler, it does
+   * Stops the subscribers, aborts the signals of their handlers (`MqttUnavailableError`,
+   * `op: 'stop'`), waits for their messages, then closes the connection. The server keeps the
+   * subscriptions of a persistent session; a message that comes while closing, or whose handler
+   * failed after the close aborted it, is not acknowledged, so the server sends it again to the
+   * next session. Called from a handler, it aborts nothing of that handler's subscriber and does
    * not wait for that handler's own subscriber (that would wait for itself): the connection closes
    * while the handler still runs, and its message is not acknowledged either. The driver's close
    * of the connection is given up after `callTimeoutMs`, with a warning.
@@ -579,6 +589,12 @@ export abstract class MqttBase<
     running.forEach((r) => r.resuming?.abort());
     const isFromHandler = running.some((r) => this._isOwnTurn(r));
     this._isClosing = true;
+    // After `_isClosing`: a message whose handler this aborts is never acknowledged (`_handle`).
+    running
+      .filter((r) => !this._isOwnTurn(r))
+      .forEach((r) => {
+        this._stopTurns(r);
+      });
     const finish = (): void => {
       this._isClosing = false;
       const openedAt = this._mqttOpenedAt;
@@ -891,6 +907,7 @@ export abstract class MqttBase<
       isFullTold: false,
       held: [],
       turn: undefined,
+      stopping: new AbortController(),
     };
     // A pause of the hub that holds one of its filters: it starts paused, unknown to the server.
     const held = this._pauseOf(running);
@@ -919,6 +936,9 @@ export abstract class MqttBase<
         // until the handler's time limit (and abort it), while the message stays unacknowledged.
         const isOwn = this._isOwnTurn(running);
         running.resuming?.abort();
+        if (!isOwn && (this._paused.has(running) || this._running.has(running))) {
+          this._stopTurns(running);
+        }
         if (this._paused.delete(running)) {
           this._dropHeld(running, 'stopped');
           if (!isOwn) {
@@ -988,21 +1008,33 @@ export abstract class MqttBase<
           this._dropFull(running, filter);
           continue;
         }
-        this._enqueue(running, topic, filter, wire);
-        handled.push(running.chain);
+        handled.push(this._enqueue(running, topic, filter, wire));
       }
     }
     return Promise.all(handled).then(() => undefined);
   }
 
-  /** Puts a message at the end of a subscriber's chain, counted in `pending` until it is handled. */
-  private _enqueue(running: Running, topic: string, filter: string, wire: MqttWireIncoming): void {
+  /**
+   * Puts a message at the end of a subscriber's chain, counted in `pending` until it is handled.
+   * Resolves once it is handled, when the driver acknowledges it; never for a message whose
+   * handler a close aborted, so the server sends it again to the next session.
+   */
+  private _enqueue(
+    running: Running,
+    topic: string,
+    filter: string,
+    wire: MqttWireIncoming,
+  ): Promise<void> {
     running.pending++;
-    running.chain = running.chain
-      .then(() => this._handle(running, topic, filter, wire))
+    const handled = running.chain.then(() => this._handle(running, topic, filter, wire));
+    running.chain = handled
+      .then(() => undefined)
       .finally(() => {
         running.pending--;
       });
+    return running.chain.then(async () =>
+      (await handled) ? new Promise<void>(() => undefined) : undefined,
+    );
   }
 
   /**
@@ -1143,7 +1175,8 @@ export abstract class MqttBase<
     // What came while it paused goes first, in the order it came.
     for (const { topic, filter, wire } of running.held.splice(0)) {
       running.readers.get(filter)?.();
-      this._enqueue(running, topic, filter, wire);
+      // Acknowledged when it came (`receive`): nothing waits for it.
+      void this._enqueue(running, topic, filter, wire);
     }
     this._tellPaused(running, command, false);
     return undefined;
@@ -1277,6 +1310,16 @@ export abstract class MqttBase<
     } catch {
       // Only an abort ends the tries (a close or a new session); each failure was logged.
     }
+  }
+
+  /**
+   * Aborts the signals of a subscriber's handlers, the one running and those of the messages it
+   * holds (`MqttUnavailableError`, `op: 'stop'`), so a stop or a close does not wait for their
+   * whole time limit. Never for the subscriber whose own handler stops it or closes the
+   * connection: that handler asked for it and ends by itself.
+   */
+  private _stopTurns(running: Running): void {
+    running.stopping.abort(new MqttUnavailableError({ mqtt: this.name, op: 'stop' }));
   }
 
   /** Forgets the messages a paused subscriber kept, logged once when there were any. */
@@ -1557,21 +1600,24 @@ export abstract class MqttBase<
   /**
    * Runs the handler in an `mqtt` context, within its time limit; a failure (or a handler that took
    * too long) is logged and the message dropped. A `data-version` that is not a positive integer
-   * drops the message before the handler.
+   * drops the message before the handler. A stop or a close of its subscriber aborts the handler's
+   * signal (`stopping`); a failure after that is the stop's, not the handler's: counted `dropped`,
+   * not logged as an error. Answers whether the message is abandoned: its handler failed after a
+   * close aborted it, so it is never acknowledged and the server sends it again.
    */
   private async _handle(
     running: Running,
     topic: string,
     filter: string,
     wire: MqttWireIncoming,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (wire.payload.length === 0) {
       // An empty payload clears a retained message; it carries no data for the handler.
       log.debug('an empty MQTT message (a retained message cleared) was skipped', {
         driver: this.tech,
         filter,
       });
-      return;
+      return false;
     }
     const version = wire.headers['data-version'];
     const dataVersion = version === undefined ? 1 : Number(version);
@@ -1587,7 +1633,7 @@ export abstract class MqttBase<
         dataVersion: version.slice(0, 32),
       });
       mqttMetrics.received(this.name, filter, 'invalid');
-      return;
+      return false;
     }
     let message: MqttMessage;
     try {
@@ -1608,7 +1654,7 @@ export abstract class MqttBase<
         format: running.format,
       });
       mqttMetrics.received(this.name, filter, 'invalid');
-      return;
+      return false;
     }
     const startedAt = performance.now();
     let result: MqttReceiveResult = 'ok';
@@ -1619,6 +1665,15 @@ export abstract class MqttBase<
       running.handlerTimeoutMs ?? options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
     const graceMs = options.handlerGraceMs ?? timeLimits.graceOf(timeoutMs);
     const controller = new AbortController();
+    const { stopping } = running;
+    const onStop = (): void => {
+      controller.abort(stopping.signal.reason);
+    };
+    if (stopping.signal.aborted) {
+      onStop();
+    } else {
+      stopping.signal.addEventListener('abort', onStop, { once: true });
+    }
     const { group } = running;
     const turn: Turn = { running };
     running.turn = turn;
@@ -1656,14 +1711,21 @@ export abstract class MqttBase<
       );
       await this._timed(handled, timeoutMs, graceMs, controller, filter);
     } catch (e) {
+      if (stopping.signal.aborted) {
+        // Its subscriber stopped or the connection closes and aborted it.
+        mqttMetrics.received(this.name, filter, 'dropped');
+        return this._isClosing;
+      }
       result = 'failed';
       log.error('an MQTT message could not be handled', e, { driver: this.tech, filter });
     } finally {
+      stopping.signal.removeEventListener('abort', onStop);
       if (running.turn === turn) {
         running.turn = undefined;
       }
     }
     mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
+    return false;
   }
 
   /**

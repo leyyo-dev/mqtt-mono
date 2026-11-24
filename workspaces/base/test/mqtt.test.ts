@@ -2,7 +2,7 @@ import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { asl, config, defineAslRules, logger, messaging } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
+import { MqttUnavailableError, mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
 afterEach(() => {
@@ -659,5 +659,120 @@ describe('stopping a subscriber', () => {
     testMatch.same(events, ['other handled', 'drained false', 'closed false']);
     assert.equal(mqtt.isConnected, false);
     assert.ok(performance.now() - started < 400);
+  });
+});
+
+describe('a stop or a close aborts the handlers', () => {
+  const wireOf = (data: number, topic = 'orders/order-created'): MqttWireIncoming => ({
+    topic,
+    payload: Buffer.from(String(data)),
+    qos: 1,
+    isRetained: false,
+    isDuplicate: false,
+    headers: {},
+  });
+
+  /** A handler that records its signal and ends, rejecting, once the signal aborts. */
+  const honouring =
+    (signals: AbortSignal[]) =>
+    (_m: unknown, signal: AbortSignal): Promise<void> => {
+      signals.push(signal);
+      return new Promise<void>((_resolve, reject) => {
+        const end = (): void => {
+          reject(signal.reason as Error);
+        };
+        if (signal.aborted) {
+          end();
+        } else {
+          signal.addEventListener('abort', end, { once: true });
+        }
+      });
+    };
+
+  test("[mqtt-t192] a stop aborts the running handler and those of the messages held (MqttUnavailableError, op 'stop'); it ends at once and acknowledges them, nothing logged as failed", async () => {
+    const mqtt = await open();
+    const lines = logger.$testCapture();
+    const signals: AbortSignal[] = [];
+    const sub = await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 60_000,
+      handler: honouring(signals),
+    });
+    const received = [receive(mqtt, wireOf(1)), receive(mqtt, wireOf(2))];
+    await testTool.until(() => signals.length === 1);
+    const started = performance.now();
+    await sub.stop();
+    // Acknowledged: a stop on an open connection never holds the client.
+    await Promise.all(received);
+    assert.ok(performance.now() - started < 1000);
+    assert.equal(signals.length, 2);
+    for (const signal of signals) {
+      assert.equal(signal.aborted, true);
+      assert.ok(signal.reason instanceof MqttUnavailableError);
+      assert.equal(signal.reason.params['op'], 'stop');
+    }
+    assert.equal(
+      lines.some((l) => l.message === 'an MQTT message could not be handled'),
+      false,
+    );
+    await mqtt.close();
+  });
+
+  test('[mqtt-t193] close() aborts the running handlers of the other subscribers, not the one that closes; an aborted message is not acknowledged', async () => {
+    const mqtt = await open();
+    const others: AbortSignal[] = [];
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-placed',
+      handlerTimeoutMs: 60_000,
+      handler: honouring(others),
+    });
+    let closing: AbortSignal | undefined;
+    let closed = false;
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-closing',
+      handlerTimeoutMs: 60_000,
+      handler: async (_m, signal) => {
+        closing = signal;
+        await mqtt.close();
+        closed = true;
+      },
+    });
+    let isAcknowledged = false;
+    void receive(mqtt, wireOf(1, 'orders/order-placed')).then(() => {
+      isAcknowledged = true;
+    });
+    await testTool.until(() => others.length === 1);
+    const started = performance.now();
+    void receive(mqtt, wireOf(1, 'orders/order-closing'));
+    await testTool.until(() => closed);
+    assert.ok(performance.now() - started < 1000);
+    assert.equal(others[0]?.aborted, true);
+    assert.ok(others[0].reason instanceof MqttUnavailableError);
+    assert.equal(closing?.aborted, false);
+    await testTool.settle(20);
+    // The server sends it again to the next session.
+    assert.equal(isAcknowledged, false);
+  });
+
+  test('[mqtt-t194] a stop still waits, up to its time limit, for a handler that ignores its signal', async () => {
+    const mqtt = await open();
+    const signals: AbortSignal[] = [];
+    let finished = false;
+    const sub = await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 60_000,
+      handler: async (_m, signal) => {
+        signals.push(signal);
+        await testTool.settle(100);
+        finished = true;
+      },
+    });
+    const received = receive(mqtt, wireOf(1));
+    await testTool.until(() => signals.length === 1);
+    await sub.stop();
+    assert.equal(signals[0]?.aborted, true);
+    assert.equal(finished, true);
+    await received;
+    await mqtt.close();
   });
 });
