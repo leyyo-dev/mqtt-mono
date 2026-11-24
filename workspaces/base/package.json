@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt",
-  "version": "2.0.19",
+  "version": "2.0.20",
   "description": "The MQTT base of the Leyyo platform for Node.js: named connections, topics and filters, QoS, retained messages and shared subscriptions, the mqtt-broker area and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -10,13 +10,13 @@
     "x-be-component",
     "x-mr-child"
   ],
-  "homepage": "https://github.com/leyyonet/mqtt-mono#readme",
+  "homepage": "https://github.com/leyyo-dev/mqtt-mono#readme",
   "bugs": {
-    "url": "https://github.com/leyyonet/mqtt-mono/issues"
+    "url": "https://github.com/leyyo-dev/mqtt-mono/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/leyyonet/mqtt-mono.git",
+    "url": "git+https://github.com/leyyo-dev/mqtt-mono.git",
     "directory": "workspaces/base"
   },
   "license": "ISC",

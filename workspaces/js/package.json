@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt-js",
-  "version": "2.0.12",
+  "version": "2.0.13",
   "description": "The MQTT.js driver of the Leyyo MQTT: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket",
   "keywords": [
     "leyyo",
@@ -10,13 +10,13 @@
     "x-be-component",
     "x-mr-child"
   ],
-  "homepage": "https://github.com/leyyonet/mqtt-mono#readme",
+  "homepage": "https://github.com/leyyo-dev/mqtt-mono#readme",
   "bugs": {
-    "url": "https://github.com/leyyonet/mqtt-mono/issues"
+    "url": "https://github.com/leyyo-dev/mqtt-mono/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/leyyonet/mqtt-mono.git",
+    "url": "git+https://github.com/leyyo-dev/mqtt-mono.git",
     "directory": "workspaces/js"
   },
   "license": "ISC",
