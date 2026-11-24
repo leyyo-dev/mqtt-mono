@@ -34,6 +34,8 @@ export class TelemetrySubscriber {
 
 - At least once for real: a crash before the write means the server sends the message again.
 - A message that comes while a connection closes is not acknowledged, so the next session gets it.
+  A close aborts the signals of the running handlers (`MqttUnavailableError`, `op: 'stop'`); a
+  message whose handler fails then is not acknowledged either and comes again in the next session.
 - Messages of one subscription are handled one after the other, in order.
 
 **Why it is shaped this way.** A failed handler is still acknowledged: MQTT has no negative
@@ -42,7 +44,7 @@ session. Work that needs retries and a DLQ goes through a broker (leyyo/broker-m
 
 **mqtt-u10** mqtt-t155, mqtt-t76
 
-**mqtt-e173** mqtt-t108, mqtt-t109, mqtt-t126, mqtt-t127, mqtt-t172
+**mqtt-e173** mqtt-t108, mqtt-t109, mqtt-t126, mqtt-t127, mqtt-t172, mqtt-t193
 
 **mqtt-d174** mqtt-t80, mqtt-t81
 
@@ -256,20 +258,25 @@ devices fills the memory.
 
 **What Leyyo offers.** `handlerTimeoutMs` (60000 by default): when it passes, the handler's signal
 aborts, the subscriber waits `handlerGraceMs` (5 % of the timeout, at least 1 s), counts the
-message as failed and acknowledges it. A subscriber holds at most `maxPending` messages (1000 by
-default); past it a message is dropped and acknowledged, counted as `dropped`.
+message as failed and acknowledges it. A stop of a subscription aborts the signals of its
+handlers with `MqttUnavailableError` (`op: 'stop'`), the one running and those of the messages it
+holds, so it does not wait out the time limit; their messages are acknowledged and counted as
+`dropped`. A pause of the hub aborts nothing. A subscriber holds at most `maxPending` messages
+(1000 by default); past it a message is dropped and acknowledged, counted as `dropped`.
 
 **What it brings.**
 
 - A hung handler never stalls the client.
+- A stop is as short as the handlers allow; one that ignores its signal is still waited for up to
+  its time limit.
 - A flood degrades into counted drops instead of a crashed pod.
 - The same grace rule holds in broker, queue, pub/sub and MQTT (decided 2026-11-16).
 - `callTimeoutMs` (120000 by default) bounds every call, the close included, so a half-open socket
   never holds the shutdown.
 
-**mqtt-u17** mqtt-t120, mqtt-t124, mqtt-t125
+**mqtt-u17** mqtt-t120, mqtt-t124, mqtt-t125, mqtt-t192
 
-**mqtt-e185** mqtt-t128, mqtt-t92, mqtt-t94, mqtt-t98
+**mqtt-e185** mqtt-t128, mqtt-t92, mqtt-t94, mqtt-t98, mqtt-t194
 
 **mqtt-d186** mqtt-t121, mqtt-t97
 
