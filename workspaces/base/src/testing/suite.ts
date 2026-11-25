@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { asl, DeveloperError, messaging } from '@leyyo/core';
+import { asl, callHandler, DeveloperError, messaging } from '@leyyo/core';
 import { mqttCall, MqttUnavailableError, type MqttBase, type MqttMessage } from '@leyyo/mqtt';
 
 /** A connected MQTT connection for the suite, with how to clean up afterwards. */
@@ -160,6 +160,7 @@ export function mqttSuite(_file: number, create: MqttSuiteFactory, waitMs = 5000
           seen.push({
             system: messaging.system,
             destination: messaging.destination,
+            source: callHandler.source,
             topic: mqttCall.topic,
             qos: mqttCall.qos,
             isRetained: mqttCall.isRetained,
@@ -173,6 +174,7 @@ export function mqttSuite(_file: number, create: MqttSuiteFactory, waitMs = 5000
         {
           system: 'mqtt',
           destination: topic('meters/+/reading'),
+          source: topic('meters/+/reading'),
           topic: topic('meters/m-7/reading'),
           qos: 0,
           isRetained: false,

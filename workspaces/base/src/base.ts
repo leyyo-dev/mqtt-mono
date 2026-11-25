@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   asl,
+  callHandler,
   BaseError,
   connections,
   correlation,
@@ -1687,6 +1688,7 @@ export abstract class MqttBase<
               destination: filter,
               ...(group === undefined ? {} : { group }),
             });
+            callHandler.set('source', filter);
             mqttCall.setAll({
               topic,
               qos: wire.qos,
