@@ -14,6 +14,7 @@ import {
   type IoOptions,
   type MessagingTarget,
   type UniversalDecorator,
+  typeRecords,
 } from '@leyyo/core';
 import type { MqttQos } from './base.ts';
 import type { MqttFormat } from './mqtt-format.ts';
@@ -205,13 +206,24 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
     const template = messagingPolicyTool.nameOf(topic);
     const [input] =
       inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
-    const type = (input?.options as IoOptions | undefined)?.type;
+    const given = (input?.options as IoOptions | undefined)?.type;
+    // Without @Input the data is checked against the method's recorded input (types.json of
+    // leyyo gen), as the receiver of the same type checks it; the record is read at the first send.
+    let recorded: string | undefined | null = null;
+    const checked = (data: unknown): unknown => {
+      if (given === undefined && recorded === null) {
+        const input = typeRecords.signatureOf(cls, member)?.input;
+        recorded = input === 'void' || input === 'undefined' ? undefined : input;
+      }
+      const type = given ?? recorded ?? undefined;
+      return type === undefined ? data : parseInput(data, type);
+    };
     Object.defineProperty(proto, member, {
       value: async (data: unknown, call: PublishTopicOptions = {}): Promise<void> => {
         await mqtts.get(options.mqtt).publish(mqttTopic.fill(template, call.params), {
           ...spec,
           template: topic,
-          data: type === undefined ? data : parseInput(data, type),
+          data: checked(data),
           ...(call.headers === undefined ? {} : { headers: call.headers }),
         });
       },
