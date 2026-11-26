@@ -26,6 +26,14 @@ export interface MqttJsOptions extends MqttOptions {
   readonly keepaliveSeconds?: number | undefined;
   /** Whether the server forgets the session when the client disconnects; true by default. */
   readonly clean?: boolean | undefined;
+  /**
+   * How long the server keeps a persistent session (`clean: false`) after the connection closes,
+   * on MQTT 5 (the Session Expiry Interval of the CONNECT); one day (86 400) by default. MQTT 5
+   * ends a session without it when the connection closes, so a persistent session needs it.
+   * `properties.sessionExpiryInterval` of `.native(...)` is used when this is not set. Unused on
+   * MQTT 3.1.1 and with `clean: true`.
+   */
+  readonly sessionExpirySeconds?: number | undefined;
   /** How long the first connect may take; 30 000 by default. */
   readonly connectTimeoutMs?: number | undefined;
   /** The wait between two reconnects; 1000 by default, 0 for none. */
@@ -63,6 +71,11 @@ export class MqttJsConfig implements MqttJsOptions {
   @Field('leyyo.core.Integer | undefined') keepaliveSeconds: number | undefined;
   /** `MQTT_JS_CLEAN`: whether the server forgets the session on disconnect; true by default. */
   @Field('boolean | undefined') @Sealed() clean: boolean | undefined;
+  /**
+   * `MQTT_JS_SESSION_EXPIRY_SECONDS`: how long the server keeps a persistent session after the
+   * connection closes (MQTT 5); one day (86 400) by default. Read at every connect.
+   */
+  @Field('leyyo.core.Integer | undefined') sessionExpirySeconds: number | undefined;
   /** `MQTT_JS_CONNECT_TIMEOUT_MS`: how long the first connect may take. */
   @Field('leyyo.core.Integer | undefined') connectTimeoutMs: number | undefined;
   /** `MQTT_JS_RECONNECT_PERIOD_MS`: the wait between two reconnects, 0 for none. */

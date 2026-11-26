@@ -42,6 +42,12 @@ const log = logger.named('leyyo.mqtt.MqttJs');
 /** The options of MQTT.js that the URL gives; `.native(...)` cannot set them. */
 const URL_KEYS: readonly string[] = ['host', 'hostname', 'port', 'protocol', 'path', 'servers'];
 
+/**
+ * How long the server keeps a persistent session after the connection closes, on MQTT 5, when
+ * neither the options nor `.native(...)` say: one day.
+ */
+const SESSION_EXPIRY_SECONDS = 86_400;
+
 /** The reason code of a refused subscription in a SUBACK. */
 const REFUSED = 0x80;
 /** The reason code of a PUBACK or SUBACK refused for a quota of the server (MQTT 5). */
@@ -174,7 +180,12 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     if (isReplacing) {
       await this.disconnect();
     }
-    const client = connect(url, { protocolVersion: 5, ...library, ...given });
+    const client = connect(url, {
+      protocolVersion: 5,
+      ...library,
+      ...given,
+      ...this._sessionOf(rest, library),
+    });
     client.handleMessage = (packet, done) => {
       // Every call the handlers make runs inside this context, so `send` and the subscriptions
       // know that their acknowledgement cannot be read before the handlers end.
@@ -240,6 +251,28 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       // A new client: the server knows the subscriptions only when it kept the session.
       await this.resubscribe();
     }
+  }
+
+  /**
+   * The CONNECT properties of a persistent session on MQTT 5: without a Session Expiry Interval
+   * the server ends the session when the connection closes (MQTT 5 §3.1.2.11.2), so `clean: false`
+   * would keep nothing. The options' `sessionExpirySeconds` wins, then the interval of
+   * `.native(...)`, then one day. Nothing changes on MQTT 3.1.1 or with a clean session.
+   */
+  private _sessionOf(
+    options: Omit<MqttJsOptions, 'url'>,
+    library: IClientOptions,
+  ): Pick<IClientOptions, 'properties'> {
+    const isV5 = (options.protocolVersion ?? library.protocolVersion ?? 5) === 5;
+    const isClean = options.clean ?? library.clean ?? true;
+    if (!isV5 || isClean) {
+      return {};
+    }
+    const interval =
+      options.sessionExpirySeconds ??
+      library.properties?.sessionExpiryInterval ??
+      SESSION_EXPIRY_SECONDS;
+    return { properties: { ...library.properties, sessionExpiryInterval: interval } };
   }
 
   protected async disconnect(): Promise<void> {

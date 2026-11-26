@@ -40,7 +40,8 @@ connection (`MqttJs` of `@leyyo/mqtt-js`, `MqttAws` of `@leyyo/mqtt-aws`), each 
 `MqttBase`; `MqttHost` opens every attached connection at bootstrap and closes it at shutdown.
 At shutdown the connections close first, without unsubscribing: a persistent session (`clean:
 false`) keeps its subscriptions on the server, with the messages queued for them while the
-service is away. A message that comes while a connection closes, or whose handler the close
+service is away (on MQTT 5 for its session expiry, which the driver sends: one day by default in
+`@leyyo/mqtt-js`). A message that comes while a connection closes, or whose handler the close
 aborted and that failed then, is not acknowledged, so the server sends it again to the next
 session.
 In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the connections open and the

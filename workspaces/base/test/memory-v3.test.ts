@@ -1,4 +1,5 @@
-import { mqttSuite, MqttMemory } from '@leyyo/mqtt/testing';
+import { MqttMemory } from '@leyyo/mqtt/testing';
+import { mqttSuite } from '@leyyo/mqtt/testing/suite';
 
 // A connection without user properties, as on MQTT 3.1.1.
 mqttSuite(11, async (prefix) => {

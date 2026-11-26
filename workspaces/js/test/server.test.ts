@@ -1,7 +1,7 @@
 import { describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { mqttSuite } from '@leyyo/mqtt/testing';
+import { mqttSuite } from '@leyyo/mqtt/testing/suite';
 import { MqttJs } from '@leyyo/mqtt-js';
 
 // Runs against a real server on MQTT 5 when MQTT_JS_URL is set (e.g. `mqtt://127.0.0.1:1883` of

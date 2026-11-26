@@ -58,7 +58,8 @@ depends on how the team wrote the close.
 
 **What Leyyo offers.** At shutdown `MqttHost` closes the connections first, without unsubscribing.
 The server keeps the subscriptions of a persistent session and queues their messages for the next
-session.
+session. On MQTT 5 the session lives on after the connection closes only for its session expiry,
+which `MqttJs` sends with every persistent session: `sessionExpirySeconds`, one day by default.
 
 ```ts
 MqttJs.create('devices')
@@ -68,7 +69,8 @@ MqttJs.create('devices')
 
 **What it brings.**
 
-- Nothing published during a deploy is lost for a persistent session.
+- Nothing published during a deploy is lost for a persistent session, as long as the service is
+  back within the session expiry (one day by default on MQTT 5) and the server's queue limits hold.
 - A reconnect into a new session subscribes every subscriber again (aws-crt does not do it on its
   own); an open during a reconnect ends the old client first, so there is never a second client
   with the same client id.
@@ -378,7 +380,7 @@ seeing secrets; developers want tests without a broker.
 
 **What Leyyo offers.** `mqtts.hook(...)` sends `mqtt.opened` and `mqtt.closed` with the resolved
 options, every `@Secret()` field as an HMAC-SHA256 digest. `MqttMemory` of `@leyyo/mqtt/testing` is
-a server in memory (`{ hasProperties: false }` acts as MQTT 3.1.1), and `mqttSuite` is the
+a server in memory (`{ hasProperties: false }` acts as MQTT 3.1.1), and `mqttSuite` (of `@leyyo/mqtt/testing/suite`) is the
 behaviour every driver passes, against Aedes in the test process and against Mosquitto on MQTT 5
 when `MQTT_JS_URL` is set.
 
