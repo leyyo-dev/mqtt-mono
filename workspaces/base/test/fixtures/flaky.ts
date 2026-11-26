@@ -1,6 +1,7 @@
 // A memory MQTT connection that can fail to open, for the tests of this package.
 import {
   MqttAuthenticationError,
+  MqttUnavailableError,
   type MqttErrorClass,
   MqttQuotaError,
   MqttSetup,
@@ -10,9 +11,13 @@ import {
 } from '@leyyo/mqtt';
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 
-/** A memory MQTT connection whose open fails while `failOpen` is set. */
+/**
+ * A memory MQTT connection whose open fails while `failOpen` is set, and whose pings, publishes
+ * and subscribes fail while `isDropped` is set, like a broker cut off after it opened.
+ */
 export class FlakyMqtt extends MqttMemory {
   failOpen: Error | undefined;
+  isDropped = false;
 
   /** The setup of a flaky connection. */
   static flaky(name?: string): MqttSetup<FlakyMqtt, MqttMemoryOptions> {
@@ -25,6 +30,22 @@ export class FlakyMqtt extends MqttMemory {
 
   protected override open(): Promise<void> {
     return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  }
+
+  protected override sendPing(): Promise<void> {
+    return this.isDropped ? this._dropped('ping') : super.sendPing();
+  }
+
+  protected override send(topic: string, message: MqttWireOutgoing): Promise<void> {
+    return this.isDropped ? this._dropped('publish') : super.send(topic, message);
+  }
+
+  protected override subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
+    return this.isDropped ? this._dropped('subscribe') : super.subscribeWire(filters, id);
+  }
+
+  private _dropped(op: string): Promise<never> {
+    return Promise.reject(new MqttUnavailableError({ mqtt: this.name, op }));
   }
 }
 

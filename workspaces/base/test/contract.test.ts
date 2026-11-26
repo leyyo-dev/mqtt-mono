@@ -31,6 +31,9 @@ dataSourceContractSuite(15, {
       ? new MqttUnavailableError({ mqtt: mqtt.name, op: 'connect' })
       : undefined;
   },
+  drop: (connection, isDropped) => {
+    (connection as FlakyMqtt).isDropped = isDropped;
+  },
   infra: true,
   reset: () => {
     connections.$testReset();

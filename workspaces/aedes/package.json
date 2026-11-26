@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt-aedes",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "description": "The in-process MQTT broker of the Leyyo platform: the mqtt-broker provider on Aedes",
   "keywords": [
     "leyyo",
@@ -61,7 +61,7 @@
   "devDependencies": {
     "@leyyo/core": "^2.0.77",
     "@leyyo/mqtt": "*",
-    "@leyyo/test": "^2.0.25"
+    "@leyyo/test": "^2.0.27"
   },
   "dependencies": {
     "aedes": "^1.2.0"
