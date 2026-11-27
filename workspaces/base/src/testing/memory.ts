@@ -1,4 +1,4 @@
-import type { HookSet } from '@leyyo/core';
+import { DeveloperError, type HookSet } from '@leyyo/core';
 import {
   MqttBase,
   MqttSetup,
@@ -60,8 +60,22 @@ export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
     super('memory', name, settings, undefined, hooks);
   }
 
-  /** The published and retained messages. */
+  /**
+   * The published and retained messages.
+   * @throws {DeveloperError} `leyyo.mqtt.not-open` while the connection is not open.
+   */
   get native(): MqttMemoryState {
+    if (!this._isConnected) {
+      throw new DeveloperError(
+        'leyyo.mqtt.not-open',
+        `The memory state of MQTT ${this.name} exists once it is connected`,
+        {
+          mqtt: this.name,
+          hint: 'A memory connection opens at bootstrap unless it says eager: false (or MQTT_EAGER=false), else on its first publish; it closes at shutdown.',
+          fix: `Await mqtts.get('${this.name}').connect() before reading .native, read it after a publish, or leave the memory connection eager.`,
+        },
+      );
+    }
     return this._state;
   }
 

@@ -332,4 +332,27 @@ describe('connections opened on their first use', () => {
     const held = MqttMemory.create('held').configure({}).attach();
     assert.equal(held.$leyyo.isEager(), false);
   });
+
+  test('[mqtt-t209] the native state of a memory connection is a developer error while it is not open, before the first open and after the close', async () => {
+    config.load({ sources: [testTool.source()] });
+    const lazy = MqttMemory.create('lazy').configure({ eager: false }).attach();
+    MqttMemory.create('events').configure({}).attach();
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      assert.equal(lazy.isConnected, false);
+      assert.equal(
+        testTool.codeOf(() => lazy.native),
+        'leyyo.mqtt.not-open',
+      );
+      await lazy.publish('orders/o-1/created', { data: 1 });
+      assert.equal(lazy.native.published.size, 1);
+    } finally {
+      await host.close();
+    }
+    assert.equal(
+      testTool.codeOf(() => lazy.native),
+      'leyyo.mqtt.not-open',
+    );
+  });
 });
