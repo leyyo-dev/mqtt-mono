@@ -9,6 +9,7 @@ import {
   DeveloperError,
   lazyFqnOf,
   lazyHost,
+  lazyRecords,
   logger,
   messagingPolicyTool,
   nameOf,
@@ -21,6 +22,8 @@ import {
   type HandlerPlan,
   type LazyEntryLike,
   type LazyHost,
+  type LazyHostData,
+  type LazyRecord,
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
@@ -55,11 +58,25 @@ interface CompiledMethod {
   readonly spec: OnTopicSpec;
 }
 
-/** A subscriber declared with `mqttSubscribers.lazy`, its class loaded on its first message. */
+/**
+ * A lazy subscriber, its class loaded on its first message: declared with `mqttSubscribers.lazy`,
+ * or a class of `@Lazy()` known from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`).
+ */
 interface LazySubscriber {
   readonly options: MqttLazySubscriberOptions;
   /** What the loaded class runs: the plan of each declared filter. */
   readonly host: LazyHost<ReadonlyMap<string, HandlerPlan>>;
+  /**
+   * Known from its record: its class keeps the declaration (`@MqttSubscriber`, `@OnTopic`),
+   * compared with the record when it loads; one of `mqttSubscribers.lazy` declares nothing on its
+   * class.
+   */
+  readonly isRecorded: boolean;
+  /**
+   * The `@OnTopic` methods of a recorded subscriber, as its record gives them: one subscription
+   * each, with its own options, as a decorated class subscribes them.
+   */
+  readonly specs?: readonly OnTopicSpec[];
   /** The compile options of `prepare`, which the load of the class uses. */
   compile: CompileOptions;
 }
@@ -169,20 +186,28 @@ export const MqttSubscriber = subscriberDef.factory((options?: MqttSubscriberOpt
   subscriberDef.decorate(options),
 );
 
+/** What `@OnTopic` keeps of its arguments; the record of a lazy subscriber is read with it too. */
+const onTopicSpecOf = (
+  filters: MessagingTarget | readonly MessagingTarget[],
+  options: OnTopicOptions = {},
+): OnTopicSpec => ({
+  ...options,
+  filters: Array.isArray(filters)
+    ? [...(filters as readonly MessagingTarget[])]
+    : [filters as MessagingTarget],
+});
+
 /**
  * A method of an `@MqttSubscriber` that handles the messages of filters (`devices/+/telemetry`,
  * `alerts/#`). The data goes through `@Input` first; data that does not pass it is logged and
  * dropped. A filter may be given by its policy (`MessagingPolicy` of `@leyyo/core`, its `target`
  * the filter): `@OnTopic(DeviceTelemetry)`; a service outside its readers is refused at bootstrap.
+ * Its arguments are kept as written (`lazyRecords.keepArgs`), so the record of a `@Lazy()`
+ * subscriber compares with them.
  */
 export const OnTopic = onTopicDef.factory(
-  (filters: MessagingTarget | readonly MessagingTarget[], options: OnTopicOptions = {}) =>
-    onTopicDef.decorate({
-      ...options,
-      filters: Array.isArray(filters)
-        ? [...(filters as readonly MessagingTarget[])]
-        : [filters as MessagingTarget],
-    }),
+  (...args: [filters: MessagingTarget | readonly MessagingTarget[], options?: OnTopicOptions]) =>
+    onTopicDef.decorate(lazyRecords.keepArgs(onTopicSpecOf(...args), args)),
 );
 
 /** Options of `mqttSubscribers.mount`. */
@@ -206,7 +231,17 @@ export interface MqttSubscriberPool {
    * `leyyo.core.connections.inbound-on-outbound` for a subscriber of an outbound driver, and the
    * checks of `compileHandler`; for a lazy subscriber `leyyo.mqtt.lazy-without-unit` when no unit
    * lists its FQN, and `leyyo.mqtt.lazy-declared-twice` for its class imported before the start
-   * with options on `@MqttSubscriber` or `@OnTopic`.
+   * with options on `@MqttSubscriber` or `@OnTopic`; `leyyo.mqtt.duplicate-subscriber` for a
+   * record that `mqttSubscribers.lazy` declares too, `leyyo.mqtt.no-filters` for a record without a
+   * filter, and the checks of a filter.
+   *
+   * A class of `@Lazy()` with a record (`lazyRecords.of('mqtt-subscriber')`, registered by
+   * `src/leyyo.lazy.gen.ts`) subscribes from the record, importing nothing, one subscription per
+   * `@OnTopic` method with its options as a decorated class does, and loads on its first message;
+   * its class is compared with the record then (`lazyRecords.verify`: a stale record is a developer
+   * warning, and a message of a recorded filter its class no longer handles fails like any handler
+   * failure). Such a class loaded at start anyway is mounted as an eager subscriber, from its class,
+   * and compared with its record there.
    */
   prepare(options?: MqttSubscriberMountOptions): void;
   /**
@@ -318,7 +353,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         },
       );
     }
-    this._lazy.set(fqn, { options, host, compile: {} });
+    this._lazy.set(fqn, { options, host, isRecorded: false, compile: {} });
   }
 
   prepare(options: MqttSubscriberMountOptions = {}): void {
@@ -330,15 +365,42 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     const compile = { ...given, container };
     this._isPrepared = true;
     const entries: PreparedSubscriber[] = [];
+    const records = new Map<string, LazyRecord>();
+    for (const record of lazyRecords.of('mqtt-subscriber')) {
+      if (this._lazy.get(record.fqn)?.isRecorded === false) {
+        throw setupError(
+          'leyyo.mqtt.duplicate-subscriber',
+          `The subscriber ${record.fqn} is marked @Lazy() and declared with mqttSubscribers.lazy as well`,
+          {
+            subscriber: record.fqn,
+            file: record.file,
+            hint: 'A subscriber is known by its FQN and subscribes once, so it has one declaration: the record leyyo gen wrote of its @Lazy() class, or mqttSubscribers.lazy.',
+            fix: `Keep @Lazy() on the class and remove mqttSubscribers.lazy('${record.fqn}', { ... }), or the other way round.`,
+          },
+        );
+      }
+      records.set(record.fqn, record);
+    }
     for (const cls of subscribers) {
       const fqn = nameOf(cls);
-      if (this._lazy.has(fqn)) {
+      const declared = this._lazy.get(fqn);
+      if (declared !== undefined && !declared.isRecorded) {
         // A lazy subscriber's class imported before the start (by other code): its declaration is
         // still the lazy one, and the class may declare nothing.
         this._checkLazyClass(cls, fqn);
         continue;
       }
+      if (records.delete(fqn)) {
+        // A class of `@Lazy()` loaded at start (core warns of it, unless `LEYYO_LAZY=off`) is
+        // mounted as an eager one, from its class; its record is only compared with the class.
+        this._lazy.delete(fqn);
+        lazyRecords.verify(fqn, this._recordDataOf(cls));
+      }
       entries.push(this._compile(cls, compile));
+    }
+    // The classes of `@Lazy()` not loaded: subscribed from their records, importing nothing.
+    for (const record of records.values()) {
+      this._lazy.set(record.fqn, this._fromRecord(record));
     }
     for (const [fqn, declared] of this._lazy) {
       declared.host.check();
@@ -477,26 +539,35 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     const { mqtt: name, filters, ...rest } = declared.options;
     const mqtt = mqtts.get(name);
     const container = declared.compile.container;
+    const handler = async (message: MqttMessage): Promise<void> => {
+      const plans = await host.load(container === undefined ? {} : { container });
+      const plan = plans.get(message.filter);
+      if (plan === undefined) {
+        // Only for a stale record: a filter it subscribed that its class no longer handles. The
+        // message fails like any handler failure instead of passing unhandled.
+        throw new DeveloperError(
+          'leyyo.mqtt.lazy-filters-mismatch',
+          `The class of the lazy subscriber ${fqn} handles no ${message.filter}`,
+          {
+            subscriber: fqn,
+            filter: message.filter,
+            hint: 'The subscriber subscribed at start to the filters of its record; its class, loaded since, has no @OnTopic method of this one, so leyyo gen was not run after the class changed.',
+            fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again.',
+          },
+        );
+      }
+      await this._handle(plan, message);
+    };
+    // A recorded subscriber subscribes each method with its own options, as a decorated class.
+    const specs = declared.specs ?? [{ ...rest, filters }];
     return {
       name: fqn,
       connection: mqtt.name,
-      methods: [
-        {
-          name: fqn,
-          connection: mqtt.name,
-          options: {
-            ...rest,
-            filters,
-            handler: async (message) => {
-              const plans = await host.load(container === undefined ? {} : { container });
-              const plan = plans.get(message.filter);
-              if (plan !== undefined) {
-                await this._handle(plan, message);
-              }
-            },
-          },
-        },
-      ],
+      methods: specs.map((spec) => ({
+        name: fqn,
+        connection: mqtt.name,
+        options: { ...spec, handler },
+      })),
     };
   }
 
@@ -568,12 +639,20 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         },
       );
     }
-    this._checkLazyClass(cls, fqn);
+    if (declared.isRecorded) {
+      // The class keeps the declaration: compared with its record, a stale one is a warning.
+      lazyRecords.verify(fqn, this._recordDataOf(cls));
+    } else {
+      this._checkLazyClass(cls, fqn);
+    }
     const plans = new Map<string, HandlerPlan>();
     for (const { plan, spec } of this._compileMethods(cls, declared.compile)) {
       for (const target of spec.filters) {
         plans.set(messagingPolicyTool.nameOf(target), plan);
       }
+    }
+    if (declared.isRecorded) {
+      return plans;
     }
     const filters = declared.options.filters.map((f) => messagingPolicyTool.nameOf(f));
     const unhandled = filters.filter((f) => !plans.has(f));
@@ -592,6 +671,55 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       );
     }
     return plans;
+  }
+
+  /**
+   * A lazy subscriber from the record of its `@Lazy()` class: the options of its `@MqttSubscriber`
+   * and its `@OnTopic` methods, as `leyyo gen` read them and as `@OnTopic` reads its arguments
+   * (with the checks of a filter).
+   * @throws {DeveloperError} `leyyo.mqtt.no-filters` for a record without a filter, the checks of
+   * a filter.
+   */
+  private _fromRecord(record: LazyRecord): LazySubscriber {
+    // The record holds what the decorators were given; the area knows its shape.
+    const data = record.data as Partial<LazyHostData>;
+    const specs = (data.methods ?? []).map((m) =>
+      onTopicDef.resolveOptions(
+        onTopicSpecOf(
+          ...(m.args as [MessagingTarget | readonly MessagingTarget[], OnTopicOptions?]),
+        ),
+      ),
+    );
+    if (specs.length === 0) {
+      throw new DeveloperError(
+        'leyyo.mqtt.no-filters',
+        `The record of the lazy subscriber ${record.fqn} has no filter`,
+        {
+          subscriber: record.fqn,
+          file: record.file,
+          hint: 'A lazy subscriber is subscribed at start to the filters of the @OnTopic methods its record lists, before its class is loaded; without one it would receive nothing.',
+          fix: 'Give the class an @OnTopic method and run leyyo gen; never edit src/leyyo.lazy.gen.ts by hand.',
+        },
+      );
+    }
+    return {
+      options: {
+        ...(data.options as MqttSubscriberOptions | undefined),
+        filters: specs.flatMap((s) => s.filters),
+      },
+      host: this._lazyHost(record.fqn),
+      isRecorded: true,
+      specs,
+      compile: {},
+    };
+  }
+
+  /**
+   * The declaration of a subscriber class in the shape of its record, so `lazyRecords.verify`
+   * compares the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo gen`.
+   */
+  private _recordDataOf(cls: AnyClass): LazyHostData {
+    return lazyRecords.hostDataOf(cls, { host: subscriberDef, method: onTopicDef });
   }
 
   /**

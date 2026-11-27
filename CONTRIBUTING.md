@@ -76,6 +76,14 @@ standard TC39 decorators, `@leyyo/core` imported first.
   filters make one subscription at bootstrap with the declared options, the class loads on the
   first message (dispatched by the filter that matched), and a failed load is a failed handler
   (logged, the message acknowledged). An `@MqttSubscriber` class stays eager.
+  A `@Lazy() @MqttSubscriber` class (common-1475) keeps its declaration on the class: `prepare`
+  subscribes it from its record (`lazyRecords.of('mqtt-subscriber')`,
+  `{ options, methods: [{ member, args }] }`, the arguments of `@OnTopic` as written, which
+  `OnTopic` keeps with `lazyRecords.keepArgs`) through the same path, one subscription per
+  `@OnTopic` method with its own options as a decorated class has, and compares the loaded class
+  with it (`lazyRecords.verify` of `lazyRecords.hostDataOf`); a message of a recorded filter the
+  class no longer handles fails (`lazy-filters-mismatch`). One loaded at start is mounted eagerly
+  and compared there; a record that `mqttSubscribers.lazy` declares too stops the start.
 - On MQTT 5 every subscription has a subscription identifier, and a message goes only to the
   subscriptions the server names in it (servers send overlapping subscriptions a copy each, or one
   copy naming them all). On MQTT 3.1.1 it goes to every subscription whose filter matches.

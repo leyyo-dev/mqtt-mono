@@ -547,6 +547,34 @@ lost goes through a broker (leyyo/broker-mono), whose lazy listeners retry and d
 
 **mqtt-u213** mqtt-t210, mqtt-t211, mqtt-t212
 
+## A device message's span continues the publisher's trace
+
+**Situation.** A gateway publishes meter readings over MQTT 5, and a service stores them. When a
+reading fails to store, the tracing backend should show the service's work in the gateway's trace,
+and the failure line should carry the trace id. Spans named after each meter's topic would make as
+many span names as meters.
+
+**In NestJS.** Nest has no tracing of its own. The OpenTelemetry instrumentations patch a client
+library, and an MQTT message carries the trace only when the team writes the trace context into a
+user property and reads it back in every handler.
+
+**What Leyyo offers.** With `@leyyo/app-otel` imported, `publish` writes `traceparent` as an MQTT 5
+user property from the active span, and every message a subscriber handles runs in a span
+`process <filter>` (`process meters/+/reading`), named after the subscription's filter, that
+continues that trace. The subscriber method's span is its child, and the lines written after the
+handler carry the trace ids. The span ends with `messaging.system` (`mqtt`),
+`messaging.destination.name` (the filter) and the shared group, never the topic, which is marked
+personal data. An MQTT 3.1.1 message carries no trace context and starts a trace of its own.
+
+**What it brings.**
+
+- A device's message and the service's handling of it in one trace, with no code in subscribers.
+- Few span names however many devices publish.
+- The failure line of a subscriber leads to its trace.
+- Without a tracer nothing is started.
+
+**mqtt-u217** mqtt-t214
+
 ## Broker over WebSocket (planned, todo [3])
 
 **Situation.** Browsers and devices behind HTTP proxies cannot open raw TCP to port 1883.

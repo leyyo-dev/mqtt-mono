@@ -91,3 +91,17 @@ entry, through `lazyHost` of `@leyyo/core`, as `listeners.lazy` of leyyo/broker-
    failing handler (MQTT has no negative acknowledgement and no dead letter), and the next message
    loads again; the subscription never stops for it. Lazy fits rare or heavy subscribers whose
    messages may be lost while a deploy is broken.
+
+## 2026-11-27: a consumer span per message
+
+With a tracer plugged into the core (`@leyyo/app-otel`), each message a subscriber handles runs in a
+span that continues the publisher's trace (broker-329, as in leyyo/broker-mono, leyyo/queue-mono and
+leyyo/pubsub-mono):
+
+1. **Named after the filter.** The span is `process <filter>`, the filter of the subscription that
+   matched, never the concrete topic: topics hold device ids without bound, and span names are
+   grouped by name.
+2. **Set in the base around the handler.** The handler's span is its child, the lines written after
+   the handler carry the trace, and every driver gets it without code of its own.
+3. **MQTT 3.1.1 starts its own traces.** It has no user properties, so a message carries no trace
+   context.

@@ -479,3 +479,23 @@ is `ok`, `failed` (the handler threw, `@Input` included), `invalid` (a payload t
 read, e.g. not JSON; it has no duration) or `dropped` (its subscriber held `maxPending` messages, or a stop or a close aborted its
 handler). Without a metrics package plugged into the core (the
 application imports no `@leyyo/app-infra`) nothing is measured.
+
+## Tracing
+
+With a tracer plugged into the core (`@leyyo/app-otel`), every message a subscriber handles runs in
+a span `process <filter>` (with that tracer a `CONSUMER` span). `<filter>` is the filter of the
+subscription that matched (`meters/+/reading`), not the topic the message came on, so the span
+names stay few. The span continues the trace of the publisher: on MQTT 5 the `traceparent` user
+property, which `publish` writes from the active span; an MQTT 3.1.1 message carries no trace
+context, so each starts a trace of its own. The trace context is read whether or not the
+publishers are trusted.
+
+- The span of the subscriber method, of kind `mqtt` (the handler's span of `@leyyo/core`), is a
+  child of the `process` span, and the lines written after the handler (its failure, the
+  `complete()` of its call-scoped instances) carry the trace ids.
+- The span ends with the call attributes of the message's `event` context, among them
+  `messaging.system` (`mqtt`), `messaging.destination.name` (the filter),
+  `messaging.consumer.group.name` (the shared group, when there is one), `ctx.kind` (`event`) and
+  `ctx.correlationId`; a failed handler ends it with its error. The topic (`mqttCall.topic`, marked
+  personal data) names no attribute.
+- Without a tracer nothing is started and nothing changes.
