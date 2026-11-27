@@ -24,6 +24,7 @@ import {
   sourceSettings,
   type SourceSettings,
   timeLimits,
+  tracing,
 } from '@leyyo/core';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import type { MqttAuthenticationError } from './errors/mqtt-authentication.error.ts';
@@ -1773,7 +1774,13 @@ export abstract class MqttBase<
             // from outside the service (a device), so the core treats it as a caller and its writes
             // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`
             // contexts, so they are set in the `event` context around it.
-            return asl.fork('mqtt', () => running.handler(message, controller.signal));
+            // The span of the message continues the trace it carries (`traceparent`, an MQTT 5
+            // user property; an MQTT 3.1.1 message has none and starts a trace of its own): the
+            // handler's span is its child, and the lines written after the handler (its failure,
+            // `complete()` of its call-scoped instances) carry the trace (broker-329).
+            return this._traced(`process ${filter}`, () =>
+              asl.fork('mqtt', () => running.handler(message, controller.signal)),
+            );
           },
           correlationId === undefined ? {} : { correlationId },
         ),
@@ -1795,6 +1802,25 @@ export abstract class MqttBase<
     }
     mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
     return false;
+  }
+
+  /**
+   * Runs `work` in a span of the running context, the child of the trace read from the message's
+   * headers; ended with the error `work` failed with. Without a tracer it only runs `work`.
+   */
+  private async _traced<T>(name: string, work: () => Promise<T>): Promise<T> {
+    const span = tracing.start(name);
+    if (span === undefined) {
+      return work();
+    }
+    try {
+      const result = await span.within(work);
+      tracing.end(span);
+      return result;
+    } catch (e) {
+      tracing.end(span, BaseError.cast(e));
+      throw e;
+    }
   }
 
   /**
