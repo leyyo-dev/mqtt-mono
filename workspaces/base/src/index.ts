@@ -55,6 +55,7 @@ export {
   MqttSubscriber,
   mqttSubscribers,
   OnTopic,
+  type MqttLazySubscriberOptions,
   type MqttSubscriberMountOptions,
   type MqttSubscriberOptions,
   type MqttSubscriberPool,

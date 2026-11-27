@@ -71,6 +71,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   only keep-alive, timeouts, the reconnect period and the baggage trust stay open. Each client's
   `setup.test.ts` lists its sealed fields.
 - A shared subscription is a `group` option, never a `$share/...` filter written by hand.
+- A lazy subscriber (`mqttSubscribers.lazy(entry, options)`, broker-309) is declared through
+  `lazyHost` of `@leyyo/core` (`handler/lazy-host.ts`), as `listeners.lazy` of the broker is: its
+  filters make one subscription at bootstrap with the declared options, the class loads on the
+  first message (dispatched by the filter that matched), and a failed load is a failed handler
+  (logged, the message acknowledged). An `@MqttSubscriber` class stays eager.
 - On MQTT 5 every subscription has a subscription identifier, and a message goes only to the
   subscriptions the server names in it (servers send overlapping subscriptions a copy each, or one
   copy naming them all). On MQTT 3.1.1 it goes to every subscription whose filter matches.
