@@ -22,8 +22,8 @@ own services go through pub/sub, work that must not be lost through a broker.
   connection); its config `Mqtt{Driver}Config` (`MQTT_{DRIVER}_*`, FQN token
   `MQTT_{DRIVER}_CONFIG`) is on demand. `.attach()` adds the connection to the pool
   (`mqtts.get(name)`, `main` by default), and `MqttHost` opens and closes them with the
-  lifecycle. Options are read only when the connection opens (`resolved()`), never in a
-  constructor; `connect()` resolves them before it maps errors, so a config error stays one. A
+  lifecycle. Options are resolved (`resolved()`) by `MqttHost` at bootstrap, for every connection,
+  and by the open, never in a constructor; `connect()` resolves them before it maps errors, so a config error stays one. A
   driver is per client library, never per broker: Mosquitto, EMQX, HiveMQ and the rest speak the
   same protocol.
 - The options every driver shares (`MqttOptions`: `prefix`) are fields of every driver's options
@@ -38,7 +38,15 @@ own services go through pub/sub, work that must not be lost through a broker.
   of every package, and a dev dependency for its own tests.
 - `@leyyo/mqtt` is a peer dependency of every other package, linked with `"*"` as a dev
   dependency.
-- The library of a package is installed by that package only and re-exported from it.
+- The library of a package is installed by that package only. A client driver loads it with
+  `await import(...)` when its connection opens (types with `import type`), so importing the driver
+  loads no library, and re-exports it from its `/sdk` entry (`@leyyo/mqtt-js/sdk`,
+  `@leyyo/mqtt-aws/sdk`), never from its main entry. The broker (`@leyyo/mqtt-aedes`) is inbound,
+  always listens at start, and re-exports Aedes from its main entry.
+- A connection opens at start only when a subscriber uses it or it is eager (`dsr.3.8`): `eager`
+  and `listeners` of the options, `MQTT_{DRIVER}_EAGER` / `_LISTENERS`, and the area's
+  `MQTT_EAGER` / `MQTT_LISTENERS` (`MqttConfig`), which win; any other connection opens on its
+  first publish. The contract suite runs with `.configure({ eager: true })`.
 - There is no `mqtt-contracts` and no `mqtt-types`.
 - Inside this repository packages resolve to their source through the `@leyyo/mqtt-mono`
   condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt-js",
-  "version": "2.0.18",
+  "version": "2.0.19",
   "description": "The MQTT.js driver of the Leyyo MQTT: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket",
   "keywords": [
     "leyyo",
@@ -29,6 +29,11 @@
       "@leyyo/mqtt-mono": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./sdk": {
+      "@leyyo/mqtt-mono": "./src/sdk.ts",
+      "types": "./dist/sdk.d.ts",
+      "default": "./dist/sdk.js"
     }
   },
   "files": [
@@ -54,11 +59,11 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.77",
+    "@leyyo/core": "^2.0.112",
     "@leyyo/mqtt": "^2.0.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.77",
+    "@leyyo/core": "^2.0.112",
     "@leyyo/mqtt": "*",
     "@leyyo/mqtt-aedes": "*",
     "@leyyo/test": "^2.0.27"

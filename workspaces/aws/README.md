@@ -34,6 +34,8 @@ npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-aws
 ```
 
 ```ts
+import { awsCrt } from '@leyyo/mqtt-aws/sdk'; // aws-crt, for the last example
+
 // MQTT_AWS_ENDPOINT, MQTT_AWS_CLIENT_ID and, for X.509, MQTT_AWS_CERT_PATH + MQTT_AWS_KEY_PATH
 MqttAws.configure(MQTT_AWS_CONFIG);
 // MQTT_AWS_THINGS_ENDPOINT, ...
@@ -57,10 +59,16 @@ MqttAws.create('things')
 ```
 
 - `.configure(...)` is required, once: the options (`MqttAwsOptions`), or the config
-  (`MQTT_AWS_CONFIG`, `MqttAwsConfig` or an arrow returning it), read at bootstrap. The default
+  (`MQTT_AWS_CONFIG`, `MqttAwsConfig` or an arrow returning it), read and checked at bootstrap. The default
   name is `main` (`MQTT_AWS_*`); another name adds itself to the prefix (`MQTT_AWS_THINGS_*`).
   The config carries what the environment can (`MqttAwsConf`); the credentials of SigV4 as an
   object (`credentialsProvider`) come only from code.
+- The connection opens at bootstrap when a subscriber uses it or it is eager (`eager: true`,
+  `MQTT_AWS_EAGER`, or `MQTT_EAGER` of `@leyyo/mqtt`, which wins); otherwise on its first publish
+  (or other call). aws-crt, with its native part, is loaded then, not when the package is
+  imported, so refused credentials show on that first call. `listeners: false`
+  (`MQTT_AWS_LISTENERS=off`, or `MQTT_LISTENERS`) holds its subscribers back until
+  `mqttSubscribers.start(...)` (see `@leyyo/mqtt`).
 - `auth` says how it signs in: `x509` (the default with a certificate) builds X.509 from the files
   on port 8883; `sigv4` (the default without one) SigV4 over WebSocket on port 443, signed by the
   default AWS credentials chain (environment, profile, IRSA in EKS, the instance role) or
@@ -83,8 +91,12 @@ MqttAws.create('things')
   (`AWS_ERROR_MQTT…TIMEOUT`) a `MqttTimeoutError` (504); neither marks the connection down.
 - aws-crt ships native binaries for macOS, Linux (glibc and musl) and Windows; its install script
   only builds from source when none fits, so it stays off (`allowScripts`).
-- `native` is the aws-crt client (`leyyo.mqtt.not-open` before it is open); the library is
-  re-exported as `awsCrt`.
+- `native` is the aws-crt client; before the connection is open it throws `leyyo.mqtt.not-open`.
+  Await `connect()` before reading it, read it after a publish, or make the connection eager.
+- aws-crt is re-exported as `awsCrt` from the `/sdk` entry only, for its config builders and
+  types; applications never install it: `import { awsCrt } from '@leyyo/mqtt-aws/sdk'`. The main
+  entry (`@leyyo/mqtt-aws`) no longer exports `awsCrt`; a project that imported it from there
+  imports it from `@leyyo/mqtt-aws/sdk` (breaking). Importing `/sdk` loads aws-crt.
 
 ## Keys
 
@@ -107,6 +119,8 @@ MqttAws.create('things')
 | `MQTT_AWS_HANDLER_GRACE_MS`   | `handlerGraceMs`   | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
 | `MQTT_AWS_CALL_TIMEOUT_MS`    | `callTimeoutMs`    | the longest one call may take; 120 000 by default, 0 turns it off                           |
 | `MQTT_AWS_MAX_PENDING`        | `maxPending`       | the most messages one subscriber holds; 1000 by default                                     |
+| `MQTT_AWS_EAGER`              | `eager`            | opens at bootstrap also without subscribers; off by default; `MQTT_EAGER` wins              |
+| `MQTT_AWS_LISTENERS`          | `listeners`        | `off` holds its subscribers back until `mqttSubscribers.start(...)`; `MQTT_LISTENERS` wins  |
 
 ## Tests
 

@@ -45,8 +45,14 @@ MqttJs.create('devices')
 ```
 
 - `.configure(...)` is required, once: the options (`MqttJsOptions`), or the config
-  (`MQTT_JS_CONFIG`, `MqttJsConfig` or an arrow returning it), read at bootstrap. The default name
-  is `main` (`MQTT_JS_*`); another name adds itself to the prefix (`MQTT_JS_DEVICES_*`).
+  (`MQTT_JS_CONFIG`, `MqttJsConfig` or an arrow returning it), read and checked at bootstrap. The
+  default name is `main` (`MQTT_JS_*`); another name adds itself to the prefix
+  (`MQTT_JS_DEVICES_*`).
+- The connection opens at bootstrap when a subscriber uses it or it is eager (`eager: true`,
+  `MQTT_JS_EAGER`, or `MQTT_EAGER` of `@leyyo/mqtt`, which wins); otherwise on its first publish
+  (or other call). MQTT.js is loaded then, not when the package is imported, so a wrong password
+  shows on that first call. `listeners: false` (`MQTT_JS_LISTENERS=off`, or `MQTT_LISTENERS`)
+  holds its subscribers back until `mqttSubscribers.start(...)` (see `@leyyo/mqtt`).
 - `.native(...)` is optional, once: the client options of MQTT.js (`IClientOptions`: TLS, the last
   will, properties, ...). The URL and the options win over it, with a warning.
 - MQTT 5 by default; `protocolVersion: 4` for MQTT 3.1.1, without headers.
@@ -75,8 +81,17 @@ MqttJs.create('devices')
   wait for the server.
 - A refused filter is a `MqttSubscriptionRefusedError`; a message over the server's maximum packet
   size a `MqttMessageTooLargeError`.
-- `native` is the MQTT.js client (`leyyo.mqtt.not-open` before it is open); the library is
-  re-exported as `mqttjs`.
+- `native` is the MQTT.js client; before the connection is open it throws `leyyo.mqtt.not-open`.
+  Await `connect()` before reading it, read it after a publish, or make the connection eager.
+- MQTT.js is re-exported as `mqttjs` from the `/sdk` entry only, for its types and what Leyyo does
+  not offer; applications never install it:
+
+  ```ts
+  import { mqttjs } from '@leyyo/mqtt-js/sdk';
+  ```
+
+  The main entry (`@leyyo/mqtt-js`) no longer exports `mqttjs`; a project that imported it from
+  there imports it from `@leyyo/mqtt-js/sdk` (breaking).
 
 ## Keys
 
@@ -99,6 +114,8 @@ MqttJs.create('devices')
 | `MQTT_JS_HANDLER_GRACE_MS`       | `handlerGraceMs`       | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
 | `MQTT_JS_CALL_TIMEOUT_MS`        | `callTimeoutMs`        | the longest one call may take; 120 000 by default, 0 turns it off                           |
 | `MQTT_JS_MAX_PENDING`            | `maxPending`           | the most messages one subscriber holds; 1000 by default                                     |
+| `MQTT_JS_EAGER`                  | `eager`                | opens at bootstrap also without subscribers; off by default; `MQTT_EAGER` wins              |
+| `MQTT_JS_LISTENERS`              | `listeners`            | `off` holds its subscribers back until `mqttSubscribers.start(...)`; `MQTT_LISTENERS` wins  |
 
 ## Tests
 

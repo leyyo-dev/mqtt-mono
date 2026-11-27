@@ -19,6 +19,7 @@ import {
 } from '@leyyo/mqtt';
 import { mqttTesting } from '@leyyo/mqtt/testing';
 import { MQTT_AWS_CONFIG, MqttAws, MqttAwsConfig } from '@leyyo/mqtt-aws';
+import { awsCrt } from '@leyyo/mqtt-aws/sdk';
 import { mqtt5 } from 'aws-crt';
 
 /** The endpoint of the tests; nothing connects to it. */
@@ -191,10 +192,13 @@ describe('refusals and timeouts', () => {
     let reasonCode = 0x97;
     const inner = mqtt as unknown as {
       _client: unknown;
+      _crt: unknown;
       send(topic: string, message: object): Promise<void>;
       subscribeWire(filters: readonly object[], id: number): Promise<void>;
       mapError(e: unknown, op: string): unknown;
     };
+    // An open connection: its client, and aws-crt, which the open loads.
+    inner._crt = awsCrt;
     inner._client = {
       publish: () => Promise.resolve({ reasonCode }),
       subscribe: () => Promise.resolve({ reasonCodes: [reasonCode] }),
@@ -218,6 +222,7 @@ describe('refusals and timeouts', () => {
       await assert.rejects(inner.send('devices/d-1/telemetry', outgoing), MqttPublishRefusedError);
     } finally {
       inner._client = undefined;
+      inner._crt = undefined;
     }
     const late = inner.mapError(
       Object.assign(new Error('timed out'), { error_name: 'AWS_ERROR_MQTT_TIMEOUT' }),

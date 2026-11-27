@@ -51,3 +51,23 @@ In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) `MqttHost` subscribes
 but the in-process broker of `@leyyo/mqtt-aedes` (`MqttBrokerHost`) still listens (the user's
 decision): the process's own connections may point at it, and a task that publishes would fail
 without it.
+
+## 2026-11-27: connections open on their first use
+
+Following `dsr.3.8` of the leyyo rules:
+
+1. **When a connection opens.** A client connection opens at bootstrap only when a subscriber uses
+   it or it is eager (`eager` of the options, `MQTT_{DRIVER}_EAGER`, the area's `MQTT_EAGER`);
+   otherwise on its first publish or other call. Its config is still read and checked at
+   bootstrap. The in-process broker (`MqttBrokerProvider`, `direction` `inbound`) always listens
+   at bootstrap.
+2. **Held subscribers.** `listeners: false` (`MQTT_{DRIVER}_LISTENERS`, the area's
+   `MQTT_LISTENERS`) holds the subscribers of a connection back until `mqttSubscribers.start(...)`;
+   `mqttSubscribers.held(...)` lists them, and the health check shows them under `held`. The area
+   keys (`MqttConfig`, `MQTT_CONFIG`) win over a connection's own.
+3. **Direction.** `MqttBase.direction` is `mixed`; a subscriber on an `outbound` driver is
+   `leyyo.core.connections.inbound-on-outbound` at bootstrap.
+4. **The library on open, the SDK on `/sdk`.** The drivers load MQTT.js and aws-crt when a
+   connection opens and re-export them only from `/sdk`: `mqttjs` from `@leyyo/mqtt-js/sdk`,
+   `awsCrt` from `@leyyo/mqtt-aws/sdk` (they were exported from the main entries). Aedes stays on
+   the main entry of `@leyyo/mqtt-aedes`, which always listens.

@@ -72,7 +72,8 @@ describe('mqtt-broker area', () => {
   });
 
   test('[mqtt-t73] the broker listens before the connections open and closes after them', async () => {
-    const mqtt = MqttMemory.create('main').configure({}).attach();
+    // Eager: a connection without subscribers would wait for its first publish (dsr.3.8).
+    const mqtt = MqttMemory.create('main').configure({ eager: true }).attach();
     const brokerHost = new MqttBrokerHost();
     const host = new MqttHost();
     await brokerHost.start();

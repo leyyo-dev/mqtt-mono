@@ -37,15 +37,17 @@ npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-js
 
 MQTT client connections are data sources (the leyyo `dsr` rule). A driver package gives the
 connection (`MqttJs` of `@leyyo/mqtt-js`, `MqttAws` of `@leyyo/mqtt-aws`), each extending
-`MqttBase`; `MqttHost` opens every attached connection at bootstrap and closes it at shutdown.
-At shutdown the connections close first, without unsubscribing: a persistent session (`clean:
+`MqttBase`; `MqttHost` reads the config of every attached connection at bootstrap, opens the
+connections a subscriber uses and the eager ones there, leaves any other for its first publish
+(see "When a connection opens"), and closes them at shutdown. At shutdown the connections close first, without unsubscribing: a persistent session (`clean:
 false`) keeps its subscriptions on the server, with the messages queued for them while the
 service is away (on MQTT 5 for its session expiry, which the driver sends: one day by default in
 `@leyyo/mqtt-js`). A message that comes while a connection closes, or whose handler the close
 aborted and that failed then, is not acknowledged, so the server sends it again to the next
 session.
-In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the connections open and the
-publishers are declared, but no subscriber is subscribed; the in-process broker of
+In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the publishers are declared, but no
+subscriber is subscribed, so a connection opens on the task's first publish (an eager one at
+bootstrap); the in-process broker of
 `@leyyo/mqtt-aedes` still listens, so the process's own connections reach it.
 The pool finds them by name: `mqtts.get('devices')`, `main` without a name (`MQTT_DEFAULT_NAME`).
 
@@ -72,8 +74,9 @@ await devices.subscribe({
   subscription of the connection.
 - The setup takes `.configure(...)` (required, once: the driver's options, or its config by the
   FQN token, the config class or an arrow returning it), `.native(...)` (optional, once: the
-  library's own options; Leyyo's options win over them) and `.attach()`. Options are read when the
-  connection opens, never at `.attach()`.
+  library's own options; Leyyo's options win over them) and `.attach()`. Options are read and
+  checked at bootstrap, also for a connection that opens later, never at `.attach()`: a wrong
+  config stops the start either way.
 - `prefix` (`MqttOptions`, a field of every driver's options and config) is a first segment on the
   wire only (`prod/devices/AB12/commands`).
 - Payloads are JSON by default; `format: 'text'` reads and writes strings, `format: 'binary'`
@@ -162,11 +165,55 @@ export class CommandPublisher {
 
 Without `mqtt`, a subscriber or publisher uses the connection `main`.
 
+## When a connection opens
+
+A connection opens at bootstrap only when it is needed there: a `@MqttSubscriber` uses it, or it
+is eager. Any other connection (one that only publishes) opens on its first publish, or its first
+other call; concurrent first calls share one open. Its driver loads its library (MQTT.js,
+aws-crt) only then, so a process that never publishes on it never loads it. Its config is still
+read and checked at bootstrap; a wrong secret, which only the server can refuse, shows on the
+first call.
+
+```ts
+MqttJs.named('devices').configure({ url, eager: true }); // opens at bootstrap, subscribers or not
+MqttJs.named('commands').configure({ url, listeners: false }); // its subscribers wait
+```
+
+| Option      | Driver key                | Area key (wins)  | Default                                        |
+| ----------- | ------------------------- | ---------------- | ---------------------------------------------- |
+| `eager`     | `MQTT_{DRIVER}_EAGER`     | `MQTT_EAGER`     | off: opens at bootstrap only with a subscriber |
+| `listeners` | `MQTT_{DRIVER}_LISTENERS` | `MQTT_LISTENERS` | on: subscribers subscribe at bootstrap         |
+
+The area keys are `MqttConfig` (FQN `MQTT_CONFIG`), read for every connection of the process; set,
+they win over the driver's key and `.configure(...)`. `MQTT_EAGER=true` opens every connection at
+bootstrap; `MQTT_LISTENERS=off` holds the subscribers of every connection back.
+
+- Held-back subscribers (listeners off) are compiled at bootstrap but not subscribed, and do not
+  open their connection. They are logged once at `info` (`subscribers held back until
+mqttSubscribers.start(...)`, with the connection and the classes). `mqttSubscribers.held()`
+  lists them (`held('events')` for one connection); `mqttSubscribers.start()` subscribes them
+  (`start('events')` for one connection), opening the connection when it is not open yet. One
+  image thus runs web pods that only publish (`MQTT_LISTENERS=off`) and worker pods that
+  subscribe, or starts its subscribers later from a command or a hub message.
+- `MqttHost` calls `mqttSubscribers.prepare()` before any connection opens: it compiles the
+  subscribers and marks each class an inbound user of its connection, so that connection opens at
+  bootstrap; `mount()` then subscribes them. Neither runs in a task of `leyyo run`.
+- A driver says what it does with its server (`static direction`, read through `direction`):
+  `mixed` for the clients (they publish and subscribe). A subscriber on a connection whose driver
+  is `outbound` (only publishes) stops the start with `leyyo.core.connections.inbound-on-outbound`,
+  also when it is held back. The broker of the process (`MqttBrokerProvider`) is `inbound`.
+- `native` throws `leyyo.mqtt.not-open` while the connection is not open: await `connect()` before
+  reading it, read it after a publish, or make the connection eager.
+- A required connection whose first open on a call fails gives that call the error; the next call
+  tries again. An optional one is marked down and tried again in the background (see "Optional
+  connections").
+
 ## A broker inside the process
 
 The `mqtt-broker` area holds one provider (`AedesProvider` of `@leyyo/mqtt-aedes`).
 `MqttBrokerHost` starts it at bootstrap, before the connections open, and closes it at shutdown,
-after them.
+after them. The broker takes the connections and messages of clients (its `direction` is
+`inbound`), so it always listens at bootstrap; `eager` and `listeners` do not apply to it.
 
 ## Errors
 
@@ -286,14 +333,15 @@ attaches.
 
 ## Optional connections
 
-Every connection is required: one that cannot open at bootstrap stops the start. A connection
-the application can run without says so where it is defined:
+Every connection is required: one that opens at bootstrap and cannot stops the start, and one
+left for its first publish fails that call, the next call trying again. A connection the
+application can run without says so where it is defined:
 
 ```ts
 MqttJs.named('devices').configure(MQTT_JS_CONFIG).optional();
 ```
 
-When it cannot open, it is logged once as down (`connections` of `@leyyo/core`) and tried again
+When it cannot open (at bootstrap or on its first call), it is logged once as down (`connections` of `@leyyo/core`) and tried again
 in the background; its publishes fail at once with `MqttUnavailableError` until it is back, logged
 once too. A call that fails with `MqttUnavailableError` marks it down the same way; a quota or a
 timeout (`MqttQuotaError`, `MqttTimeoutError`) fails that call only. Its
@@ -306,8 +354,12 @@ shows `required: false`, and `usedBy` lists its `@MqttSubscriber` and `@MqttPubl
 through `healthChecks` of `@leyyo/core`, and `mqttMetrics` measures the messages through
 `metricFactory` of the core. `@leyyo/app-infra` plugs into these contracts when the application
 imports it, so the checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package
-never imports it. The check fails when the connection is not open, and otherwise asks the
-server a question within `callTimeoutMs` that changes nothing on it:
+never imports it. A connection left for its first publish is `UP` with the details
+`{ connection: 'idle' }` until it opens. The check of an open connection fails when it is not
+connected, and otherwise asks the server a question within `callTimeoutMs` that changes nothing on
+it. Subscribers held back on the connection are listed in the details either way
+(`{ connection: 'idle', held: ['AuditSubscriber'] }`, `{ held: [...] }` once it is open); they never
+make it `DOWN`.
 
 | Driver        | Question                                                                         |
 | ------------- | -------------------------------------------------------------------------------- |

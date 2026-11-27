@@ -1,0 +1,251 @@
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
+import {
+  Config,
+  ConfigLoadError,
+  config,
+  connections,
+  type ConnectionDirection,
+  Field,
+  type HookSet,
+  Input,
+  logger,
+  Output,
+  testResets,
+} from '@leyyo/core';
+import { testMatch, testTool } from '@leyyo/core/testing';
+import {
+  MqttBrokerProvider,
+  type MqttHook,
+  MqttHost,
+  type MqttOptions,
+  type MqttSettings,
+  MqttSetup,
+  mqtts,
+  MqttSubscriber,
+  mqttSubscribers,
+  OnTopic,
+} from '@leyyo/mqtt';
+import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
+import { RefusingMqtt } from './fixtures/flaky.ts';
+
+afterEach(async () => {
+  await reset();
+});
+
+/** Back to a process without connections, subscribers or config. */
+async function reset(): Promise<void> {
+  vi.useRealTimers();
+  await mqttSubscribers.stop();
+  connections.$testReset();
+  mqttSubscribers.$testReset();
+  mqtts.$testReset();
+  config.$testReset();
+  await testResets.$testRun();
+}
+
+/** What the subscribers of this file got. */
+const got: string[] = [];
+
+@Config('mqtt.test.LazyMemoryConfig', { prefix: 'MQTT_LAZY_MEMORY', onDemand: true })
+class LazyMemoryConfig implements MqttOptions {
+  @Field('leyyo.core.Integer') maxPending!: number;
+}
+
+/** A memory connection that reads `MQTT_LAZY_MEMORY_*`, like a driver with a config class. */
+class LazyMemory extends MqttMemory {
+  static createLazy(name?: string): MqttSetup<LazyMemory, MqttMemoryOptions> {
+    return new MqttSetup<LazyMemory, MqttMemoryOptions>(
+      name,
+      (settings, n, _library, hooks) => new LazyMemory(n, settings, hooks),
+      LazyMemoryConfig,
+    );
+  }
+
+  protected constructor(
+    name: string,
+    settings: MqttSettings<MqttMemoryOptions, MqttMemoryOptions>,
+    hooks: HookSet<MqttHook> | undefined,
+  ) {
+    super(name, settings, hooks);
+  }
+}
+
+/** A memory connection of a driver that only publishes. */
+class SendOnlyMemory extends MqttMemory {
+  static override direction: ConnectionDirection = 'outbound';
+
+  static createSendOnly(name?: string): MqttSetup<SendOnlyMemory, MqttMemoryOptions> {
+    return new MqttSetup<SendOnlyMemory, MqttMemoryOptions>(
+      name,
+      (settings, n, _library, hooks) => new SendOnlyMemory(n, settings, hooks),
+      undefined,
+    );
+  }
+
+  protected constructor(
+    name: string,
+    settings: MqttSettings<MqttMemoryOptions, MqttMemoryOptions>,
+    hooks: HookSet<MqttHook> | undefined,
+  ) {
+    super(name, settings, hooks);
+  }
+}
+
+describe('connections opened on their first use', () => {
+  test('[mqtt-t199] a connection without subscribers stays closed at start, healthy, and opens on its first publish, once for concurrent ones', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const main = RefusingMqtt.refusing().configure({}).attach();
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      assert.equal(main.isConnected, false);
+      assert.equal(connections.find('mqtt', 'main')?.isIdle, true);
+      const check = infra.checks.get('mqtt-main');
+      assert.ok(check !== undefined);
+      testMatch.same(await check.check(new AbortController().signal), {
+        status: 'UP',
+        details: { connection: 'idle' },
+      });
+      let release = (): void => undefined;
+      main.openGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const open = vi.spyOn(main, 'connect');
+      const sends = [1, 2, 3].map((i) => main.publish('orders/o-1/created', { data: i }));
+      release();
+      await Promise.all(sends);
+      assert.equal(main.isConnected, true);
+      // One open of the connection: `connect` is called by its first use only.
+      assert.equal(open.mock.calls.length, 1);
+      assert.equal(main.native.published.get('orders/o-1/created')?.length, 3);
+      assert.equal(connections.find('mqtt', 'main')?.isIdle, false);
+      await check.check(new AbortController().signal);
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[mqtt-t200] a wrong config still stops the start of a connection that would open later; a subscriber on a driver that only publishes is a developer error; the embedded broker is inbound', async () => {
+    config.load({ sources: [testTool.source({ MQTT_LAZY_MEMORY_MAX_PENDING: 'many' })] });
+    const lazy = LazyMemory.createLazy().configure(LazyMemoryConfig).attach();
+    await assert.rejects(new MqttHost().connect(), ConfigLoadError);
+    assert.equal(lazy.isConnected, false);
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    @MqttSubscriber({ mqtt: 'events' })
+    class AuditSubscriber {
+      @OnTopic('audits/+/written')
+      @Input('string')
+      @Output('undefined')
+      written(data: string): Promise<void> {
+        got.push(data);
+        return Promise.resolve();
+      }
+    }
+    assert.equal(AuditSubscriber.name, 'AuditSubscriber');
+    const events = SendOnlyMemory.createSendOnly('events').configure({}).attach();
+    assert.equal(events.direction, 'outbound');
+    assert.equal(MqttMemory.create('other').configure({}).attach().direction, 'mixed');
+    assert.equal(
+      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      'leyyo.core.connections.inbound-on-outbound',
+    );
+    assert.equal(events.isConnected, false);
+    // An MQTT broker in the process (Aedes) takes clients: it always listens at start.
+    assert.equal(MqttBrokerProvider.direction, 'inbound');
+  });
+
+  // After mqtt-t200: its subscriber stays in the registry, bound to the connection `events`.
+  test('[mqtt-t201] a subscriber or eager opens a connection at start (MQTT_EAGER wins); held-back subscribers wait, logged once and shown in the health check, until mqttSubscribers.start (MQTT_LISTENERS=off wins)', async () => {
+    config.load({ sources: [testTool.source()] });
+    const events = MqttMemory.create('events').configure({}).attach();
+    const eager = MqttMemory.create('eager').configure({ eager: true }).attach();
+    const lazy = MqttMemory.create('lazy').configure({}).attach();
+    const host = new MqttHost();
+    await host.connect();
+    testMatch.same([events.isConnected, eager.isConnected, lazy.isConnected], [true, true, false]);
+    assert.equal(mqttSubscribers.list().length, 1);
+    assert.equal(connections.find('mqtt', 'events')?.hasInbound, true);
+    await events.publish('audits/a-1/written', { data: 'first' });
+    await events.drain();
+    testMatch.same(got, ['first']);
+    await host.close();
+    await reset();
+    config.load({ sources: [testTool.source({ MQTT_EAGER: 'false' })] });
+    const forced = MqttMemory.create('eager').configure({ eager: true }).attach();
+    const area = MqttMemory.create('events').configure({}).attach();
+    const off = new MqttHost();
+    await off.connect();
+    // `events` has a subscriber, so it opens; `eager` gave way to MQTT_EAGER=false.
+    testMatch.same([area.isConnected, forced.isConnected], [true, false]);
+    await off.close();
+    await reset();
+    config.load({ sources: [testTool.source({ MQTT_EAGER: 'on' })] });
+    MqttMemory.create('events').configure({}).attach();
+    const every = MqttMemory.create('lazy').configure({ eager: false }).attach();
+    const on = new MqttHost();
+    await on.connect();
+    assert.equal(every.isConnected, true);
+    await on.close();
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const lines = logger.$testCapture();
+    const held = MqttMemory.create('events').configure({ listeners: false }).attach();
+    const heldHost = new MqttHost();
+    await heldHost.connect();
+    try {
+      assert.equal(held.isConnected, false);
+      assert.equal(mqttSubscribers.list().length, 0);
+      testMatch.same(mqttSubscribers.held(), ['AuditSubscriber']);
+      testMatch.same(mqttSubscribers.held('other'), []);
+      const heldLines = lines.filter((l) => l.message.startsWith('subscribers held back'));
+      assert.equal(heldLines.length, 1);
+      const [line] = heldLines;
+      assert.ok(line !== undefined);
+      assert.equal(line.level, 'info');
+      testMatch.like(line.fields, { mqtt: 'events', subscribers: ['AuditSubscriber'] });
+      const check = infra.checks.get('mqtt-events');
+      assert.ok(check !== undefined);
+      testMatch.same(await check.check(new AbortController().signal), {
+        status: 'UP',
+        details: { connection: 'idle', held: ['AuditSubscriber'] },
+      });
+      await mqttSubscribers.start('events');
+      assert.equal(held.isConnected, true);
+      assert.equal(mqttSubscribers.list().length, 1);
+      testMatch.same(mqttSubscribers.held(), []);
+      assert.equal(connections.find('mqtt', 'events')?.hasInbound, true);
+      await held.publish('audits/a-1/written', { data: 'held' });
+      await held.drain();
+      testMatch.same(got.at(-1), 'held');
+    } finally {
+      await heldHost.close();
+    }
+    await reset();
+    // MQTT_LISTENERS=off holds the subscribers of every connection back, over its own setting.
+    config.load({ sources: [testTool.source({ MQTT_LISTENERS: 'off' })] });
+    const areaInfra = testTool.infra();
+    const listening = MqttMemory.create('events').configure({ listeners: true }).attach();
+    const offHost = new MqttHost();
+    await offHost.connect();
+    try {
+      assert.equal(listening.isConnected, false);
+      testMatch.same(mqttSubscribers.held('events'), ['AuditSubscriber']);
+      // Opened by a publish, the connection is checked as usual; the held one is in the details.
+      await listening.publish('audits/a-1/written', { data: 'sent' });
+      const check = areaInfra.checks.get('mqtt-events');
+      assert.ok(check !== undefined);
+      testMatch.same(await check.check(new AbortController().signal), {
+        status: 'UP',
+        details: { held: ['AuditSubscriber'] },
+      });
+      await mqttSubscribers.start();
+      assert.equal(mqttSubscribers.list().length, 1);
+    } finally {
+      await offHost.close();
+    }
+  });
+});

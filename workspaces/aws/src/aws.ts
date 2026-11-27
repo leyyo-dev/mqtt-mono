@@ -17,7 +17,9 @@ import {
   type MqttWireOutgoing,
   type MqttHook,
 } from '@leyyo/mqtt';
-import { iot, mqtt5 } from 'aws-crt';
+import type * as AwsCrtModule from 'aws-crt';
+import type { iot, mqtt5 } from 'aws-crt';
+import { awsCrtLibrary } from './aws-crt-library.ts';
 import { MqttAwsConfig, type MqttAwsConf, type MqttAwsOptions } from './config/aws.config.ts';
 
 /**
@@ -44,18 +46,16 @@ const TIMEOUT_NAME = /^AWS_ERROR_MQTT.*TIMEOUT/;
  * The CONNACK reason codes of refused credentials or grants: bad user name or password (0x86), not
  * authorized (0x87), bad authentication method (0x8C).
  */
-const AUTH_CODES: ReadonlySet<number> = new Set([
-  mqtt5.ConnectReasonCode.BadUsernameOrPassword,
-  mqtt5.ConnectReasonCode.NotAuthorized,
-  mqtt5.ConnectReasonCode.BadAuthenticationMethod,
-]);
+function authCodesOf(crt: typeof AwsCrtModule): ReadonlySet<number> {
+  const codes = crt.mqtt5.ConnectReasonCode;
+  return new Set([codes.BadUsernameOrPassword, codes.NotAuthorized, codes.BadAuthenticationMethod]);
+}
 
-/** The QoS of aws-crt for each QoS of Leyyo. */
-const QOS: Readonly<Record<MqttQos, mqtt5.QoS>> = {
-  0: mqtt5.QoS.AtMostOnce,
-  1: mqtt5.QoS.AtLeastOnce,
-  2: mqtt5.QoS.ExactlyOnce,
-};
+/** The QoS of aws-crt for a QoS of Leyyo. */
+function crtQosOf(crt: typeof AwsCrtModule, qos: MqttQos): mqtt5.QoS {
+  const { QoS } = crt.mqtt5;
+  return qos === 0 ? QoS.AtMostOnce : qos === 1 ? QoS.AtLeastOnce : QoS.ExactlyOnce;
+}
 
 /** The QoS of Leyyo for a QoS of aws-crt. */
 function qosOf(qos: number): MqttQos {
@@ -102,6 +102,8 @@ function bufferOf(payload: mqtt5.Payload | undefined): Buffer {
 export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAwsConf> {
   private readonly _library: MqttAwsNative;
   private _client: mqtt5.Mqtt5Client | undefined;
+  /** aws-crt, loaded by the first open. */
+  private _crt: typeof AwsCrtModule | undefined;
   private _isConnected = false;
   private _limitBytes: number | undefined;
   /** The filter the health check unsubscribes from: no subscriber ever has it. */
@@ -132,15 +134,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
    */
   get native(): mqtt5.Mqtt5Client {
     if (this._client === undefined) {
-      throw new DeveloperError(
-        'leyyo.mqtt.not-open',
-        `The aws-crt client of MQTT ${this.name} exists once it is connected`,
-        {
-          mqtt: this.name,
-          hint: 'The client is created when the connection opens at bootstrap, so native has nothing before.',
-          fix: `Read mqtts.get('${this.name}').native after bootstrap (e.g. in a handler), not in a constructor or at import.`,
-        },
-      );
+      throw this._notOpen();
     }
     return this._client;
   }
@@ -172,7 +166,11 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     if (isReplacing) {
       await this.disconnect();
     }
-    const client = new mqtt5.Mqtt5Client(this._clientConfig());
+    // Loaded on the first open: an application whose connection never opens never loads aws-crt.
+    const crt = await awsCrtLibrary.load();
+    this._crt = crt;
+    const authCodes = authCodesOf(crt);
+    const client = new crt.mqtt5.Mqtt5Client(this._clientConfig(crt));
     // Before anything else: aws-crt emits 'error' for a serious failure of the client (invalid
     // input, a failure of its native part), which would end the process without a listener.
     client.on('error', (e) => {
@@ -234,7 +232,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
           const reasonCode = event.connack?.reasonCode;
           const params = { mqtt: this.name, op: 'connect' };
           reject(
-            reasonCode !== undefined && AUTH_CODES.has(reasonCode)
+            reasonCode !== undefined && authCodes.has(reasonCode)
               ? MqttAuthenticationError.from(event.error, { ...params, reasonCode })
               : MqttUnavailableError.from(event.error, params),
           );
@@ -290,10 +288,12 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       throw new MqttMessageTooLargeError({ mqtt: this.name, bytes, limitBytes });
     }
     const headers = Object.entries(message.headers);
-    const result = await this.native.publish({
+    const client = this.native;
+    const crt = this._loaded();
+    const result = await client.publish({
       topicName: topic,
       payload: message.payload,
-      qos: QOS[message.qos],
+      qos: crtQosOf(crt, message.qos),
       retain: message.retain,
       contentType: message.contentType,
       // An empty list of user properties is a malformed packet for some servers.
@@ -301,7 +301,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         ? {}
         : { userProperties: headers.map(([name, value]) => ({ name, value })) }),
     });
-    if (result?.reasonCode === mqtt5.PubackReasonCode.QuotaExceeded) {
+    if (result?.reasonCode === crt.mqtt5.PubackReasonCode.QuotaExceeded) {
       throw new MqttQuotaError({ mqtt: this.name, op: 'publish', reasonCode: result.reasonCode });
     }
     if (result !== undefined && isRefused(result.reasonCode)) {
@@ -314,17 +314,20 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
   }
 
   protected async subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
-    const suback = await this.native.subscribe({
-      subscriptions: filters.map((f) => ({ topicFilter: f.filter, qos: QOS[f.qos] })),
+    const client = this.native;
+    const crt = this._loaded();
+    const quotaExceeded = crt.mqtt5.SubackReasonCode.QuotaExceeded;
+    const suback = await client.subscribe({
+      subscriptions: filters.map((f) => ({ topicFilter: f.filter, qos: crtQosOf(crt, f.qos) })),
       subscriptionIdentifier: id,
     });
     const index = suback.reasonCodes.findIndex((code) => isRefused(code));
-    if (index >= 0 && suback.reasonCodes[index] === mqtt5.SubackReasonCode.QuotaExceeded) {
+    if (index >= 0 && suback.reasonCodes[index] === quotaExceeded) {
       throw new MqttQuotaError({
         mqtt: this.name,
         op: 'subscribe',
         filter: filters[index]?.filter ?? '',
-        reasonCode: mqtt5.SubackReasonCode.QuotaExceeded,
+        reasonCode: quotaExceeded,
       });
     }
     if (index >= 0) {
@@ -345,7 +348,8 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
    * `.native(...)`), the endpoint, the port and the connect properties of the options, over
    * `.native(...)`.
    */
-  private _clientConfig(): mqtt5.Mqtt5ClientConfig {
+  private _clientConfig(crt: typeof AwsCrtModule): mqtt5.Mqtt5ClientConfig {
+    const { iot: crtIot } = crt;
     const options = this.resolved();
     const { endpoint, certPath, keyPath } = options;
     const auth = options.auth ?? (certPath === undefined ? 'sigv4' : 'x509');
@@ -365,17 +369,20 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     }
     let builder: iot.AwsIotMqtt5ClientConfigBuilder | undefined;
     if (auth === 'x509' && certPath !== undefined && keyPath !== undefined) {
-      builder = iot.AwsIotMqtt5ClientConfigBuilder.newDirectMqttBuilderWithMtlsFromPath(
+      builder = crtIot.AwsIotMqtt5ClientConfigBuilder.newDirectMqttBuilderWithMtlsFromPath(
         endpoint,
         certPath,
         keyPath,
       );
     } else if (auth === 'sigv4') {
       const { region, credentialsProvider } = options;
-      builder = iot.AwsIotMqtt5ClientConfigBuilder.newWebsocketMqttBuilderWithSigv4Auth(endpoint, {
-        ...(region === undefined ? {} : { region }),
-        ...(credentialsProvider === undefined ? {} : { credentialsProvider }),
-      });
+      builder = crtIot.AwsIotMqtt5ClientConfigBuilder.newWebsocketMqttBuilderWithSigv4Auth(
+        endpoint,
+        {
+          ...(region === undefined ? {} : { region }),
+          ...(credentialsProvider === undefined ? {} : { credentialsProvider }),
+        },
+      );
     }
     if (builder !== undefined && options.caPath !== undefined) {
       builder.withCertificateAuthorityFromPath(undefined, options.caPath);
@@ -407,5 +414,26 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         ...ownConnect,
       },
     } as mqtt5.Mqtt5ClientConfig;
+  }
+
+  /** aws-crt, loaded by the first open. */
+  private _loaded(): typeof AwsCrtModule {
+    if (this._crt === undefined) {
+      throw this._notOpen();
+    }
+    return this._crt;
+  }
+
+  /** `leyyo.mqtt.not-open`: the client exists once the connection is open. */
+  private _notOpen(): DeveloperError {
+    return new DeveloperError(
+      'leyyo.mqtt.not-open',
+      `The aws-crt client of MQTT ${this.name} exists once it is connected`,
+      {
+        mqtt: this.name,
+        hint: 'The client is created when the connection opens: at bootstrap for a connection with subscribers or an eager one, else on its first publish.',
+        fix: `Await mqtts.get('${this.name}').connect() before reading .native, read it after a publish, or open the connection at start with .configure({ eager: true }) (MQTT_EAGER=true).`,
+      },
+    );
   }
 }

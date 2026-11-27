@@ -137,7 +137,8 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
   }
 
   /**
-   * Creates the connection and adds it to the pool; it opens at bootstrap.
+   * Creates the connection and adds it to the pool; it opens at bootstrap when it has subscribers
+   * or is eager, else on its first publish.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.mqtt.missing-options` without
    * `.configure(...)`, `leyyo.mqtt.no-config`, `leyyo.core.setup.attached`, `leyyo.mqtt.duplicate-name`

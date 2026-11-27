@@ -16,17 +16,16 @@ import {
   type MqttWireOutgoing,
   type MqttHook,
 } from '@leyyo/mqtt';
-import {
-  connect,
+import type {
   ErrorWithReasonCode,
-  ErrorWithSubackPacket,
-  type IClientOptions,
-  type IClientPublishOptions,
-  type IClientSubscribeOptions,
-  type IPublishPacket,
-  type MqttClient,
+  IClientOptions,
+  IClientPublishOptions,
+  IClientSubscribeOptions,
+  IPublishPacket,
+  MqttClient,
 } from 'mqtt';
 import { MqttJsConfig, type MqttJsOptions } from './config/js.config.ts';
+import { mqttJsLibrary } from './mqtt-js-library.ts';
 
 /** The library's own options of `.native(...)`: TLS, the last will, reconnects, properties. */
 export type MqttJsNative = IClientOptions;
@@ -60,9 +59,18 @@ const QUOTA_EXCEEDED = 0x97;
  */
 const AUTH_CODES: ReadonlySet<number> = new Set([4, 5, 0x86, 0x87, 0x8c]);
 
+/**
+ * Whether an error is one of MQTT.js with a reason code; never before MQTT.js is loaded, when no
+ * such error can exist.
+ */
+function isReasonCodeError(e: unknown): e is ErrorWithReasonCode {
+  const library = mqttJsLibrary.loaded;
+  return library !== undefined && e instanceof library.ErrorWithReasonCode;
+}
+
 /** Whether an error of MQTT.js is a CONNACK that refused the credentials or a grant. */
 function isAuthRefusal(e: unknown): e is ErrorWithReasonCode {
-  return e instanceof ErrorWithReasonCode && AUTH_CODES.has(e.code);
+  return isReasonCodeError(e) && AUTH_CODES.has(e.code);
 }
 
 /** The user properties of a packet as text, names in lower case. */
@@ -180,6 +188,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     if (isReplacing) {
       await this.disconnect();
     }
+    // Loaded on the first open: an application whose connection never opens never loads MQTT.js.
+    const { connect } = await mqttJsLibrary.load();
     const client = connect(url, {
       protocolVersion: 5,
       ...library,
@@ -479,10 +489,10 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
    */
   private _publishError(e: Error, topic: string): Error {
     // MQTT.js fails the call with the reason code of a refused PUBACK (MQTT 5).
-    if (e instanceof ErrorWithReasonCode && e.code === QUOTA_EXCEEDED) {
+    if (isReasonCodeError(e) && e.code === QUOTA_EXCEEDED) {
       return MqttQuotaError.from(e, { mqtt: this.name, op: 'publish', reasonCode: e.code });
     }
-    if (e instanceof ErrorWithReasonCode && e.code >= REFUSED) {
+    if (isReasonCodeError(e) && e.code >= REFUSED) {
       return MqttPublishRefusedError.from(e, {
         mqtt: this.name,
         reasonCode: e.code,
@@ -502,7 +512,12 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     params: { readonly mqtt: string; readonly filter: string },
   ): Error | undefined {
     // MQTT.js fails the call with the SUBACK when the server refused a filter.
-    if (e instanceof ErrorWithSubackPacket && e.packet.granted.some((g) => this._isRefused(g))) {
+    const library = mqttJsLibrary.loaded;
+    if (
+      library !== undefined &&
+      e instanceof library.ErrorWithSubackPacket &&
+      e.packet.granted.some((g) => this._isRefused(g))
+    ) {
       return e.packet.granted.includes(QUOTA_EXCEEDED)
         ? MqttQuotaError.from(e, { ...params, op: 'subscribe' })
         : MqttSubscriptionRefusedError.from(e, params);
@@ -538,8 +553,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
         `The MQTT.js client of MQTT ${this.name} exists once it is connected`,
         {
           mqtt: this.name,
-          hint: 'The client is created when the connection opens at bootstrap, so native has nothing before.',
-          fix: `Read mqtts.get('${this.name}').native after bootstrap (e.g. in a handler), not in a constructor or at import.`,
+          hint: 'The client is created when the connection opens: at bootstrap for a connection with subscribers or an eager one, else on its first publish.',
+          fix: `Await mqtts.get('${this.name}').connect() before reading .native, read it after a publish, or open the connection at start with .configure({ eager: true }) (MQTT_EAGER=true).`,
         },
       );
     }

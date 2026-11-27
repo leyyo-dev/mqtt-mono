@@ -34,6 +34,13 @@ interface WaitingSubscriber {
   readonly options: MqttSubscribeOptions;
 }
 
+/** A subscriber class compiled by `prepare`: its methods, subscribed by `mount` or `start`. */
+interface PreparedSubscriber {
+  readonly cls: AnyClass;
+  readonly connection: string;
+  readonly methods: readonly WaitingSubscriber[];
+}
+
 /** Options of `@MqttSubscriber`; they hold for every topic of the class. */
 export interface MqttSubscriberOptions {
   /** The MQTT connection it listens on; `main` when left out. */
@@ -154,12 +161,35 @@ export interface MqttSubscriberMountOptions extends CompileOptions {
 /** The MQTT subscribers of the process: subscribed once, after the connections are open. */
 export interface MqttSubscriberPool {
   /**
-   * Compiles the subscriber methods and subscribes each with its filters. `MqttHost` calls it at
+   * Compiles the subscriber methods, before any connection opens: each class becomes an inbound
+   * user of its connection (`use(cls, 'inbound')` of `@leyyo/core`), so the connection opens at
+   * start, and `mount` subscribes it. The subscribers of a connection whose listeners are off
+   * (`listeners: false`, `MQTT_<DRIVER>_LISTENERS=off`, `MQTT_LISTENERS=off`) are held back
+   * instead, logged once at `info`, until `start`. `MqttHost` calls it at bootstrap.
+   * @throws {DeveloperError} `leyyo.mqtt.duplicate-filter`, `leyyo.mqtt.not-found`,
+   * `leyyo.core.connections.inbound-on-outbound` for a subscriber of an outbound driver, and the
+   * checks of `compileHandler`.
+   */
+  prepare(options?: MqttSubscriberMountOptions): void;
+  /**
+   * Subscribes each prepared method with its filters (`prepare` runs first, with these options,
+   * when nothing was prepared); the class becomes a user of its connection. A subscriber of an
+   * optional connection that is down waits for it (`mountWaiting`). `MqttHost` calls it at
    * bootstrap.
-   * @throws {DeveloperError} `leyyo.mqtt.duplicate-filter`, `leyyo.mqtt.not-found`, the checks of
-   * `subscribe` and of `compileHandler`.
+   * @throws {DeveloperError} the checks of `prepare` and of `subscribe`.
    */
   mount(options?: MqttSubscriberMountOptions): Promise<void>;
+  /**
+   * Starts the subscribers held back at start (`prepare`), of one connection or of all; their
+   * connection opens when it is not open yet. A subscriber of an optional connection that is down
+   * waits for it. Called by the application (a command, a hub message) when the pod should take
+   * messages.
+   * @throws {MqttUnavailableError} what `subscribe` throws for a required connection, and its other
+   * errors.
+   */
+  start(connection?: string): Promise<void>;
+  /** The subscriber classes held back at start, of one connection or of all, not started yet. */
+  held(connection?: string): readonly string[];
   /**
    * Subscribes the subscribers of an optional connection that was down when they were mounted;
    * `MqttHost` calls it once the connection is back. A subscriber whose connection is still down
@@ -170,24 +200,79 @@ export interface MqttSubscriberPool {
   stop(): Promise<void>;
   /** The running subscriptions, one per `@OnTopic` method. */
   list(): MqttSubscription[];
-  /** Only for tests: forgets the subscriptions and the waiting subscribers without stopping them. */
+  /**
+   * Only for tests: forgets the subscriptions, the prepared, held and waiting subscribers without
+   * stopping them.
+   */
   $testReset(): void;
 }
 
 class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   private readonly _subscriptions: MqttSubscription[] = [];
   private readonly _waiting: WaitingSubscriber[] = [];
+  /** The subscribers `prepare` compiled for `mount`. */
+  private _prepared: PreparedSubscriber[] | undefined;
+  /** The subscribers held back at start, until `start`. */
+  private readonly _held: PreparedSubscriber[] = [];
 
-  async mount(options: MqttSubscriberMountOptions = {}): Promise<void> {
+  prepare(options: MqttSubscriberMountOptions = {}): void {
     const {
       container = globalContainer,
       subscribers = container.classesBy(subscriberDef),
       ...given
     } = options;
     const compile = { ...given, container };
+    const prepared: PreparedSubscriber[] = [];
+    const held = new Map<string, string[]>();
     for (const cls of subscribers) {
-      this._subscriptions.push(...(await this._subscribe(cls, compile)));
+      const entry = this._compile(cls, compile);
+      // The class listens on the connection (`usedBy` of /infra/ready); an inbound user opens it
+      // at start.
+      const connection = connections.find('mqtt', entry.connection);
+      if (mqtts.get(entry.connection).$leyyo.isListening()) {
+        connection?.use(cls.name, 'inbound');
+        prepared.push(entry);
+        continue;
+      }
+      connection?.assertInbound(cls.name);
+      connection?.use(cls.name);
+      this._held.push(entry);
+      held.set(entry.connection, [...(held.get(entry.connection) ?? []), cls.name]);
     }
+    for (const [mqtt, names] of held) {
+      log.info('subscribers held back until mqttSubscribers.start(...)', {
+        mqtt,
+        subscribers: names,
+      });
+    }
+    this._prepared = prepared;
+  }
+
+  async mount(options: MqttSubscriberMountOptions = {}): Promise<void> {
+    if (this._prepared === undefined) {
+      this.prepare(options);
+    }
+    const prepared = this._prepared ?? [];
+    this._prepared = undefined;
+    for (const entry of prepared) {
+      this._subscriptions.push(...(await this._mountOne(entry)));
+    }
+  }
+
+  async start(connection?: string): Promise<void> {
+    for (const entry of this._held.filter(
+      (h) => connection === undefined || h.connection === connection,
+    )) {
+      this._held.splice(this._held.indexOf(entry), 1);
+      connections.find('mqtt', entry.connection)?.use(entry.cls.name, 'inbound');
+      this._subscriptions.push(...(await this._mountOne(entry)));
+    }
+  }
+
+  held(connection?: string): readonly string[] {
+    return this._held
+      .filter((h) => connection === undefined || h.connection === connection)
+      .map((h) => h.cls.name);
   }
 
   async mountWaiting(connection: string): Promise<void> {
@@ -212,6 +297,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
 
   async stop(): Promise<void> {
     this._waiting.length = 0;
+    this._held.length = 0;
+    this._prepared = undefined;
     const running = this._subscriptions.splice(0);
     await Promise.allSettled(running.map((s) => s.stop()));
   }
@@ -223,6 +310,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   $testReset(): void {
     this._subscriptions.length = 0;
     this._waiting.length = 0;
+    this._held.length = 0;
+    this._prepared = undefined;
   }
 
   /** Whether the error is of an optional connection that is down; its subscribers wait for it then. */
@@ -231,13 +320,15 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     return e instanceof MqttUnavailableError && state !== undefined && !state.isRequired;
   }
 
-  private async _subscribe(cls: AnyClass, compile: CompileOptions): Promise<MqttSubscription[]> {
+  /**
+   * Compiles the `@OnTopic` methods of a subscriber class, without subscribing them.
+   * @throws {DeveloperError} `leyyo.mqtt.duplicate-filter`, `leyyo.mqtt.not-found`, the checks of
+   * `compileHandler`.
+   */
+  private _compile(cls: AnyClass, compile: CompileOptions): PreparedSubscriber {
     const [host] = registry.decoratorsOf(cls, { def: subscriberDef });
     const options = (host?.options as MqttSubscriberOptions | undefined) ?? {};
     const mqtt = mqtts.get(options.mqtt);
-    // The class listens on the connection (`usedBy` of /infra/ready).
-    const connection = connections.find('mqtt', mqtt.name);
-    connection?.use(cls.name);
     const owners = new Map<string, string>();
     const methods: { plan: HandlerPlan; spec: OnTopicSpec }[] = [];
     for (const entry of registry.decoratorsOf(cls, { def: onTopicDef })) {
@@ -263,15 +354,30 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       }
       methods.push({ plan: compileHandler(cls, member, { ...compile, joinScope: true }), spec });
     }
-    const subscriptions: MqttSubscription[] = [];
-    try {
-      for (const { plan, spec } of methods) {
+    return {
+      cls,
+      connection: mqtt.name,
+      methods: methods.map(({ plan, spec }) => {
         const { filters, ...rest } = spec;
-        const entry: WaitingSubscriber = {
+        return {
           cls,
           connection: mqtt.name,
           options: { ...rest, filters, handler: (message) => this._handle(plan, message) },
         };
+      }),
+    };
+  }
+
+  /**
+   * Subscribes the methods of a prepared class; those of an optional connection that is down wait
+   * for it. A failure stops what this class subscribed already.
+   */
+  private async _mountOne(prepared: PreparedSubscriber): Promise<MqttSubscription[]> {
+    const mqtt = mqtts.get(prepared.connection);
+    const connection = connections.find('mqtt', mqtt.name);
+    const subscriptions: MqttSubscription[] = [];
+    try {
+      for (const entry of prepared.methods) {
         // An optional connection that is down: the method subscribes once it is back.
         if (connection !== undefined && !connection.isRequired && !connection.isUp) {
           this._waiting.push(entry);

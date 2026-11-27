@@ -30,7 +30,8 @@
 # @leyyo/mqtt-mono
 
 MQTT of the Leyyo platform for Node.js: the MQTT base, its client drivers and a broker inside the
-process. An MQTT connection is named, opens at bootstrap and closes at shutdown. Topics are MQTT
+process. An MQTT connection is named; it opens at bootstrap when a subscriber uses it or it is
+eager, otherwise on its first publish, and closes at shutdown. Topics are MQTT
 topics (`devices/42/telemetry`), filters take `+` and `#`; QoS 0, 1 and 2, retained messages and
 shared subscriptions are part of the base. On MQTT 5 publishing writes the correlation id and the
 data version as user properties; every received message runs in a context of its own and is
@@ -60,7 +61,12 @@ Planned packages are in `workspaces.md`, the decisions in `docs/decisions.md`, l
 The client connections are data sources (the leyyo `dsr` rule):
 `MqttJs.create().configure(MQTT_JS_CONFIG).attach()` reads `MQTT_JS_*`, `.configure({ url })` takes
 the options; the default name is `main`. The broker inside the process stays a provider (the
-`mqtt-broker` area). `@leyyo/mqtt-js` was `@leyyo/mqtt-mqttjs`.
+`mqtt-broker` area) and always listens at start. `@leyyo/mqtt-js` was `@leyyo/mqtt-mqttjs`.
+
+A client driver loads its library only when its connection opens, so importing it loads none. The
+library is re-exported from the driver's `/sdk` entry only, never from its main entry: a project
+that imported `mqttjs` from `@leyyo/mqtt-js` or `awsCrt` from `@leyyo/mqtt-aws` imports it from
+`@leyyo/mqtt-js/sdk` or `@leyyo/mqtt-aws/sdk` (breaking).
 
 The MQTT.js driver runs the shared suite against an Aedes broker in the test process every time;
 the MQTT.js and AWS drivers run it against a real server on MQTT 5 when their keys are set

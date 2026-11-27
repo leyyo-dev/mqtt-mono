@@ -1,5 +1,11 @@
 import { isIP } from 'node:net';
-import { DeveloperError, provider, Provider, ProviderSetup } from '@leyyo/core';
+import {
+  type ConnectionDirection,
+  DeveloperError,
+  provider,
+  Provider,
+  ProviderSetup,
+} from '@leyyo/core';
 
 /** The largest remaining length MQTT can encode (four bytes of 7 bits). */
 const MQTT_MAX_REMAINING_LENGTH = 268_435_455;
@@ -57,6 +63,12 @@ export class MqttBrokerSetup<
  * open, and closes it at shutdown, after them.
  */
 export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
+  /**
+   * What the broker does: `inbound`, it takes the connections and messages of clients, so it
+   * always listens at start (`dsr.3.8`), whatever uses it; `eager` and `listeners` do not apply.
+   */
+  static direction: ConnectionDirection = 'inbound';
+
   readonly area = 'mqtt-broker';
   readonly port: number;
   readonly host: string;
@@ -105,6 +117,11 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
       );
     }
     this.maxPacketBytes = maxPacketBytes;
+  }
+
+  /** What the broker does with its clients: the `static direction` of its class. */
+  get direction(): ConnectionDirection {
+    return (this.constructor as { direction?: ConnectionDirection }).direction ?? 'inbound';
   }
 
   /** Whether the host reaches only the same machine (`localhost`, `127.x.x.x`, `::1`). */

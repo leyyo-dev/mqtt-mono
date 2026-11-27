@@ -3,6 +3,8 @@ import {
   asl,
   callHandler,
   BaseError,
+  config,
+  type ConnectionDirection,
   connections,
   correlation,
   DeveloperError,
@@ -28,6 +30,7 @@ import type { MqttAuthenticationError } from './errors/mqtt-authentication.error
 import type { MqttQuotaError } from './errors/mqtt-quota.error.ts';
 import { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
+import { MqttConfig } from './config/mqtt.config.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
@@ -95,6 +98,19 @@ export interface MqttOptions {
    * which delivers every message at once.
    */
   readonly maxPending?: number | undefined;
+  /**
+   * Whether the connection opens at start also without subscribers. Off by default: a connection
+   * with a subscriber opens at start, one without opens on its first publish (or other call), so
+   * its library is loaded and its connection made only then, and a wrong secret shows there. Its
+   * config is still read and checked at start. `MQTT_EAGER` wins over it.
+   */
+  readonly eager?: boolean | undefined;
+  /**
+   * Whether its subscribers subscribe at start; on by default. Off, they are held back (logged
+   * once, waiting in the health check) until `mqttSubscribers.start(...)`: one image runs web pods
+   * without subscribers and worker pods with them. `MQTT_LISTENERS` wins over it.
+   */
+  readonly listeners?: boolean | undefined;
 }
 
 /**
@@ -112,6 +128,16 @@ export interface MqttBaseLeyyo<O> {
   options(): O;
   /** What `.native(...)` gave the driver; `undefined` without it. */
   readonly library: unknown;
+  /**
+   * Whether the connection opens at start also without subscribers: `MQTT_EAGER`, else its own
+   * `eager`. Reads its options (after the config load).
+   */
+  isEager(): boolean;
+  /**
+   * Whether its subscribers subscribe at start: `MQTT_LISTENERS`, else its own `listeners`. Reads
+   * its options (after the config load).
+   */
+  isListening(): boolean;
   /** Pauses the subscribers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
   pauseReaders(command: MessagingReaderCommand): Promise<void>;
   /** Resumes the subscribers the command names that no other pause holds. */
@@ -371,6 +397,14 @@ export abstract class MqttBase<
     return { configure: (value) => setup.configure(value) };
   }
 
+  /**
+   * What the driver does with its server: `mixed` for an MQTT client (it publishes and
+   * subscribes). A driver that only publishes says `outbound`; a subscriber mounted on it is a
+   * developer error at start. Read by `MqttHost` to decide when the connection opens
+   * (`connections.start` of `@leyyo/core`).
+   */
+  static direction: ConnectionDirection = 'mixed';
+
   /** The name of the connection, unique among the MQTT connections of the process. */
   readonly name: string;
   /** The driver, e.g. `js`. */
@@ -441,6 +475,8 @@ export abstract class MqttBase<
   get $leyyo(): MqttBaseLeyyo<O> {
     this._mqttLeyyo ??= {
       options: () => this.resolved(),
+      isEager: () => this._areaSettings()?.eager ?? this.resolved().eager === true,
+      isListening: () => this._areaSettings()?.listeners ?? this.resolved().listeners !== false,
       library: this._mqttLibrary,
       pauseReaders: (command) => this._pauseReaders(command),
       resumeReaders: (command) => this._resumeReaders(command),
@@ -504,6 +540,11 @@ export abstract class MqttBase<
     ) as Partial<T>;
   }
 
+  /** What the driver does with its server: the `static direction` of its class. */
+  get direction(): ConnectionDirection {
+    return (this.constructor as { direction?: ConnectionDirection }).direction ?? 'mixed';
+  }
+
   /**
    * The client of the driver's library, for what Leyyo does not offer.
    * @throws {DeveloperError} `leyyo.mqtt.not-open` before the connection is open.
@@ -520,8 +561,9 @@ export abstract class MqttBase<
   abstract get hasProperties(): boolean;
 
   /**
-   * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. Does
-   * nothing when it is open.
+   * Opens the connection: `MqttHost` calls it at bootstrap for a connection with subscribers or an
+   * eager one, else its first call (a publish) does, after the config is loaded. Does nothing when
+   * it is open; concurrent calls share one open.
    * @throws {ConfigLoadError} when the config of the connection is missing or wrong (never mapped).
    * @throws {MqttUnavailableError} When the first attempt fails, and the errors of the driver.
    * @throws {MqttTimeoutError} When the open takes longer than `callTimeoutMs`; an open that ends
@@ -637,6 +679,11 @@ export abstract class MqttBase<
       return;
     }
     await closing;
+  }
+
+  /** `MQTT_EAGER` and `MQTT_LISTENERS`, once the config is loaded. */
+  private _areaSettings(): MqttConfig | undefined {
+    return config.isLoaded ? config.get(MqttConfig) : undefined;
   }
 
   /**
@@ -1374,7 +1421,11 @@ export abstract class MqttBase<
     return cls.from(e, { mqtt: this.name, op });
   }
 
-  /** Opens the connection from the resolved options; fails when the first attempt fails. */
+  /**
+   * Opens the connection from the resolved options; fails when the first attempt fails. A driver
+   * loads its library here (`await import(...)`, types with `import type`), so an application
+   * whose connection never opens never loads it.
+   */
   protected abstract open(): Promise<void>;
   /**
    * Asks the server one cheap question for the health check (`ping`): a round trip that changes
@@ -1801,6 +1852,10 @@ export abstract class MqttBase<
       connection?.assertUp();
     }
     try {
+      // A connection left for its first use opens here; concurrent first calls share one open.
+      if (connection !== undefined && !this.isConnected) {
+        await connection.ensureOpen();
+      }
       if (!this.isConnected) {
         throw new MqttUnavailableError({ mqtt: this.name, op });
       }

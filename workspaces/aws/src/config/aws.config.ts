@@ -87,4 +87,14 @@ export class MqttAwsConfig implements MqttAwsConf {
   @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `MQTT_AWS_MAX_PENDING`: the most messages one subscriber holds; 1000 by default. */
   @Field('leyyo.core.Integer | undefined') maxPending: number | undefined;
+  /**
+   * `MQTT_AWS_EAGER`: the connection opens at start also without subscribers; off when missing (it
+   * opens on its first publish). `MQTT_EAGER` wins over it.
+   */
+  @Field('boolean | undefined') eager: boolean | undefined;
+  /**
+   * `MQTT_AWS_LISTENERS`: `off` holds its subscribers back at start until
+   * `mqttSubscribers.start(...)`; on when missing. `MQTT_LISTENERS` wins over it.
+   */
+  @Field('boolean | undefined') listeners: boolean | undefined;
 }

@@ -415,6 +415,89 @@ the endpoint, the certificates); a change while running never touches them, and 
 
 **mqtt-u22** mqtt-t168, mqtt-t160, mqtt-t51
 
+## A connection opens when it is first used
+
+**Situation.** An API service publishes a command to devices now and then; it subscribes to
+nothing. Opening the MQTT connection at every start costs a connection per pod on the server, and a
+broker that is down at that moment holds the start of a service that may not publish for hours.
+
+**In NestJS.** A `ClientMqtt` (`ClientsModule`) connects on its first `emit` or `send` unless the
+application calls `connect()` itself, usually in `onApplicationBootstrap`; the choice is made per
+client in code, and a microservice that listens connects at start.
+
+**What Leyyo offers.** A connection opens at bootstrap only when a `@MqttSubscriber` uses it or it
+is eager; any other opens on its first publish, concurrent first calls sharing one open. The
+config is still read and checked at bootstrap.
+
+```ts
+MqttJs.named('commands').configure(MQTT_JS_CONFIG); // no subscriber: opens on its first publish
+MqttJs.named('devices').configure({ url, eager: true }); // opens at bootstrap anyway
+```
+
+**What it brings.**
+
+- No connection to the server from a pod that never publishes on it.
+- A wrong key or URL still stops the start; only what the server alone can refuse (a password)
+  shows on the first publish.
+- Until it opens, the health check is `UP` with `{ connection: 'idle' }`.
+- `MQTT_EAGER=true` opens every connection at bootstrap without a code change; `MQTT_EAGER=false`
+  turns the `eager` of the setups off.
+
+**Why it is shaped this way.** Whether a connection is needed at start follows from what is
+mounted on it: a subscriber must take messages from the first second, a publisher only needs the
+connection when it publishes. A subscriber on a driver that only publishes is a mistake of the
+setup, so it stops the start (`leyyo.core.connections.inbound-on-outbound`).
+
+**mqtt-u204** mqtt-t199, mqtt-t200
+
+## Web pods and worker pods from one image
+
+**Situation.** One image runs as web pods that serve HTTP and publish commands, and as worker pods
+that take the telemetry. The web pods must not subscribe: their CPU and memory are sized for
+HTTP, and the telemetry should be handled only where the workers scale with it.
+
+**In NestJS.** The application decides in `main.ts` whether to call `connectMicroservice` for the
+MQTT transport, from a variable it reads itself; there is no per-connection switch.
+
+**What Leyyo offers.** `listeners: false` on a connection, or `MQTT_LISTENERS=off` for every
+connection of the pod, holds the subscribers back: they are compiled at bootstrap, logged once,
+listed by `mqttSubscribers.held()` and in the health check, and subscribe on
+`mqttSubscribers.start()`.
+
+```ts
+// worker pods leave MQTT_LISTENERS unset; web pods set MQTT_LISTENERS=off
+await mqttSubscribers.start('devices'); // later, from a command or a hub message
+```
+
+**What it brings.**
+
+- The same code and image for both roles; the deployment sets one variable.
+- A held subscriber does not open its connection; a web pod that never publishes keeps it closed.
+- The health check shows `held: ['TelemetrySubscriber']`, so an operator sees what waits, and it
+  never makes the check `DOWN`.
+
+**mqtt-u205** mqtt-t201
+
+## The MQTT library loads only when a connection opens
+
+**Situation.** A service imports `@leyyo/mqtt-aws` for a feature that runs in some deployments only.
+aws-crt brings a native part; loading it in every process costs memory and start time for nothing.
+
+**In NestJS.** The MQTT transport loads the `mqtt` package when the client or server is created,
+whether or not it ever connects.
+
+**What Leyyo offers.** The drivers load MQTT.js and aws-crt when the connection opens, not when the
+package is imported. The libraries are re-exported only from the `/sdk` entries
+(`import { mqttjs } from '@leyyo/mqtt-js/sdk'`, `import { awsCrt } from '@leyyo/mqtt-aws/sdk'`),
+so importing a driver loads none.
+
+**What it brings.**
+
+- A process whose connection never opens never loads the library or its native part.
+- Code that needs the library's types or builders imports them from `/sdk` and loads it knowingly.
+
+**mqtt-u206** mqtt-t202, mqtt-t203
+
 ## Broker over WebSocket (planned, todo [3])
 
 **Situation.** Browsers and devices behind HTTP proxies cannot open raw TCP to port 1883.

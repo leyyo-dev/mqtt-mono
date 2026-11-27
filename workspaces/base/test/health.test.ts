@@ -70,7 +70,8 @@ describe('health checks', () => {
     const check = infra.checks.get('mqtt-devices');
     assert.equal(check?.critical, false);
     assert.equal(check.connection?.isRequired, false);
-    testMatch.same(check.connection.users, [TelemetryPublisher.name, TelemetrySubscriber.name]);
+    // The subscribers are prepared before the publishers are declared: they decide the opens.
+    testMatch.same(check.connection.users, [TelemetrySubscriber.name, TelemetryPublisher.name]);
     await assert.rejects(check.check(new AbortController().signal));
     await assert.rejects(
       devices.publish('devices/d-1/telemetry', { data: 1 }),
@@ -89,7 +90,7 @@ describe('health checks', () => {
 
 describe('tasks of leyyo run', () => {
   // After mqtt-t89: its subscriber and publisher stay in the registry, bound to the connection `devices`.
-  test('[mqtt-t90] a task run opens the connection and declares the publishers but subscribes no subscriber', async () => {
+  test('[mqtt-t90] a task run declares the publishers but subscribes no subscriber; the connection opens on its first publish', async () => {
     mqttTesting.loadConfig();
     const got: unknown[] = [];
     @MqttSubscriber({ mqtt: 'devices' })
@@ -109,10 +110,12 @@ describe('tasks of leyyo run', () => {
     try {
       const host = new MqttHost();
       await host.connect();
-      assert.equal(devices.isConnected, true);
+      // No subscriber is mounted in a task, so nothing opens the connection at start.
+      assert.equal(devices.isConnected, false);
       testMatch.same(declare.mock.calls, testMatch.someOf([['devices/{deviceId}/telemetry']]));
       assert.equal(mqttSubscribers.list().length, 0);
       await devices.publish('devices/d-1/alarm', { data: 1 });
+      assert.equal(devices.isConnected, true);
       await devices.drain();
       testMatch.same(got, []);
       await host.close();

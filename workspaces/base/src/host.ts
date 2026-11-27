@@ -2,6 +2,7 @@ import {
   closing,
   type Connection,
   connections,
+  type ConnectionSpec,
   containerOf,
   healthChecks,
   Injectable,
@@ -41,8 +42,9 @@ export class MqttBrokerHost {
 }
 
 /**
- * Puts the MQTT connections into the lifecycle: they open at bootstrap, once the broker of the
- * process listens, and close at shutdown. Every connection gets a non-critical health check,
+ * Puts the MQTT connections into the lifecycle: a connection with a subscriber (or an eager one)
+ * opens at bootstrap, once the broker of the process listens, any other on its first publish; all
+ * close at shutdown. Every connection gets a non-critical health check,
  * `mqtt-<name>`, through `healthChecks` of `@leyyo/core`, and `mqttMetrics` measures the messages;
  * both reach the endpoints once the application plugs a health and metrics package into the core.
  * Joins the application when the package is imported; never call it yourself.
@@ -50,31 +52,34 @@ export class MqttBrokerHost {
 @Injectable()
 export class MqttHost {
   /**
-   * Opens every attached connection, registers their health checks, declares the publishers, then
-   * subscribes the subscribers. A required connection that fails stops the start; an optional one
-   * (`.optional()`) is tried again in the background, and its subscribers subscribe once it is
-   * back. In a task of `leyyo run` the subscribers are not mounted (`tasks.isTask`): the
-   * connections open and the publishers are declared, so the task may publish, but nothing takes
-   * messages.
-   * @throws {DeveloperError} the checks of `mqttPublishers.declare` and `mqttSubscribers.mount`.
+   * Reads the config of every attached connection (a wrong config stops the start, opened or not),
+   * prepares the subscribers, opens the connections a subscriber uses and the eager ones
+   * (`.configure({ eager: true })`, `MQTT_<DRIVER>_EAGER`, `MQTT_EAGER`), registers their health
+   * checks, declares the publishers, then subscribes the subscribers. Any other connection opens
+   * on its first publish (its driver loads its library then), and its health check is `UP` until
+   * then. A required connection that fails stops the start; an optional one (`.optional()`) is
+   * tried again in the background, and its subscribers subscribe once it is back. In a task of
+   * `leyyo run` the subscribers are not mounted (`tasks.isTask`): the publishers are declared and
+   * the task may publish, but nothing takes messages.
+   * @throws {DeveloperError} the checks of `mqttSubscribers.prepare`, `mqttPublishers.declare` and
+   * `mqttSubscribers.mount`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
     mqtts.$leyyo.verify();
-    await Promise.all(
-      mqtts.list().map((m) =>
-        connections.open({
-          area: 'mqtt',
-          name: m.name,
-          open: () => m.connect(),
-          probe: () => this._probe(m),
-          unavailable: () => new MqttUnavailableError({ mqtt: m.name, op: 'down' }),
-        }),
-      ),
-    );
-    this._registerChecks();
+    const list = mqtts.list();
+    // Read and checked at start, also for a connection that opens later.
+    list.forEach((m) => m.$leyyo.options());
+    const specs = list.map((m) => this._specOf(m));
+    specs.forEach((s) => connections.register(s));
     // The handlers of the application this host runs in, not every class of the process.
     const container = containerOf(this);
+    // The subscribers first: they decide which connections open at start.
+    if (!tasks.isTask) {
+      mqttSubscribers.prepare({ container });
+    }
+    await Promise.all(specs.map((s) => connections.start(s)));
+    this._registerChecks();
     mqttPublishers.declare(container);
     if (!tasks.isTask) {
       await mqttSubscribers.mount({ container });
@@ -108,10 +113,35 @@ export class MqttHost {
           name,
           critical: false,
           ...this._connectionOf(connection.name),
-          check: () => connection.ping(),
+          // A connection left for its first publish is UP, with the subscribers held back on it.
+          idleDetails: () => this._heldOf(connection.name),
+          check: async () => {
+            await connection.ping();
+            const held = this._heldOf(connection.name);
+            return held === undefined ? undefined : { status: 'UP', details: held };
+          },
         });
       }
     }
+  }
+
+  /** How `connections` opens a connection, and when (its direction, whether it is eager). */
+  private _specOf(mqtt: MqttBase): ConnectionSpec {
+    return {
+      area: 'mqtt',
+      name: mqtt.name,
+      open: () => mqtt.connect(),
+      probe: () => this._probe(mqtt),
+      unavailable: () => new MqttUnavailableError({ mqtt: mqtt.name, op: 'down' }),
+      direction: mqtt.direction,
+      isEager: mqtt.$leyyo.isEager(),
+    };
+  }
+
+  /** The subscribers held back on a connection, for its check; `undefined` without any. */
+  private _heldOf(mqtt: string): { held: readonly string[] } | undefined {
+    const held = mqttSubscribers.held(mqtt);
+    return held.length === 0 ? undefined : { held };
   }
 
   /**
