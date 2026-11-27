@@ -448,7 +448,7 @@ mounted on it: a subscriber must take messages from the first second, a publishe
 connection when it publishes. A subscriber on a driver that only publishes is a mistake of the
 setup, so it stops the start (`leyyo.core.connections.inbound-on-outbound`).
 
-**mqtt-u204** mqtt-t199, mqtt-t200
+**mqtt-u204** mqtt-t199, mqtt-t200, mqtt-t207
 
 ## Web pods and worker pods from one image
 

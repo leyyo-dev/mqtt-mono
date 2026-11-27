@@ -24,10 +24,11 @@ import {
   mqtts,
   MqttSubscriber,
   mqttSubscribers,
+  MqttUnavailableError,
   OnTopic,
 } from '@leyyo/mqtt';
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
-import { RefusingMqtt } from './fixtures/flaky.ts';
+import { FlakyMqtt, RefusingMqtt } from './fixtures/flaky.ts';
 
 afterEach(async () => {
   await reset();
@@ -246,6 +247,61 @@ describe('connections opened on their first use', () => {
       assert.equal(mqttSubscribers.list().length, 1);
     } finally {
       await offHost.close();
+    }
+  });
+
+  // After mqtt-t201: the subscriber of mqtt-t200 is still bound to the connection `events`.
+  test('[mqtt-t207] a first open that fails: a required connection fails the call as unavailable and opens again on its next use; an optional one is marked down, fails at once and is opened again in the background', async () => {
+    config.load({ sources: [testTool.source()] });
+    const main = FlakyMqtt.flaky().configure({}).attach();
+    MqttMemory.create('events').configure({}).attach();
+    const open = vi.spyOn(main, 'connect');
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      assert.equal(main.isConnected, false);
+      main.failOpen = new Error('connection refused');
+      await assert.rejects(main.publish('orders/o-1/created', { data: 1 }), MqttUnavailableError);
+      assert.equal(main.isConnected, false);
+      // A required connection is not failed at once: its next use reaches the broker again.
+      await assert.rejects(main.publish('orders/o-1/created', { data: 2 }), MqttUnavailableError);
+      assert.equal(open.mock.calls.length, 2);
+      main.failOpen = undefined;
+      await main.publish('orders/o-1/created', { data: 3 });
+      assert.equal(main.isConnected, true);
+      assert.equal(open.mock.calls.length, 3);
+      assert.equal(connections.find('mqtt', 'main')?.isUp, true);
+      // Only the last publish reached the broker.
+      assert.equal(main.native.published.get('orders/o-1/created')?.length, 1);
+    } finally {
+      await host.close();
+    }
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    vi.useFakeTimers();
+    const audit = FlakyMqtt.flaky('audit').configure({}).optional().attach();
+    MqttMemory.create('events').configure({}).attach();
+    const opens = vi.spyOn(audit, 'connect');
+    const optionalHost = new MqttHost();
+    await optionalHost.connect();
+    try {
+      assert.equal(audit.isConnected, false);
+      assert.equal(connections.find('mqtt', 'audit')?.isIdle, true);
+      audit.failOpen = new Error('connection refused');
+      await assert.rejects(audit.publish('audits/written', { data: 1 }), MqttUnavailableError);
+      const connection = connections.find('mqtt', 'audit');
+      assert.equal(connection?.isUp, false);
+      // Known to be down: the next use fails at once, without an open.
+      await assert.rejects(audit.publish('audits/written', { data: 2 }), MqttUnavailableError);
+      assert.equal(opens.mock.calls.length, 1);
+      audit.failOpen = undefined;
+      await vi.advanceTimersByTimeAsync(1000);
+      assert.equal(connection.isUp, true);
+      assert.equal(audit.isConnected, true);
+      await audit.publish('audits/written', { data: 3 });
+      assert.equal(audit.native.published.get('audits/written')?.length, 1);
+    } finally {
+      await optionalHost.close();
     }
   });
 });
