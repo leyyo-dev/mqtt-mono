@@ -292,13 +292,77 @@ mqttSubscribers.lazy('velo.devices.DiagnosticsSubscriber', {
 - **Imported early.** A class that other code imports before the start is still the lazy
   subscriber: it is subscribed once, by its declaration, never mounted as an eager one too; options
   on its `@MqttSubscriber` or `@OnTopic` then stop the start (`leyyo.mqtt.lazy-declared-twice`). A
-  class of `@MqttSubscriber` that `mqttSubscribers.lazy` does not name stays eager.
+  class of `@MqttSubscriber` that `mqttSubscribers.lazy` does not name stays eager,
+  unless it is marked `@Lazy()` (below).
 - **A unit loads as a whole.** The catalog imports every entry of the subscriber's unit; a
   subscriber that should load alone has a unit of its own. Loaded code stays until the process
   ends: JavaScript cannot unload a module.
 - The declaration rests on `lazyHost` of `@leyyo/core`, as `listeners.lazy` of `@leyyo/broker` and
   `scheduler.lazy` of `@leyyo/scheduler` do: the same check at start, one shared load and a failed
   load tried again.
+
+### A subscriber marked `@Lazy()`
+
+A class marked `@Lazy()` of `@leyyo/core` keeps its declaration where an eager subscriber has it,
+on the class, and needs no `mqttSubscribers.lazy` call and no unit: `leyyo gen` reads the class
+and writes its record into `src/leyyo.lazy.gen.ts`, which `main.ts` imports first. The record
+holds what the decorators were given, so the start knows the subscriber without importing its
+file.
+
+```ts
+// device.subscriber.ts: never imported at start (other code uses `import type` only)
+@Fqn('velo.devices.DeviceSubscriber')
+@Lazy()
+@MqttSubscriber({ mqtt: 'devices' })
+export class DeviceSubscriber {
+  @OnTopic('devices/+/telemetry', { qos: 1, group: 'telemetry-writer' })
+  @Input(TelemetryDto)
+  async received(data: TelemetryDto, ctx: HandlerContext): Promise<void> { ... }
+
+  @OnTopic(['devices/+/status', 'gateways/+/status'])
+  @Input(StatusDto)
+  async status(data: StatusDto): Promise<void> { ... }
+}
+
+// its record in src/leyyo.lazy.gen.ts (kind 'mqtt-subscriber'), written by leyyo gen
+data: {
+  options: { mqtt: 'devices' },
+  methods: [
+    { member: 'received', args: ['devices/+/telemetry', { qos: 1, group: 'telemetry-writer' }] },
+    { member: 'status', args: [['devices/+/status', 'gateways/+/status']] },
+  ],
+},
+```
+
+- **The record.** Its kind is `mqtt-subscriber` and its `data` holds `options`, those of
+  `@MqttSubscriber`, and `methods`, one `{ member, args }` per `@OnTopic` method with the
+  arguments of `@OnTopic` as written (a filter or an array of filters, then its options), sorted
+  by method and then by arguments. `@OnTopic('a/b', undefined)` and `@OnTopic('a/b')` give the
+  same record. `leyyo gen` writes it from literal values only: filters, options or policies
+  written inline. A constant or a policy imported from elsewhere is reported by `leyyo gen` and
+  the class is left out, as is a class without an `@OnTopic` method. Never edit the generated
+  file by hand.
+- **One subscription per method.** At start the subscriber subscribes from its record
+  (`lazyRecords.of('mqtt-subscriber')`) on the connection of its `@MqttSubscriber`, one
+  subscription per `@OnTopic` method with that method's QoS, group, reason and format, as an eager
+  class subscribes; nothing is imported, and a malformed filter stops the start
+  (`leyyo.mqtt.invalid-filter`). This differs from `mqttSubscribers.lazy`, whose filters share one
+  subscription and one set of options. The class loads on its first message, once, and is logged
+  as `lazy subscriber loaded`; a failed load fails that message, as for `mqttSubscribers.lazy`.
+- **A stale record.** When the class loads, its declaration is compared with its record
+  (`lazyRecords.verify` of `lazyRecords.hostDataOf`). A record that differs (`leyyo gen` was not
+  run after the class changed) is the developer warning `leyyo.core.lazy.stale.record`; the
+  subscriber keeps the recorded subscriptions until the next start. A message of a recorded filter
+  that the class no longer handles fails with `leyyo.mqtt.lazy-filters-mismatch` (the `filter`
+  named), like a failing handler: logged (`an MQTT message could not be handled`) and
+  acknowledged, so it is lost; it never passes unhandled. A filter the class added is not
+  subscribed until `leyyo gen` and a new start.
+- **Loaded at start.** With `LEYYO_LAZY=off` (tests), or when other code imported the class before
+  the start, the subscriber is mounted as an eager one, from its class, and its record is only
+  compared with it, with the same warning when it is stale.
+- **One declaration.** A class with a record that `mqttSubscribers.lazy` declares too stops the
+  start (`leyyo.mqtt.duplicate-subscriber`): keep one of the two. A record without a filter stops
+  it too (`leyyo.mqtt.no-filters`).
 
 ## A broker inside the process
 

@@ -105,3 +105,19 @@ leyyo/pubsub-mono):
    the handler carry the trace, and every driver gets it without code of its own.
 3. **MQTT 3.1.1 starts its own traces.** It has no user properties, so a message carries no trace
    context.
+
+## 2026-11-27: `@Lazy()` subscribers
+
+A class marked `@Lazy()` of `@leyyo/core` (common-1475) keeps its declaration on its class, as
+`@Lazy()` listeners of leyyo/broker-mono do:
+
+1. **The record is read at start.** `leyyo gen` writes the arguments of `@MqttSubscriber` and of
+   each `@OnTopic` as written (`@OnTopic` keeps them with `lazyRecords.keepArgs`, so the loaded
+   class compares alike), and the start subscribes from them without importing the class.
+2. **One subscription per method.** A recorded subscriber subscribes as an eager class does, each
+   `@OnTopic` method with its own QoS, group and format, since the record keeps them per method;
+   only `mqttSubscribers.lazy`, which declares the options once, keeps one subscription for all its
+   filters.
+3. **A stale record is a warning.** A message of a filter the class dropped fails like a failing
+   handler (logged and acknowledged) instead of passing unhandled; a class with both a record and
+   `mqttSubscribers.lazy` stops the start, since it subscribes once.

@@ -547,6 +547,51 @@ lost goes through a broker (leyyo/broker-mono), whose lazy listeners retry and d
 
 **mqtt-u213** mqtt-t210, mqtt-t211, mqtt-t212
 
+## A lazy subscriber declared on its class
+
+**Situation.** A diagnostics subscriber with a heavy class should load on its first message, but
+its team keeps the filters, QoS and shared groups where they read them every day: on `@OnTopic` of
+each method. Declaring them a second time with `mqttSubscribers.lazy` in a unit file means two
+places to keep in step, and one QoS and group for all the filters of the class.
+
+**In NestJS.** An MQTT handler (`@MessagePattern` or `@EventPattern` of the MQTT transport) is a
+method of a controller loaded with its module; `LazyModuleLoader` loads a module only from code
+that calls it.
+
+**What Leyyo offers.** `@Lazy()` on an `@MqttSubscriber` class. `leyyo gen` reads the class and
+writes its record (the options of `@MqttSubscriber`, and each `@OnTopic` method with its filters
+and options) into `src/leyyo.lazy.gen.ts`, which `main.ts` imports first. At start each method is
+subscribed from the record with its own options, as an eager class is, without importing the
+file; the class loads on its first message and is compared with its record. A stale record is the
+developer warning `leyyo.core.lazy.stale.record`, and a message of a recorded filter the class no
+longer handles fails with the filter named instead of passing unhandled. With `LEYYO_LAZY=off`, or
+a class imported early, the subscriber is mounted eagerly from its class. A class declared by both
+a record and `mqttSubscribers.lazy`, or a record without a filter, stops the start.
+
+```ts
+@Fqn('velo.devices.DeviceSubscriber')
+@Lazy()
+@MqttSubscriber({ mqtt: 'devices' })
+export class DeviceSubscriber {
+  @OnTopic('devices/+/telemetry', { qos: 1, group: 'telemetry-writer' })
+  async received(data: TelemetryDto): Promise<void> { ... }
+
+  @OnTopic(['devices/+/status', 'gateways/+/status'])
+  async status(data: StatusDto): Promise<void> { ... }
+}
+```
+
+**What it brings.**
+
+- One declaration, on the class, for an eager and a lazy subscriber alike, with a QoS and a group
+  per method.
+- The start still imports nothing of the class; its subscriptions and shared groups are there from
+  the start.
+- A forgotten `leyyo gen` shows as a warning and a failed message with the filter named.
+- Tests load every lazy class at start with one variable.
+
+**mqtt-u218** mqtt-t215, mqtt-t216
+
 ## A device message's span continues the publisher's trace
 
 **Situation.** A gateway publishes meter readings over MQTT 5, and a service stores them. When a
