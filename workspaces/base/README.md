@@ -206,8 +206,12 @@ mqttSubscribers.start(...)`, with the connection and the classes). `mqttSubscrib
   test finds it open right after the start, its `native` (the server's state) at hand.
   `.configure({ eager: false })` leaves it for its first use, and `MQTT_EAGER=false` still wins
   over both.
-- `native` of a client driver throws `leyyo.mqtt.not-open` while the connection is not open: await
-  `connect()` before reading it, read it after a publish, or make the connection eager.
+- `native` throws `leyyo.mqtt.not-open` while the connection is not open, on every client driver
+  and `MqttMemory` alike: before its first open (for the memory connection only with
+  `eager: false` or `MQTT_EAGER=false`) and again after `close()` (at shutdown). Await `connect()`
+  before reading it, read it after a publish, or make the connection eager. A test that inspects
+  the server's state after shutdown keeps a reference taken while the connection is open
+  (`const state = mqtt.native;`).
 - A driver says whether its connections open at bootstrap when nothing else decides in
   `static defaultEager` (`false` on `MqttBase`, `true` on `MqttMemory`); a connection's own
   `eager` and `MQTT_EAGER` win over it.
