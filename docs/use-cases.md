@@ -425,9 +425,9 @@ broker that is down at that moment holds the start of a service that may not pub
 application calls `connect()` itself, usually in `onApplicationBootstrap`; the choice is made per
 client in code, and a microservice that listens connects at start.
 
-**What Leyyo offers.** A connection opens at bootstrap only when a `@MqttSubscriber` uses it or it
-is eager; any other opens on its first publish, concurrent first calls sharing one open. The
-config is still read and checked at bootstrap.
+**What Leyyo offers.** A connection opens at bootstrap only when a subscriber uses it (a
+`@MqttSubscriber` or a lazy one) or it is eager; any other opens on its first publish, concurrent
+first calls sharing one open. The config is still read and checked at bootstrap.
 
 ```ts
 MqttJs.named('commands').configure(MQTT_JS_CONFIG); // no subscriber: opens on its first publish
@@ -500,6 +500,52 @@ so importing a driver loads none.
 - Code that needs the library's types or builders imports them from `/sdk` and loads it knowingly.
 
 **mqtt-u206** mqtt-t202, mqtt-t203
+
+## A rarely used subscriber loaded on its first message
+
+**Situation.** A fleet service subscribes to telemetry, status and a few rare topics. One of them,
+the crash dump a device sends after a failure, is handled by a heavy class that pulls in a
+symbolizer and a large firmware map. Every pod imports that class at start and keeps it in memory,
+although a crash dump comes a few times a week, and a cold start pays its import every time.
+
+**In NestJS.** A handler of the MQTT transport is a method of a controller found by the module
+graph at start (`@MessagePattern`, `@EventPattern`), so its class and its imports load with the
+module. `LazyModuleLoader` loads a module on demand, but only from code that calls it; the team
+either keeps the class eager or writes a thin handler that loads the heavy module by hand.
+
+**What Leyyo offers.** `mqttSubscribers.lazy('velo.devices.DiagnosticsSubscriber', { filters:
+['devices/+/crash-dump'] })` declares the subscriber by the FQN of its class, an entry of a unit.
+The subscription is made at bootstrap with the declared filters and options, so a shared group has
+its member from the start; the class is imported only when the first message comes, once, shared
+by the messages that arrive together. An FQN that no unit lists stops the start. A load that fails
+fails that message like a failing handler: it is logged and acknowledged, and the next message
+loads again. The class declares nothing but `@MqttSubscriber()` and its `@OnTopic(filter)`
+methods, and a class whose filters differ from the declared ones fails its messages with the
+filters named.
+
+```ts
+export const devicesUnit = defineUnit('velo.devices.DevicesUnit', {
+  entries: { 'velo.devices.DiagnosticsSubscriber': () => import('./diagnostics.subscriber.ts') },
+});
+
+mqttSubscribers.lazy('velo.devices.DiagnosticsSubscriber', {
+  filters: ['devices/+/crash-dump'],
+  group: 'diagnostics',
+});
+```
+
+**What it brings.**
+
+- A pod that never gets the message never loads the class; the cold start skips its import.
+- No message is missed while the class is not loaded: the subscription runs from the start.
+- A typo in the FQN fails the start, not the first message weeks later.
+
+**Why it is shaped this way.** A failed load loses the message: MQTT has no retry and no dead
+letter, and a message that is never acknowledged would block the session. Lazy suits a subscriber
+whose messages are rare or heavy and may be lost while a deploy is broken; work that must not be
+lost goes through a broker (leyyo/broker-mono), whose lazy listeners retry and dead-letter.
+
+**mqtt-u213** mqtt-t210, mqtt-t211, mqtt-t212
 
 ## Broker over WebSocket (planned, todo [3])
 

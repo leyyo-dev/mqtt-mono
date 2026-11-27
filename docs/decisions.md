@@ -74,3 +74,20 @@ Following `dsr.3.8` of the leyyo rules:
 5. **The memory server opens at bootstrap.** `MqttMemory` loads nothing and opens nothing real, so
    it opens at bootstrap unless `eager: false` (or `MQTT_EAGER=false`) says otherwise: a test
    finds it open at once. A driver sets this in `static defaultEager` (`false` on `MqttBase`).
+
+## 2026-11-27: lazy subscribers
+
+`mqttSubscribers.lazy(entry, options)` (broker-309) declares a subscriber by the FQN of a unit
+entry, through `lazyHost` of `@leyyo/core`, as `listeners.lazy` of leyyo/broker-mono does:
+
+1. **It subscribes at start.** Only the class is deferred, not its subscription, so a shared group
+   has its member and no message is missed while the class is not loaded; the filters and options
+   are therefore declared in `mqttSubscribers.lazy`, read without importing the class, and the
+   class carries none (`leyyo.mqtt.lazy-declared-twice` otherwise).
+2. **One subscription per declaration.** The filters share one QoS, group and format and are
+   routed to the method of the filter that matched; a class that needs several takes several
+   classes.
+3. **A failed load is a failed handler.** The message is logged and acknowledged, as for every
+   failing handler (MQTT has no negative acknowledgement and no dead letter), and the next message
+   loads again; the subscription never stops for it. Lazy fits rare or heavy subscribers whose
+   messages may be lost while a deploy is broken.
