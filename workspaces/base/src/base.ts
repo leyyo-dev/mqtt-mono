@@ -220,7 +220,7 @@ export interface MqttSubscription {
 
 /** A message as the driver sends it. */
 export interface MqttWireOutgoing {
-  readonly payload: Buffer;
+  readonly payload: Uint8Array;
   readonly qos: MqttQos;
   readonly retain: boolean;
   /** The MIME type of the payload; sent as a property on MQTT 5. */
@@ -233,7 +233,7 @@ export interface MqttWireOutgoing {
 export interface MqttWireIncoming {
   /** The topic, with the prefix. */
   readonly topic: string;
-  readonly payload: Buffer;
+  readonly payload: Uint8Array;
   readonly qos: MqttQos;
   readonly isRetained: boolean;
   readonly isDuplicate: boolean;
@@ -1587,7 +1587,11 @@ export abstract class MqttBase<
     );
   }
 
-  private _read(payload: Buffer, format: MqttFormat): unknown {
+  /** The data of a payload; `binary` data is a Node.js buffer over the same bytes, as before. */
+  private _read(wire: Uint8Array, format: MqttFormat): unknown {
+    const payload = Buffer.isBuffer(wire)
+      ? wire
+      : Buffer.from(wire.buffer, wire.byteOffset, wire.byteLength);
     switch (format) {
       case 'json':
         return JSON.parse(payload.toString('utf8')) as unknown;

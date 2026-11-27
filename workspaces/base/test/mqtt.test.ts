@@ -141,6 +141,57 @@ describe('delivery', () => {
   });
 });
 
+describe('wire payloads', () => {
+  test('[mqtt-t197] a received payload as a plain Uint8Array, not a Buffer, is read in every format', async () => {
+    const mqtt = await open();
+    const got: unknown[] = [];
+    for (const format of ['json', 'text', 'binary'] as const) {
+      await mqtt.subscribe({
+        filters: `devices/${format}`,
+        format,
+        handler: (m) => {
+          got.push(m.data);
+          return Promise.resolve();
+        },
+      });
+    }
+    const wire = (name: string, payload: Uint8Array): MqttWireIncoming => ({
+      topic: `devices/${name}`,
+      payload,
+      qos: 1,
+      isRetained: false,
+      isDuplicate: false,
+      headers: {},
+    });
+    const encoder = new TextEncoder();
+    const plain = [
+      encoder.encode('{"id":1}'),
+      encoder.encode('started'),
+      new Uint8Array([1, 2, 255]),
+    ];
+    assert.equal(
+      plain.some((p) => Buffer.isBuffer(p)),
+      false,
+    );
+    await receive(mqtt, wire('json', plain[0] ?? new Uint8Array()));
+    await receive(mqtt, wire('text', plain[1] ?? new Uint8Array()));
+    await receive(mqtt, wire('binary', plain[2] ?? new Uint8Array()));
+    await mqtt.drain();
+    testMatch.same(got.slice(0, 2), [{ id: 1 }, 'started']);
+    const bytes = got[2];
+    assert.ok(bytes instanceof Uint8Array);
+    testMatch.same([...bytes], [1, 2, 255]);
+  });
+
+  test('[mqtt-t198] a published plain Uint8Array goes to the driver as the same bytes', async () => {
+    const mqtt = await open();
+    await mqtt.publish('images/frame', { data: new Uint8Array([1, 2, 255]), format: 'binary' });
+    const [sent] = mqtt.native.published.get('images/frame') ?? [];
+    assert.ok(sent?.payload instanceof Uint8Array);
+    testMatch.same([...sent.payload], [1, 2, 255]);
+  });
+});
+
 describe('publishing', () => {
   test('[mqtt-t112] writes the content type, QoS, retain flag and headers', async () => {
     const mqtt = await open();

@@ -329,10 +329,14 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
           }
         : {}),
     };
+    // mqtt.js takes a Buffer; a view over the same bytes, without a copy.
+    const payload = Buffer.isBuffer(message.payload)
+      ? message.payload
+      : Buffer.from(message.payload.buffer, message.payload.byteOffset, bytes);
     try {
       await (message.qos > 0 && this._isHandling()
-        ? this._publishTaken(client, topic, message.payload, options)
-        : client.publishAsync(topic, message.payload, options));
+        ? this._publishTaken(client, topic, payload, options)
+        : client.publishAsync(topic, payload, options));
     } catch (e) {
       throw e instanceof Error ? this._publishError(e, topic) : e;
     }

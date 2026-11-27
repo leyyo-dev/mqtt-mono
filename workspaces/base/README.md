@@ -77,7 +77,9 @@ await devices.subscribe({
 - `prefix` (`MqttOptions`, a field of every driver's options and config) is a first segment on the
   wire only (`prod/devices/AB12/commands`).
 - Payloads are JSON by default; `format: 'text'` reads and writes strings, `format: 'binary'`
-  bytes, for devices with payloads of their own.
+  bytes (a `Uint8Array`; a Node.js `Buffer` is one), for devices with payloads of their own. A
+  driver gets and gives the payload as a `Uint8Array` (`MqttWireOutgoing`, `MqttWireIncoming`);
+  a handler of `binary` still gets a `Buffer` over the same bytes.
 - QoS is 1 by default. A received message is acknowledged once its handlers ran, also when one
   failed (logged); messages of one subscription are handled one after the other. A handler may
   take `handlerTimeoutMs` (`MqttOptions`, or the subscriber's own; 60 000 by default) with one
@@ -246,7 +248,7 @@ await mqtt.publish(mqttTopic.fill(DeviceCommands.target, { deviceId }), {
 
 ### Pausing subscribers
 
-With `MESSAGING_COMMANDS=mqtt` the subscribers take the pause and resume of the hub
+With `HUB_MESSAGING_COMMANDS=mqtt` (`@leyyo/app-hub`) the subscribers take the pause and resume of the hub
 (`mqtt.pause-reader`, `mqtt.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4).
 A command names subscribers by `service`, `pod`, `source` (the connection), `target` (the filter
 as given, never a topic) and `group`; a subscriber of several filters pauses as a whole. MQTT has
