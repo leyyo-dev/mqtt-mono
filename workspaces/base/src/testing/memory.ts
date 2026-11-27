@@ -35,6 +35,9 @@ function plain(filter: string): string {
  * assertions. It has no config: `.configure(...)` takes only options.
  */
 export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
+  /** Opens at start unless `eager: false` (or the area's `_EAGER` key) says otherwise. */
+  static override defaultEager = true;
+
   private readonly _state: MqttMemoryState = { published: new Map(), retained: new Map() };
   /** The subscription identifier of each subscribed filter. */
   private readonly _filters = new Map<string, number>();

@@ -442,13 +442,16 @@ MqttJs.named('devices').configure({ url, eager: true }); // opens at bootstrap a
 - Until it opens, the health check is `UP` with `{ connection: 'idle' }`.
 - `MQTT_EAGER=true` opens every connection at bootstrap without a code change; `MQTT_EAGER=false`
   turns the `eager` of the setups off.
+- The memory server of the tests (`MqttMemory`) opens at bootstrap, as it loads nothing: a test
+  finds it open right after the start. `eager: false` or `MQTT_EAGER=false` leaves it for its
+  first use, to test the lazy path.
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a subscriber must take messages from the first second, a publisher only needs the
 connection when it publishes. A subscriber on a driver that only publishes is a mistake of the
 setup, so it stops the start (`leyyo.core.connections.inbound-on-outbound`).
 
-**mqtt-u204** mqtt-t199, mqtt-t200, mqtt-t207
+**mqtt-u204** mqtt-t199, mqtt-t200, mqtt-t207, mqtt-t208
 
 ## Web pods and worker pods from one image
 

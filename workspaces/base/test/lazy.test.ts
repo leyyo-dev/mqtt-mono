@@ -97,7 +97,7 @@ describe('connections opened on their first use', () => {
   test('[mqtt-t199] a connection without subscribers stays closed at start, healthy, and opens on its first publish, once for concurrent ones', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
-    const main = RefusingMqtt.refusing().configure({}).attach();
+    const main = RefusingMqtt.refusing().configure({ eager: false }).attach();
     const host = new MqttHost();
     await host.connect();
     try {
@@ -163,7 +163,7 @@ describe('connections opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const events = MqttMemory.create('events').configure({}).attach();
     const eager = MqttMemory.create('eager').configure({ eager: true }).attach();
-    const lazy = MqttMemory.create('lazy').configure({}).attach();
+    const lazy = MqttMemory.create('lazy').configure({ eager: false }).attach();
     const host = new MqttHost();
     await host.connect();
     testMatch.same([events.isConnected, eager.isConnected, lazy.isConnected], [true, true, false]);
@@ -194,7 +194,7 @@ describe('connections opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     const lines = logger.$testCapture();
-    const held = MqttMemory.create('events').configure({ listeners: false }).attach();
+    const held = MqttMemory.create('events').configure({ listeners: false, eager: false }).attach();
     const heldHost = new MqttHost();
     await heldHost.connect();
     try {
@@ -229,7 +229,9 @@ describe('connections opened on their first use', () => {
     // MQTT_LISTENERS=off holds the subscribers of every connection back, over its own setting.
     config.load({ sources: [testTool.source({ MQTT_LISTENERS: 'off' })] });
     const areaInfra = testTool.infra();
-    const listening = MqttMemory.create('events').configure({ listeners: true }).attach();
+    const listening = MqttMemory.create('events')
+      .configure({ listeners: true, eager: false })
+      .attach();
     const offHost = new MqttHost();
     await offHost.connect();
     try {
@@ -253,7 +255,7 @@ describe('connections opened on their first use', () => {
   // After mqtt-t201: the subscriber of mqtt-t200 is still bound to the connection `events`.
   test('[mqtt-t207] a first open that fails: a required connection fails the call as unavailable and opens again on its next use; an optional one is marked down, fails at once and is opened again in the background', async () => {
     config.load({ sources: [testTool.source()] });
-    const main = FlakyMqtt.flaky().configure({}).attach();
+    const main = FlakyMqtt.flaky().configure({ eager: false }).attach();
     MqttMemory.create('events').configure({}).attach();
     const open = vi.spyOn(main, 'connect');
     const host = new MqttHost();
@@ -279,7 +281,7 @@ describe('connections opened on their first use', () => {
     await reset();
     config.load({ sources: [testTool.source()] });
     vi.useFakeTimers();
-    const audit = FlakyMqtt.flaky('audit').configure({}).optional().attach();
+    const audit = FlakyMqtt.flaky('audit').configure({ eager: false }).optional().attach();
     MqttMemory.create('events').configure({}).attach();
     const opens = vi.spyOn(audit, 'connect');
     const optionalHost = new MqttHost();
@@ -303,5 +305,31 @@ describe('connections opened on their first use', () => {
     } finally {
       await optionalHost.close();
     }
+  });
+
+  test('[mqtt-t208] a memory connection opens at start, so its native reads at once; eager: false or MQTT_EAGER=false leave it for its first use', async () => {
+    config.load({ sources: [testTool.source()] });
+    const memory = MqttMemory.create('memory').configure({}).attach();
+    const lazy = MqttMemory.create('lazy').configure({ eager: false }).attach();
+    // The subscriber of mqtt-t200 is still bound to the connection `events`.
+    MqttMemory.create('events').configure({}).attach();
+    assert.equal(memory.$leyyo.isEager(), true);
+    assert.equal(lazy.$leyyo.isEager(), false);
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      assert.equal(memory.isConnected, true);
+      assert.equal(connections.find('mqtt', 'memory')?.isIdle, false);
+      assert.equal(memory.native.published.size, 0);
+      assert.equal(lazy.isConnected, false);
+    } finally {
+      await host.close();
+    }
+    await reset();
+
+    // The area's key still wins over the default of the memory driver.
+    config.load({ sources: [testTool.source({ MQTT_EAGER: 'false' })] });
+    const held = MqttMemory.create('held').configure({}).attach();
+    assert.equal(held.$leyyo.isEager(), false);
   });
 });

@@ -27,7 +27,9 @@ own services go through pub/sub, work that must not be lost through a broker.
   driver is per client library, never per broker: Mosquitto, EMQX, HiveMQ and the rest speak the
   same protocol.
 - The options every driver shares (`MqttOptions`: `prefix`) are fields of every driver's options
-  and config. `MqttMemory` of `@leyyo/mqtt/testing` takes options only (`dsr.6.1`).
+  and config. `MqttMemory` of `@leyyo/mqtt/testing` takes options only (`dsr.6.1`); its
+  `static defaultEager` is `true` (`false` on `MqttBase`), so it opens at bootstrap when neither
+  `eager` nor `MQTT_EAGER` says otherwise.
 - A broker running inside the process is a provider of the `mqtt-broker` area
   (`MqttBrokerProvider`, defined in the base), not a data source: it runs in the process. `MqttBrokerHost` starts it at bootstrap, before
   the connections open, and closes it at shutdown, after them.
@@ -46,7 +48,8 @@ own services go through pub/sub, work that must not be lost through a broker.
 - A connection opens at start only when a subscriber uses it or it is eager (`dsr.3.8`): `eager`
   and `listeners` of the options, `MQTT_{DRIVER}_EAGER` / `_LISTENERS`, and the area's
   `MQTT_EAGER` / `MQTT_LISTENERS` (`MqttConfig`), which win; any other connection opens on its
-  first publish. The contract suite runs with `.configure({ eager: true })`.
+  first publish. The contract suite runs on the memory server, which opens at start by default
+  (`static defaultEager`).
 - There is no `mqtt-contracts` and no `mqtt-types`.
 - Inside this repository packages resolve to their source through the `@leyyo/mqtt-mono`
   condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.

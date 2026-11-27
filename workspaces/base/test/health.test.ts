@@ -104,7 +104,7 @@ describe('tasks of leyyo run', () => {
       }
     }
     assert.equal(AlarmSubscriber.name, 'AlarmSubscriber');
-    const devices = MqttMemory.create('devices').configure({}).attach();
+    const devices = MqttMemory.create('devices').configure({ eager: false }).attach();
     const declare = vi.spyOn(devices, 'declare');
     tasks.$testRequest('mqtt.replay');
     try {

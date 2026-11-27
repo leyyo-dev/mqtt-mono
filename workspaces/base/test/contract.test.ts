@@ -11,9 +11,7 @@ dataSourceContractSuite(15, {
   area: 'mqtt',
   tech: 'memory',
   pool: mqtts,
-  // The contract opens every connection at bootstrap: eager, as before connections opened on
-  // their first use (broker-308); the lazy open is covered by mqtt-t199 and the tests after it.
-  setup: (name) => FlakyMqtt.flaky(name).configure({ eager: true }),
+  setup: (name) => FlakyMqtt.flaky(name).configure({}),
   bare: (name) => MqttMemory.create(name),
   host: () => new MqttHost(),
   // A message published and received, so both the counters and the durations are measured.

@@ -71,3 +71,6 @@ Following `dsr.3.8` of the leyyo rules:
    connection opens and re-export them only from `/sdk`: `mqttjs` from `@leyyo/mqtt-js/sdk`,
    `awsCrt` from `@leyyo/mqtt-aws/sdk` (they were exported from the main entries). Aedes stays on
    the main entry of `@leyyo/mqtt-aedes`, which always listens.
+5. **The memory server opens at bootstrap.** `MqttMemory` loads nothing and opens nothing real, so
+   it opens at bootstrap unless `eager: false` (or `MQTT_EAGER=false`) says otherwise: a test
+   finds it open at once. A driver sets this in `static defaultEager` (`false` on `MqttBase`).
