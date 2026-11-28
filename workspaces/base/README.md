@@ -357,8 +357,8 @@ mqttSubscribers.lazy('velo.devices.DiagnosticsSubscriber', {
   FQN declared already (`leyyo.mqtt.duplicate-subscriber`) and a call after the subscribers were
   prepared at bootstrap (`leyyo.mqtt.lazy-after-start`).
 - **At start** nothing is imported. An FQN that no unit lists stops the start
-  (`leyyo.mqtt.lazy-without-unit`). The subscription is made with the declared filters and
-  options: the subscriber is an inbound user of its connection, so the connection still opens at
+  (`leyyo.mqtt.lazy-without-unit`). A subscription is made for each declared filter, with the
+  declared options: the subscriber is an inbound user of its connection, so the connection still opens at
   bootstrap, and it is held back like any subscriber while listeners are off (`MQTT_LISTENERS=off`;
   `mqttSubscribers.held()` names its FQN).
 - **The first message** loads the unit through the catalog into the application's container and
@@ -426,12 +426,19 @@ data: {
   written inline. A constant or a policy imported from elsewhere is reported by `leyyo gen` and
   the class is left out, as is a class without an `@OnTopic` method. Never edit the generated
   file by hand.
+- **Inherited handlers.** The record holds the `@OnTopic` methods of the class and of the classes
+  of the package it extends, as the core reads them from the loaded class
+  (`lazyRecords.hostDataOf`): a method with `@OnTopic` replaces the base's handler on the same
+  member, and an override without the decorator keeps the base's. A change on a base class makes
+  the record stale for `leyyo gen --check`. A base class that is no class of the package (one of a
+  published package) is reported by `leyyo gen`, since its decorators cannot be read from the
+  source, and the class is left out.
 - **One subscription per method.** At start the subscriber subscribes from its record
   (`lazyRecords.of('mqtt-subscriber')`) on the connection of its `@MqttSubscriber`, one
   subscription per `@OnTopic` method with that method's QoS, group, reason and format, as an eager
   class subscribes; nothing is imported, and a malformed filter stops the start
-  (`leyyo.mqtt.invalid-filter`). This differs from `mqttSubscribers.lazy`, whose filters share one
-  subscription and one set of options. The class loads on its first message, once, and is logged
+  (`leyyo.mqtt.invalid-filter`). `mqttSubscribers.lazy` also subscribes each filter on its own, but
+  all with the one set of options it declares. The class loads on its first message, once, and is logged
   as `lazy subscriber loaded`; a failed load fails that message, as for `mqttSubscribers.lazy`.
 - **A stale record.** When the class loads, its declaration is compared with its record
   (`lazyRecords.verify` of `lazyRecords.hostDataOf`). A record that differs (`leyyo gen` was not

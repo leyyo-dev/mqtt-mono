@@ -539,8 +539,9 @@ either keeps the class eager or writes a thin handler that loads the heavy modul
 
 **What Leyyo offers.** `mqttSubscribers.lazy('velo.devices.DiagnosticsSubscriber', { filters:
 ['devices/+/crash-dump'] })` declares the subscriber by the FQN of its class, an entry of a unit.
-The subscription is made at bootstrap with the declared filters and options, so a shared group has
-its member from the start; the class is imported only when the first message comes, once, shared
+Each declared filter is subscribed at bootstrap with the declared options, one subscription per
+filter as a decorated class has one per `@OnTopic` method, so a shared group has its member from
+the start; the class is imported only when the first message comes, once, shared
 by the messages that arrive together. An FQN that no unit lists stops the start. A load that fails
 fails that message like a failing handler: it is logged and acknowledged, and the next message
 loads again. The class declares nothing but `@MqttSubscriber()` and its `@OnTopic(filter)`
@@ -569,7 +570,7 @@ letter, and a message that is never acknowledged would block the session. Lazy s
 whose messages are rare or heavy and may be lost while a deploy is broken; work that must not be
 lost goes through a broker (leyyo/broker-mono), whose lazy listeners retry and dead-letter.
 
-**mqtt-u213** mqtt-t210, mqtt-t211, mqtt-t212
+**mqtt-u213** mqtt-t210, mqtt-t211, mqtt-t212, mqtt-t229
 
 ## A lazy subscriber declared on its class
 
@@ -586,7 +587,9 @@ that calls it.
 writes its record (the options of `@MqttSubscriber`, and each `@OnTopic` method with its filters
 and options) into `src/leyyo.lazy.gen.ts`, which `main.ts` imports first. At start each method is
 subscribed from the record with its own options, as an eager class is, without importing the
-file; the class loads on its first message and is compared with its record. A stale record is the
+file; the `@OnTopic` methods it inherits from classes of the package count as its own (an
+override with `@OnTopic` replaces the base's). The class loads on its first message and is
+compared with its record. A stale record is the
 developer warning `leyyo.core.lazy.stale.record`, and a message of a recorded filter the class no
 longer handles fails with the filter named instead of passing unhandled. With `LEYYO_LAZY=off`, or
 a class imported early, the subscriber is mounted eagerly from its class. A class declared by both

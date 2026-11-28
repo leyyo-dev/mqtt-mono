@@ -84,9 +84,12 @@ entry, through `lazyHost` of `@leyyo/core`, as `listeners.lazy` of leyyo/broker-
    has its member and no message is missed while the class is not loaded; the filters and options
    are therefore declared in `mqttSubscribers.lazy`, read without importing the class, and the
    class carries none (`leyyo.mqtt.lazy-declared-twice` otherwise).
-2. **One subscription per declaration.** The filters share one QoS, group and format and are
-   routed to the method of the filter that matched; a class that needs several takes several
-   classes.
+2. **A subscription per filter.** The filters share one QoS, group and format, declared once, and
+   each makes a subscription of its own, routed to the method of its filter, so a class whose
+   methods name one filter each subscribes as its decorated or `@Lazy()` form does, one
+   subscription per `@OnTopic` method: a message that matches two filters reaches both methods
+   (common-1475). A class that needs several QoS, groups or formats takes several classes, or
+   `@Lazy()` with the options on its methods.
 3. **A failed load is a failed handler.** The message is logged and acknowledged, as for every
    failing handler (MQTT has no negative acknowledgement and no dead letter), and the next message
    loads again; the subscription never stops for it. Lazy fits rare or heavy subscribers whose
@@ -116,11 +119,15 @@ A class marked `@Lazy()` of `@leyyo/core` (common-1475) keeps its declaration on
    class compares alike), and the start subscribes from them without importing the class.
 2. **One subscription per method.** A recorded subscriber subscribes as an eager class does, each
    `@OnTopic` method with its own QoS, group and format, since the record keeps them per method;
-   only `mqttSubscribers.lazy`, which declares the options once, keeps one subscription for all its
-   filters.
+   `mqttSubscribers.lazy` declares the options once and makes one subscription per filter with
+   them.
 3. **A stale record is a warning.** A message of a filter the class dropped fails like a failing
    handler (logged and acknowledged) instead of passing unhandled; a class with both a record and
-   `mqttSubscribers.lazy` stops the start, since it subscribes once.
+   `mqttSubscribers.lazy` stops the start, since it is declared once.
+4. **Inherited handlers count.** The record holds the `@OnTopic` methods of the class and of the
+   classes of the package it extends, as `lazyRecords.hostDataOf` reads the loaded class: a
+   decorated override replaces the base's handler, an undecorated one keeps it. A base outside the
+   package is a `leyyo gen` problem, since its decorators cannot be read from the source.
 
 ## 2026-11-28: publishers in an isolated worker
 
