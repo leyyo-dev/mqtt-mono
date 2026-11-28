@@ -380,7 +380,7 @@ seeing secrets; developers want tests without a broker.
 
 **What Leyyo offers.** `mqtts.hook(...)` sends `mqtt.opened` and `mqtt.closed` with the resolved
 options, every `@Secret()` field as an HMAC-SHA256 digest. `MqttMemory` of `@leyyo/mqtt/testing` is
-a server in memory (`{ hasProperties: false }` acts as MQTT 3.1.1), and `mqttSuite` (of `@leyyo/mqtt/testing/suite`) is the
+a server in memory (`{ hasProperties: false }` acts as MQTT 3.1.1), and `mqttSuite` (of `@leyyo/mqtt-testing`) is the
 behaviour every driver passes, against Aedes in the test process and against Mosquitto on MQTT 5
 when `MQTT_JS_URL` is set.
 

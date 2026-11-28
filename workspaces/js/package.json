@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt-js",
-  "version": "2.0.25",
+  "version": "2.0.26",
   "description": "The MQTT.js driver of the Leyyo MQTT: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket",
   "keywords": [
     "leyyo",
@@ -67,6 +67,7 @@
     "@leyyo/core": "^2.0.122",
     "@leyyo/mqtt": "*",
     "@leyyo/mqtt-aedes": "*",
+    "@leyyo/mqtt-testing": "*",
     "@leyyo/test": "^2.0.27"
   },
   "dependencies": {

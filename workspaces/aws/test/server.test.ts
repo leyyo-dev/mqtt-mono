@@ -1,7 +1,7 @@
 import { describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testTool } from '@leyyo/core/testing';
-import { mqttSuite } from '@leyyo/mqtt/testing/suite';
+import { mqttSuite } from '@leyyo/mqtt-testing';
 import { MqttAws, MqttAwsAuthItems, type MqttAwsAuth } from '@leyyo/mqtt-aws';
 
 // The client of aws-crt against a server when MQTT_AWS_ENDPOINT is set; skipped otherwise. With

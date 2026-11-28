@@ -1,5 +1,5 @@
 import { describe } from 'vitest';
-import { mqttSuite } from '@leyyo/mqtt/testing/suite';
+import { mqttSuite } from '@leyyo/mqtt-testing';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
 import { MqttJs } from '@leyyo/mqtt-js';
 
