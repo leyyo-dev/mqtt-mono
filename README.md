@@ -37,12 +37,13 @@ shared subscriptions are part of the base. On MQTT 5 publishing writes the corre
 data version as user properties; every received message runs in a context of its own and is
 acknowledged once its handlers ran. Each workspace versions on its own.
 
-| Workspace | Folder             | Package             | What it is                                                        |
-| --------- | ------------------ | ------------------- | ----------------------------------------------------------------- |
-| base      | `workspaces/base`  | `@leyyo/mqtt`       | the MQTT base, the `mqtt-broker` area, a memory server, the suite |
-| aedes     | `workspaces/aedes` | `@leyyo/mqtt-aedes` | the broker inside the process, on Aedes (MQTT 3.1.1, over TCP)    |
-| js        | `workspaces/js`    | `@leyyo/mqtt-js`    | the MQTT.js driver: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket  |
-| aws       | `workspaces/aws`   | `@leyyo/mqtt-aws`   | the AWS IoT Core driver, on aws-crt (X.509, SigV4, authorizers)   |
+| Workspace | Folder               | Package               | What it is                                                         |
+| --------- | -------------------- | --------------------- | ------------------------------------------------------------------ |
+| base      | `workspaces/base`    | `@leyyo/mqtt`         | the MQTT base, the `mqtt-broker` area and a memory server          |
+| testing   | `workspaces/testing` | `@leyyo/mqtt-testing` | the shared driver tests, on Vitest; a dev dependency of tests only |
+| aedes     | `workspaces/aedes`   | `@leyyo/mqtt-aedes`   | the broker inside the process, on Aedes (MQTT 3.1.1, over TCP)     |
+| js        | `workspaces/js`      | `@leyyo/mqtt-js`      | the MQTT.js driver: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket   |
+| aws       | `workspaces/aws`     | `@leyyo/mqtt-aws`     | the AWS IoT Core driver, on aws-crt (X.509, SigV4, authorizers)    |
 
 Planned packages are in `workspaces.md`, the decisions in `docs/decisions.md`, later phases in
 `docs/todo.md` of leyyo/common-mono.

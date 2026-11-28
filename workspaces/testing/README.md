@@ -47,6 +47,8 @@ npm install --save-dev vitest @leyyo/mqtt-testing
 
 ```ts
 import { mqttSuite } from '@leyyo/mqtt-testing';
+
+mqttSuite(2, async (prefix) => ({ mqtt, dispose }), 10_000);
 ```
 
 It is a test package: a dev dependency of tests only, never a dependency of production code, so
@@ -55,4 +57,9 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/mqtt/testing`.
 
 ## Exports
 
-- `mqttSuite`
+- `mqttSuite`: the behaviour every MQTT driver must have; it closes the connection at the end, before `dispose`; on MQTT 3.1.1 it checks that no header travels.
+
+Types:
+
+- `MqttSuiteFactory`: opens a connection; `prefix` is unique per call, so suites never share topics.
+- `MqttSuiteTarget`: a connected MQTT connection, with how to clean up afterwards.
