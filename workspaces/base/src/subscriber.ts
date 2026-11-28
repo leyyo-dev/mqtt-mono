@@ -233,7 +233,8 @@ export interface MqttSubscriberPool {
    * lists its FQN, and `leyyo.mqtt.lazy-declared-twice` for its class imported before the start
    * with options on `@MqttSubscriber` or `@OnTopic`; `leyyo.mqtt.duplicate-subscriber` for a
    * record that `mqttSubscribers.lazy` declares too, `leyyo.mqtt.no-filters` for a record without a
-   * filter, and the checks of a filter.
+   * filter, `leyyo.mqtt.request-inbound` for a subscriber on a connection of the request scope,
+   * and the checks of a filter.
    *
    * A class of `@Lazy()` with a record (`lazyRecords.of('mqtt-subscriber')`, registered by
    * `src/leyyo.lazy.gen.ts`) subscribes from the record, importing nothing, one subscription per
@@ -413,6 +414,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       // The class listens on the connection (`usedBy` of /infra/ready); an inbound user opens it
       // at start.
       const connection = connections.find('mqtt', entry.connection);
+      this._checkScope(entry.name, entry.connection);
       if (mqtts.get(entry.connection).$leyyo.isListening()) {
         connection?.use(entry.name, 'inbound');
         prepared.push(entry);
@@ -498,6 +500,27 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     this._prepared = undefined;
     this._lazy.clear();
     this._isPrepared = false;
+  }
+
+  /**
+   * Refuses a subscriber that takes its messages on a connection of the request scope: it holds its
+   * consumer open for the life of the process, a client of that scope lives for one request.
+   * @throws {DeveloperError} `leyyo.mqtt.request-inbound`.
+   */
+  private _checkScope(name: string, connection: string): void {
+    if (mqtts.get(connection).connectionScope !== 'request') {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.mqtt.request-inbound',
+      `The subscriber ${name} takes its messages on ${connection}, which opens a client per request`,
+      {
+        connection,
+        subscriber: name,
+        hint: 'A subscriber holds its consumer open for the life of the process; a connection of the request scope closes its client with each request, so the consumer would close with it.',
+        fix: `Mount the subscriber on a connection of the process scope (leave connectionScope out of ${connection}).`,
+      },
+    );
   }
 
   /** Whether the error is of an optional connection that is down; its subscribers wait for it then. */

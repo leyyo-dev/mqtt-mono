@@ -6,8 +6,10 @@ import {
   MqttConnectionScopeItems,
   MqttHost,
   MqttSetup,
+  MqttSubscriber,
   mqtts,
   mqttSubscribers,
+  OnTopic,
   type MqttConnectionScope,
   type MqttHook,
   type MqttSettings,
@@ -60,6 +62,23 @@ class ScopedMemory extends MqttMemory {
   }
 }
 
+/** A memory MQTT connection with a config whose driver runs per request, as an edge driver would. */
+class ScopedEdgeMemory extends ScopedMemory {
+  static scopedEdge(
+    name?: string,
+  ): MqttSetup<ScopedEdgeMemory, MqttMemoryOptions, ScopedMemoryConfig> {
+    return new MqttSetup<ScopedEdgeMemory, MqttMemoryOptions, ScopedMemoryConfig>(
+      name,
+      (settings, n, _library, hooks) => new ScopedEdgeMemory(n, settings, hooks),
+      ScopedMemoryConfig,
+    );
+  }
+
+  protected override get connectionScopes(): readonly MqttConnectionScope[] {
+    return ['process', 'request'];
+  }
+}
+
 /** A memory MQTT broker that opens a client per request, as an edge driver would. */
 class EdgeMemory extends MqttMemory {
   static edge(name?: string): MqttSetup<EdgeMemory, MqttMemoryOptions> {
@@ -108,7 +127,7 @@ describe('connection scope', () => {
     );
   });
 
-  test('[mqtt-t222] a driver that runs per request takes the request scope; every scope has a text', async () => {
+  test('[mqtt-t222] a driver that runs per request takes the request scope, never eager nor under a subscriber; every scope has a text', async () => {
     config.load({ sources: [testTool.source()] });
     const edge = EdgeMemory.edge('edge')
       .configure({ connectionScope: 'request', eager: false })
@@ -125,5 +144,46 @@ describe('connection scope', () => {
       'leyyo.mqtt.MqttConnectionScope'
     ];
     testMatch.same(Object.keys(texts ?? {}).sort(), [...MqttConnectionScopeItems].sort());
+
+    // Eager with request: refused at attach, and at start from the driver's key or MQTT_EAGER.
+    await reset();
+    assert.equal(
+      testTool.codeOf(() =>
+        EdgeMemory.edge('edge').configure({ connectionScope: 'request', eager: true }).attach(),
+      ),
+      'leyyo.mqtt.eager-request',
+    );
+    await reset();
+    ScopedEdgeMemory.scopedEdge().configure(ScopedMemoryConfig).attach();
+    config.load({ sources: [testTool.source({ MQTT_SCOPED_MEMORY_EAGER: 'true' })] });
+    assert.equal(
+      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      'leyyo.mqtt.eager-request',
+    );
+    await reset();
+    EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
+    config.load({ sources: [testTool.source({ MQTT_EAGER: 'true' })] });
+    assert.equal(
+      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      'leyyo.mqtt.eager-request',
+    );
+
+    // A subscriber on a connection of the request scope: refused at start. Last: the class
+    // stays registered.
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    EdgeMemory.edge('edge').configure({ connectionScope: 'request', eager: false }).attach();
+    @MqttSubscriber({ mqtt: 'edge' })
+    class EdgeSubscriber {
+      @OnTopic('devices/telemetry')
+      seen(): Promise<void> {
+        return Promise.resolve();
+      }
+    }
+    assert.equal(
+      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      'leyyo.mqtt.request-inbound',
+    );
+    assert.equal(EdgeSubscriber.name, 'EdgeSubscriber');
   });
 });

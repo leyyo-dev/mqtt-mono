@@ -30,7 +30,7 @@
 8. **Developer errors.** `leyyo.mqtt.mqttjs.not-connected` and `leyyo.mqtt.aws.not-connected` became
    `leyyo.mqtt.not-open`; `leyyo.mqtt.mqttjs.missing-url` and `leyyo.mqtt.aws.missing-endpoint` are
    gone (a missing key is a `ConfigLoadError`, the options type requires the field). New:
-   `leyyo.mqtt.missing-options`, `leyyo.mqtt.no-config`, `leyyo.mqtt.wrong-config`,
+   `leyyo.mqtt.missing-options`, `leyyo.core.config.no-config`, `leyyo.core.config.wrong-config`,
    `leyyo.mqtt.js.invalid-protocol-version`.
 9. **The stereotype.** The sub-kind is the driver of the package name: `mqtt:js` (was
    `mqtt:mqttjs`), `mqtt:aws` (was `mqtt:aws-iot`).

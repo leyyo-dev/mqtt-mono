@@ -35,7 +35,7 @@ export interface MqttSetupLeyyo<D extends MqttBase> {
   /**
    * Creates the connection without adding it to the pool, for a package that owns it: no
    * `attachGuard`, no name in `mqtts`; the package opens and closes it.
-   * @throws {DeveloperError} `leyyo.mqtt.missing-options`, `leyyo.mqtt.no-config`,
+   * @throws {DeveloperError} `leyyo.mqtt.missing-options`, `leyyo.core.config.no-config`,
    * `leyyo.core.setup.attached`.
    */
   build(): D;
@@ -141,7 +141,7 @@ export class MqttSetup<D extends MqttBase, O extends object, C extends object = 
    * or is eager, else on its first publish.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.mqtt.missing-options` without
-   * `.configure(...)`, `leyyo.mqtt.no-config`, `leyyo.core.setup.attached`, `leyyo.mqtt.duplicate-name`
+   * `.configure(...)`, `leyyo.core.config.no-config`, `leyyo.core.setup.attached`, `leyyo.mqtt.duplicate-name`
    * and the checks of the connection.
    */
   attach(): D {

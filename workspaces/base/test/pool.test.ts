@@ -42,7 +42,7 @@ describe('setup', () => {
   test('[mqtt-t132] the memory connection has no config: a config source is refused', () => {
     assert.equal(
       mqttTesting.codeOf(() => MqttMemory.create('conf').configure('leyyo.mqtt.Nothing').attach()),
-      'leyyo.mqtt.no-config',
+      'leyyo.core.config.no-config',
     );
   });
 

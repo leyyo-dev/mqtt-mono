@@ -71,8 +71,9 @@ export class MqttHost {
    * the relay that publishes for isolated workers (`isolated.relay` of `@leyyo/core`); in an
    * isolated worker it does nothing: the worker opens no connection, mounts no subscriber, and its
    * publishes go to the main thread.
-   * @throws {DeveloperError} the checks of `mqttSubscribers.prepare`, `mqttPublishers.declare` and
-   * `mqttSubscribers.mount`.
+   * @throws {DeveloperError} `leyyo.mqtt.eager-request` for `MQTT_EAGER=true` on a connection of
+   * the request scope, and the checks of `mqttSubscribers.prepare` (`leyyo.mqtt.request-inbound`),
+   * `mqttPublishers.declare` and `mqttSubscribers.mount`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
