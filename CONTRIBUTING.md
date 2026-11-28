@@ -73,9 +73,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - A shared subscription is a `group` option, never a `$share/...` filter written by hand.
 - A lazy subscriber (`mqttSubscribers.lazy(entry, options)`, broker-309) is declared through
   `lazyHost` of `@leyyo/core` (`handler/lazy-host.ts`), as `listeners.lazy` of the broker is: its
-  filters make one subscription at bootstrap with the declared options, the class loads on the
-  first message (dispatched by the filter that matched), and a failed load is a failed handler
-  (logged, the message acknowledged). An `@MqttSubscriber` class stays eager.
+  filters make one subscription each at bootstrap with the declared options (a decorated class and
+  a `@Lazy()` record have one per `@OnTopic` method, the same when each method names one filter),
+  the class loads on the first message (dispatched by the filter that matched), and a failed load
+  is a failed handler (logged, the message acknowledged). An `@MqttSubscriber` class stays eager.
   A `@Lazy() @MqttSubscriber` class (common-1475) keeps its declaration on the class: `prepare`
   subscribes it from its record (`lazyRecords.of('mqtt-subscriber')`,
   `{ options, methods: [{ member, args }] }`, the arguments of `@OnTopic` as written, which

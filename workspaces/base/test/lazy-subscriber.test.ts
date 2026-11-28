@@ -115,14 +115,16 @@ describe('a lazy subscriber', () => {
     const host = new MqttHost();
     await host.connect();
     try {
-      // An inbound user: the connection opened at start and both subscriptions run.
+      // An inbound user: the connection opened at start and a subscription per filter runs.
       assert.equal(main.isConnected, true);
       assert.equal(connections.find('mqtt', 'main')?.hasInbound, true);
       testMatch.same(
         mqttSubscribers.list().map((s) => [s.filters, s.group]),
         [
-          [[...unit.filters], 'telemetry-writer'],
-          [[...byEntry.filters], undefined],
+          [[unit.filters[0]], 'telemetry-writer'],
+          [[unit.filters[1]], 'telemetry-writer'],
+          [[byEntry.filters[0]], undefined],
+          [[byEntry.filters[1]], undefined],
         ],
       );
       testMatch.same([unit.imports, byEntry.imports], [0, 0]);
@@ -140,6 +142,42 @@ describe('a lazy subscriber', () => {
       assert.equal(got.at(-1), 'changed:d');
       testMatch.same([unit.imports, byEntry.imports], [1, 1]);
       testMatch.same(failures(lines), []);
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[mqtt-t229] a declared lazy subscriber subscribes each filter as a decorated class subscribes each @OnTopic method', async () => {
+    config.load({ sources: [testTool.source()] });
+    const unit = lazyUnit();
+    const eager = lazyUnit();
+    mqttSubscribers.lazy(unit.fqn, { filters: [...unit.filters], group: 'telemetry-writer' });
+    // The same class, decorated and imported before the start: one subscription per method.
+    defineSubscriber(eager.fqn, eager.filters);
+    eager.isDefined = true;
+    const main = MqttMemory.create().configure({}).attach();
+    const host = new MqttHost();
+    await host.connect();
+    try {
+      const of = (filters: readonly string[]): (readonly string[])[] =>
+        mqttSubscribers
+          .list()
+          .map((s) => s.filters)
+          .filter((f) => f.some((filter) => filters.includes(filter)));
+      testMatch.same(of(eager.filters), [[eager.filters[0]], [eager.filters[1]]]);
+      testMatch.same(of(unit.filters), [[unit.filters[0]], [unit.filters[1]]]);
+      assert.ok(
+        mqttSubscribers
+          .list()
+          .filter((s) => unit.filters.some((f) => s.filters.includes(f)))
+          .every((s) => s.group === 'telemetry-writer'),
+      );
+      // Each subscription hands its messages to the method of its filter, the class loaded once.
+      await main.publish(unit.topics[0], { data: 'e' });
+      await main.publish(unit.topics[1], { data: 'f' });
+      await main.drain();
+      testMatch.same(got.slice(-2).sort(), ['changed:f', 'received:e']);
+      assert.equal(unit.imports, 1);
     } finally {
       await host.close();
     }

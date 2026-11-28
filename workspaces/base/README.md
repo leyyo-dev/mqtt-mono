@@ -344,10 +344,13 @@ mqttSubscribers.lazy('velo.devices.DiagnosticsSubscriber', {
   themselves or by their policy, and is the subscriber's only declaration: the class has
   `@MqttSubscriber()` without options and an `@OnTopic(filter)` method without options for each
   declared filter. `entry` is the FQN or its `lazyEntry` handle.
-- **One subscription.** The declared filters make one subscription with one QoS, group and format;
-  a message goes to the method of the filter it matched. A message that matches two of its filters
-  comes once, where the methods of an eager class, each a subscription of its own, would get a
-  copy each. Filters that need another QoS, group or format go into another class.
+- **A subscription per filter.** Each declared filter makes a subscription of its own, all with
+  the declared QoS, group and format; a message goes to the method of the filter it matched. So a
+  class whose methods name one filter each subscribes as an eager class (or a `@Lazy()` one, from
+  its record) does, one subscription per `@OnTopic` method: a message that matches two of its
+  filters comes to each of them, as it comes to two methods of an eager class. Filters that need
+  another QoS, group or format go into another class, or the class takes `@Lazy()` and keeps the
+  options on its `@OnTopic` methods.
 - **Declaring.** `mqttSubscribers.lazy` is called where the units are defined, before the
   application starts. It refuses at once a malformed FQN (`leyyo.mqtt.invalid-subscriber`), an
   empty `filters` (`leyyo.mqtt.no-filters`), a malformed filter (`leyyo.mqtt.invalid-filter`), an

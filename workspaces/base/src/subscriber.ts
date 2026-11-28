@@ -102,7 +102,8 @@ export interface OnTopicOptions {
 /**
  * Options of `mqttSubscribers.lazy`: those of `@MqttSubscriber` and `@OnTopic`, and the filters
  * its `@OnTopic` methods handle, read at start without importing the class (its one declaration).
- * They make one subscription.
+ * Each filter makes a subscription of its own with these options, as a decorated class has one per
+ * `@OnTopic` method.
  */
 export interface MqttLazySubscriberOptions extends MqttSubscriberOptions, OnTopicOptions {
   /**
@@ -251,8 +252,9 @@ export interface MqttSubscriberPool {
    * file is imported only when its first message comes. The FQN is an entry of a unit
    * (`defineUnit` of `@leyyo/core`), loaded through the catalog into the application's container;
    * the class has `@Fqn(fqn)`, `@MqttSubscriber()` without options and `@OnTopic` methods without
-   * options that name exactly the declared filters. The filters make one subscription with these
-   * options. A load that fails fails that message like any handler failure: it is logged and
+   * options that name exactly the declared filters. Each filter makes a subscription of its own
+   * with these options, so a class whose methods name one filter each runs the subscriptions a
+   * decorated class (or its `@Lazy()` record) runs, one per method. A load that fails fails that message like any handler failure: it is logged and
    * acknowledged (QoS 1 and 2), and the next message loads again; the subscription never stops
    * for it. A class mounted with `@MqttSubscriber` alone stays eager. Called before the
    * application starts (where the units are defined).
@@ -294,7 +296,10 @@ export interface MqttSubscriberPool {
   mountWaiting(connection: string): Promise<void>;
   /** Stops every subscription; `MqttHost` calls it at shutdown, before the connections close. */
   stop(): Promise<void>;
-  /** The running subscriptions, one per `@OnTopic` method. */
+  /**
+   * The running subscriptions, one per `@OnTopic` method; one per filter of a subscriber of
+   * `mqttSubscribers.lazy`.
+   */
   list(): MqttSubscription[];
   /**
    * Only for tests: forgets the subscriptions, the prepared, held and waiting subscribers without
@@ -349,7 +354,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         `The lazy subscriber ${fqn} is declared twice`,
         {
           subscriber: fqn,
-          hint: 'A lazy subscriber is known by its FQN and has one subscription, so it is declared once.',
+          hint: 'A lazy subscriber is known by its FQN and declares all its filters at once, so it is declared once.',
           fix: `Declare ${fqn} once with mqttSubscribers.lazy('${fqn}', { ... }), with all its filters.`,
         },
       );
@@ -581,8 +586,9 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       }
       await this._handle(plan, message);
     };
-    // A recorded subscriber subscribes each method with its own options, as a decorated class.
-    const specs = declared.specs ?? [{ ...rest, filters }];
+    // A recorded subscriber subscribes each method with its own options, as a decorated class; a
+    // declared one each filter, with the declared options (its methods take none).
+    const specs = declared.specs ?? filters.map((filter) => ({ ...rest, filters: [filter] }));
     return {
       name: fqn,
       connection: mqtt.name,
