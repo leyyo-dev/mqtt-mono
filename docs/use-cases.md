@@ -447,8 +447,9 @@ MqttJs.named('devices').configure({ url, eager: true }); // opens at bootstrap a
   first use, to test the lazy path.
 - `connectionScope` (`process`, `request`) is in the options already, so a driver that opens a
   client per request on an edge runtime comes later without changing the API; the open on the first
-  publish stays as it is. A connection of the `request` scope never opens at start, and a subscriber
-  on one stops the start.
+  publish stays as it is. A connection of the `request` scope never opens at start (also the memory
+  connection, which opens at start by default), a subscriber on one stops the start, and a direct
+  `subscribe` on one throws.
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a subscriber must take messages from the first second, a publisher only needs the
@@ -469,6 +470,12 @@ at start; never ignored.
 
 **mqtt-d226** mqtt-t222 — A subscriber on a connection of the request scope: the start fails
 (`leyyo.mqtt.request-inbound`), also for a subscriber that is held back or lazy.
+
+**mqtt-d227** mqtt-t222 — A direct `subscribe` on a connection of the request scope: refused
+(`leyyo.mqtt.request-inbound`).
+
+**mqtt-e228** mqtt-t222 — A driver that opens at start by default (the memory driver) never opens
+at start under the request scope.
 
 ## Web pods and worker pods from one image
 
