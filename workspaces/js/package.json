@@ -1,11 +1,12 @@
 {
   "name": "@leyyo/mqtt-js",
-  "version": "2.0.24",
+  "version": "2.0.25",
   "description": "The MQTT.js driver of the Leyyo MQTT: MQTT 3.1.1 and 5 over TCP, TLS and WebSocket",
   "keywords": [
     "leyyo",
     "mqtt",
     "mqttjs",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"

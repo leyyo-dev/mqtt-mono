@@ -127,7 +127,7 @@ describe('connection scope', () => {
     );
   });
 
-  test('[mqtt-t222] a driver that runs per request takes the request scope, never eager nor under a subscriber; every scope has a text', async () => {
+  test('[mqtt-t222] a driver that runs per request takes the request scope, never eager (not even by default) nor under a subscriber or subscribe; every scope has a text', async () => {
     config.load({ sources: [testTool.source()] });
     const edge = EdgeMemory.edge('edge')
       .configure({ connectionScope: 'request', eager: false })
@@ -167,6 +167,23 @@ describe('connection scope', () => {
       await testTool.rejectionCodeOf(new MqttHost().connect()),
       'leyyo.mqtt.eager-request',
     );
+
+    // The driver's default eagerness (on for the memory driver) is ignored under request: the
+    // connection never opens at start. Subscribing on it directly is refused like the subscriber
+    // pool.
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    const lazy = EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
+    const lazyHost = new MqttHost();
+    await lazyHost.connect();
+    assert.equal(lazy.isConnected, false);
+    assert.equal(
+      await testTool.rejectionCodeOf(
+        lazy.subscribe({ filters: 'devices/telemetry', handler: () => Promise.resolve() }),
+      ),
+      'leyyo.mqtt.request-inbound',
+    );
+    await lazyHost.close();
 
     // A subscriber on a connection of the request scope: refused at start. Last: the class
     // stays registered.

@@ -567,6 +567,29 @@ export abstract class MqttBase<
   }
 
   /**
+   * Refuses a subscription on a connection of the request scope, as the subscriber pool does: it is
+   * held open for longer than the one request its client lives for.
+   * @throws {DeveloperError} `leyyo.mqtt.request-inbound`.
+   */
+  private _checkInboundScope(): void {
+    if (this.connectionScope !== 'request') {
+      return;
+    }
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.mqtt.request-inbound',
+      `${driver} (${this.name}) opens a client per request, so subscribe cannot listen on it`,
+      {
+        mqtt: this.name,
+        driver,
+        call: 'subscribe',
+        hint: 'A subscription holds its consumer open until it stops; a connection of the request scope closes its client with each request, so the consumer would close with it.',
+        fix: `Subscribe on a connection of the process scope (leave connectionScope out of ${this.name}).`,
+      },
+    );
+  }
+
+  /**
    * Refuses opening a request-scoped connection at start: it has no request to belong to.
    * @throws {DeveloperError} `leyyo.mqtt.eager-request`.
    */
@@ -590,15 +613,19 @@ export abstract class MqttBase<
 
   /**
    * Whether the connection opens at start: `MQTT_EAGER`, else its own `eager`, else the driver's
-   * default.
+   * default; never with the request scope, whose client opens per request.
    * @throws {DeveloperError} `leyyo.mqtt.eager-request` for `MQTT_EAGER=true` on a connection of the
    * request scope.
    */
   private _isEager(): boolean {
     const area = this._areaSettings()?.eager;
     const options = this.resolved();
-    if (area === true && this._scopeOf(options) === 'request') {
-      this._refuseEagerRequest('MQTT_EAGER');
+    if (this._scopeOf(options) === 'request') {
+      // A client per request never opens at start, whatever the driver's default says.
+      if (area === true) {
+        this._refuseEagerRequest('MQTT_EAGER');
+      }
+      return false;
     }
     return (
       area ??
@@ -989,10 +1016,11 @@ export abstract class MqttBase<
    * @throws {DeveloperError} `leyyo.mqtt.no-filters`, `leyyo.mqtt.invalid-filter`,
    * `leyyo.core.messaging.not-allowed` for a policy whose readers leave the service out,
    * `leyyo.mqtt.invalid-group`, `leyyo.mqtt.duplicate-filter` for a filter another subscriber of
-   * the connection has.
+   * the connection has, `leyyo.mqtt.request-inbound` on a connection of the request scope.
    * @throws {MqttUnavailableError} When the server does not take it.
    */
   async subscribe<D>(options: MqttSubscribeOptions<D>): Promise<MqttSubscription> {
+    this._checkInboundScope();
     const targets: readonly MessagingTarget[] = Array.isArray(options.filters)
       ? (options.filters as readonly MessagingTarget[])
       : [options.filters as MessagingTarget];

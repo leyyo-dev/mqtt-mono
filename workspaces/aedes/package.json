@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/mqtt-aedes",
-  "version": "2.0.13",
+  "version": "2.0.14",
   "description": "The in-process MQTT broker of the Leyyo platform: the mqtt-broker provider on Aedes",
   "keywords": [
     "leyyo",
     "mqtt",
     "broker",
     "aedes",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"
