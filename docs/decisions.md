@@ -121,3 +121,18 @@ A class marked `@Lazy()` of `@leyyo/core` (common-1475) keeps its declaration on
 3. **A stale record is a warning.** A message of a filter the class dropped fails like a failing
    handler (logged and acknowledged) instead of passing unhandled; a class with both a record and
    `mqttSubscribers.lazy` stops the start, since it subscribes once.
+
+## 2026-11-28: publishers in an isolated worker
+
+In an isolated worker of `@leyyo/core` a publish (`@PublishTopic`, `publish`) goes to the main
+thread's connection of the same name through `isolated.relay` (`leyyo.mqtt.publish`, common-1463);
+`MqttHost` opens nothing there, and `MqttBrokerHost` starts no broker inside the process, so two
+threads never bind one port; the worker publishes as it would on the main thread. A connection of
+its own in the worker would cost its start on every run, add a client to the server per worker
+alive, and make a second copy of the headers, metrics and policies; the relay costs about 30 µs a
+publish against the tens of milliseconds a worker costs anyway. The data crosses as the JSON the
+connection would send, not as a structured clone, which would drop the methods of a class (a
+`toJSON`). The calls are made on the main thread in the order of the worker, in the context of its
+call. Only the producers are relayed; the calls that read or manage the server (`clearRetained`)
+stay on the main thread, and a publish the main thread began is not stopped by an abort of the
+worker's call, since it may already be on the wire. `text` and `binary` data cross as they are.
