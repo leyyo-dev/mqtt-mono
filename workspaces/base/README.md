@@ -77,6 +77,13 @@ await devices.subscribe({
   library's own options; Leyyo's options win over them) and `.attach()`. Options are read and
   checked at bootstrap, also for a connection that opens later, never at `.attach()`: a wrong
   config stops the start either way.
+- A config reference the driver cannot read is a developer error with core's keys, the same in every
+  area: `leyyo.core.config.no-config` when the setup is built (`.attach()`, or the start for a setup
+  that is not attached) and the driver has no config, so it takes options only, or its config is not
+  a `@Config` class (for a name other than `main`); `leyyo.core.config.wrong-config` when the
+  options are read at start and the reference names another driver's config. Both carry `area`
+  (`mqtt`) and `name` (the connection) in their params; `wrong-config` adds `expected` and `actual`,
+  the two config classes.
 - `prefix` (`MqttOptions`, a field of every driver's options and config) is a first segment on the
   wire only (`prod/devices/AB12/commands`).
 - Payloads are JSON by default; `format: 'text'` reads and writes strings, `format: 'binary'`
@@ -278,10 +285,14 @@ scope, once the config is loaded for a connection that reads its config.
   lists the scopes.
 - The scope does not change when a connection opens: a `process` connection without subscribers is
   still left for its first publish unless it is eager.
-- A current limit: subscribers have no rule under `request` yet. A subscriber reads for as long as
-  the process runs, past any request, so how it would run with a client per request is still open.
-  Until that rule exists, `request` is for a connection that only publishes; the base checks only
-  that the driver lists the scope, not whether subscribers are mounted on the connection.
+- A connection of the `request` scope never opens at start: `eager: true` in its options, or
+  `MQTT_{DRIVER}_EAGER` in its driver's config, is the developer error `leyyo.mqtt.eager-request`,
+  at `.attach()` for options in code or at start for a config, and `MQTT_EAGER=true` fails the start
+  with it too while such a connection is attached.
+- A subscriber is refused on a connection of the `request` scope: the start fails with the developer
+  error `leyyo.mqtt.request-inbound`, for a held or a lazy subscriber too. A subscriber holds its
+  subscription open for the life of the process, while a client of that scope closes with its
+  request; MQTT has no push mode, so a connection of the `request` scope only publishes.
 
 ## Lazy subscribers
 
