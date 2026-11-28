@@ -18,6 +18,7 @@ import { MqttBrokerProvider } from './broker.ts';
 import { mqtts } from './pool.ts';
 import { mqttPublishers } from './publisher.ts';
 import { mqttSubscribers } from './subscriber.ts';
+import { mqttRelay } from './relay.ts';
 
 // The pool with the methods the package uses itself.
 
@@ -28,9 +29,12 @@ import { mqttSubscribers } from './subscriber.ts';
  */
 @Injectable()
 export class MqttBrokerHost {
-  /** Starts listening. */
+  /** Starts listening; never in an isolated worker, which only runs one call (common-1463). */
   @OnBootstrap()
   async start(): Promise<void> {
+    if (mqttRelay.isActive) {
+      return;
+    }
     await provider.find(MqttBrokerProvider)?.listen();
   }
 
@@ -51,6 +55,9 @@ export class MqttBrokerHost {
  */
 @Injectable()
 export class MqttHost {
+  /** Removes the main thread's side of the relay of isolated workers. */
+  private _unserve: (() => void) | undefined;
+
   /**
    * Reads the config of every attached connection (a wrong config stops the start, opened or not),
    * prepares the subscribers, opens the connections a subscriber uses and the eager ones
@@ -60,12 +67,22 @@ export class MqttHost {
    * then. A required connection that fails stops the start; an optional one (`.optional()`) is
    * tried again in the background, and its subscribers subscribe once it is back. In a task of
    * `leyyo run` the subscribers are not mounted (`tasks.isTask`): the publishers are declared and
-   * the task may publish, but nothing takes messages.
+   * the task may publish, but nothing takes messages. It also registers the main thread's side of
+   * the relay that publishes for isolated workers (`isolated.relay` of `@leyyo/core`); in an
+   * isolated worker it does nothing: the worker opens no connection, mounts no subscriber, and its
+   * publishes go to the main thread.
    * @throws {DeveloperError} the checks of `mqttSubscribers.prepare`, `mqttPublishers.declare` and
    * `mqttSubscribers.mount`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
+    if (mqttRelay.isActive) {
+      // An isolated worker opens no connection and mounts no subscriber: its publishes go to the
+      // main thread's connections (common-1463).
+      return;
+    }
+    this._unserve?.();
+    this._unserve = mqttRelay.serve((name) => mqtts.get(name));
     mqtts.$leyyo.verify();
     const list = mqtts.list();
     // Read and checked at start, also for a connection that opens later.
@@ -94,6 +111,8 @@ export class MqttHost {
    */
   @OnShutdown()
   async close(): Promise<void> {
+    this._unserve?.();
+    this._unserve = undefined;
     connections.stop('mqtt');
     // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(

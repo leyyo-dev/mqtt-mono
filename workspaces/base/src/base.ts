@@ -36,6 +36,7 @@ import { mqttHooks, type MqttHook } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
+import { mqttRelay } from './relay.ts';
 import { mqttTopic } from './topic.ts';
 
 /** A `data-version` header: a positive integer without leading zeros. */
@@ -809,6 +810,11 @@ export abstract class MqttBase<
    * @throws {MqttUnavailableError} When the server does not take it.
    */
   async publish<D>(topic: MessagingTarget, input: MqttPublishInput<D>): Promise<void> {
+    if (mqttRelay.isActive) {
+      // An isolated worker publishes through the main thread's open connection (common-1463).
+      await mqttRelay.publish(this.name, topic, input);
+      return;
+    }
     const name = typeof topic === 'string' ? topic : topic.target;
     mqttTopic.assertTopic(name);
     const { template } = input;

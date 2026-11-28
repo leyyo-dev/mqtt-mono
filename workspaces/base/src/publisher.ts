@@ -16,9 +16,10 @@ import {
   type UniversalDecorator,
   typeRecords,
 } from '@leyyo/core';
-import type { MqttQos } from './base.ts';
+import type { MqttPublishInput, MqttQos } from './base.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts } from './pool.ts';
+import { mqttRelay } from './relay.ts';
 import { mqttTopic } from './topic.ts';
 import { FQN } from './namespace.ts';
 
@@ -220,12 +221,19 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
     };
     Object.defineProperty(proto, member, {
       value: async (data: unknown, call: PublishTopicOptions = {}): Promise<void> => {
-        await mqtts.get(options.mqtt).publish(mqttTopic.fill(template, call.params), {
+        const filled = mqttTopic.fill(template, call.params);
+        const input: MqttPublishInput = {
           ...spec,
           template: topic,
           data: checked(data),
           ...(call.headers === undefined ? {} : { headers: call.headers }),
-        });
+        };
+        // An isolated worker has no connection of its own: the main thread publishes (common-1463).
+        if (mqttRelay.isActive) {
+          await mqttRelay.publish(options.mqtt, filled, input);
+          return;
+        }
+        await mqtts.get(options.mqtt).publish(filled, input);
       },
       writable: true,
       configurable: true,

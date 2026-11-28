@@ -192,6 +192,17 @@ to one of them is made in all four:
   or grants, never marks the connection down), per driver.
 - Backlogs are bounded (`prd.6.1`): `maxPending` (1000) messages per subscriber here; past it a
   message is dropped and acknowledged, with a warning and the result `dropped`.
+- Isolated workers (common-1463, decided 2026-11-28): inside an isolated worker of `@leyyo/core`
+  (`isolated.isWorker`) the producers open no connection of their own. broker `publish`, queue
+  `add` / `addFlow`, pubsub `publish` and mqtt `publish` (and the `@Publish`, `@Enqueue`, `@Emit`,
+  `@PublishTopic` methods) go to the main thread through `isolated.relay` of `@leyyo/core`
+  (`src/relay.ts`: `leyyo.{area}.publish`, queue `leyyo.queue.add`) with the call's context; the
+  main thread publishes on its connection of the same name and answers the result or the error,
+  revived by FQN. JSON data crosses as the JSON that would be sent. The host registers the main
+  thread's side at bootstrap and removes it at shutdown; in a worker the host does nothing (no
+  connection, no listener, worker, subscriber or embedded broker). Measured 2026-11-28 (memory
+  broker, Node 26, Apple silicon): a relayed publish takes about 30 µs awaited one by one and about
+  13 µs when many go at once, against about 4 µs on the main thread.
 - Waits between tries come from `@leyyo/util-retry`, never a local copy (`prd.5.4`). MQTT.js and
   aws-crt reconnect on their own; the base tries again, in the background, a subscription the
   server refused after a new session (`resubscribe`), until it is taken or the connection closes.
