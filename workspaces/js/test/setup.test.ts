@@ -149,7 +149,7 @@ describe('the server', () => {
 describe('config', () => {
   test('[mqtt-t156] the main connection reads MQTT_JS_*, another name MQTT_JS_<NAME>_*', () => {
     vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
-    vi.stubEnv('MQTT_JS_USERNAME', 'yelmer');
+    vi.stubEnv('MQTT_JS_USERNAME', 'leyyo');
     vi.stubEnv('MQTT_JS_PASSWORD', 'secret');
     vi.stubEnv('MQTT_JS_PROTOCOL_VERSION', '4');
     vi.stubEnv('MQTT_JS_DEVICES_URL', 'mqtts://devices:8883');
@@ -160,7 +160,7 @@ describe('config', () => {
     config.load({ sources: [envSource()] });
     testMatch.like(main.$leyyo.options(), {
       url: 'mqtt://main:1883',
-      username: 'yelmer',
+      username: 'leyyo',
       password: 'secret',
       protocolVersion: 4,
     });
@@ -209,10 +209,10 @@ describe('config', () => {
   });
 
   test('[mqtt-t160] the url is a secret: it may hold a password, so it leaves the environment after the load', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtts://yelmer:secret@devices:8883');
+    vi.stubEnv('MQTT_JS_URL', 'mqtts://leyyo:secret@devices:8883');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    assert.equal(main.$leyyo.options().url, 'mqtts://yelmer:secret@devices:8883');
+    assert.equal(main.$leyyo.options().url, 'mqtts://leyyo:secret@devices:8883');
     assert.equal(process.env['MQTT_JS_URL'], undefined);
   });
 
@@ -298,7 +298,7 @@ describe('hooks', () => {
     const opened: SourceOpened[] = [];
     mqtts.hook({ opened: (e) => void opened.push(e) }, { digestKey: key });
     const mqtt = MqttJs.create('hooked')
-      .configure({ url, protocolVersion: 4, username: 'ada', password: 'Fener77!!' })
+      .configure({ url, protocolVersion: 4, username: 'ada', password: 'Foobar123!!' })
       .attach();
     await mqtt.connect();
     await mqtt.close();
@@ -312,8 +312,8 @@ describe('hooks', () => {
     });
     // The url is a secret too: it may carry the user and the password.
     testMatch.same(opened[0]?.fields['url'], sourceHookTool.digest(url, key));
-    testMatch.same(opened[0]?.fields['password'], sourceHookTool.digest('Fener77!!', key));
-    assert.ok(!JSON.stringify(opened).includes('Fener77'));
+    testMatch.same(opened[0]?.fields['password'], sourceHookTool.digest('Foobar123!!', key));
+    assert.ok(!JSON.stringify(opened).includes('Foobar123'));
   });
 });
 
