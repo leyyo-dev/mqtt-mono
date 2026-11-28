@@ -5,8 +5,8 @@ import { mqttSuite } from '@leyyo/mqtt/testing/suite';
 import { MqttAws, MqttAwsAuthItems, type MqttAwsAuth } from '@leyyo/mqtt-aws';
 
 // The client of aws-crt against a server when MQTT_AWS_ENDPOINT is set; skipped otherwise. With
-// MQTT_AWS_AUTH=none, MQTT_AWS_PORT=1883 and MQTT_AWS_USERNAME / MQTT_AWS_PASSWORD it runs against a
-// plain MQTT 5 server (`my-mosquitto`); AWS IoT itself needs an account.
+// MQTT_AWS_AUTH=none, MQTT_AWS_PORT=31883 and MQTT_AWS_USERNAME / MQTT_AWS_PASSWORD it runs against a
+// plain MQTT 5 server (`ly-mosquitto`); AWS IoT itself needs an account.
 const env = testTool.envOf('MQTT_AWS');
 const endpoint = env['endpoint'];
 const auth = MqttAwsAuthItems.find((a) => a === env['auth']) satisfies MqttAwsAuth | undefined;

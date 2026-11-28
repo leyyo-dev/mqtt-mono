@@ -225,11 +225,12 @@ to one of them is made in all four:
 - Every driver runs the shared suite of `@leyyo/mqtt/testing/suite` (`mqttSuite`). The MQTT.js driver
   runs it against an Aedes broker in the test process (MQTT 3.1.1) always; the MQTT.js and AWS
   drivers run it against a real server on MQTT 5 when their own keys are set (`dsr.7.1`) and skip
-  it otherwise. Their values are in the "Env" blocks of the Docker catalog:
+  it otherwise. Their values are in the "Env" blocks of the leyyo catalog
+  (`test-containers/README.md` of leyyo/docker-compose):
   | Keys                                                                     | Local container |
   | ------------------------------------------------------------------------ | --------------- |
-  | `MQTT_JS_URL`, `MQTT_JS_USERNAME`, `MQTT_JS_PASSWORD`                    | `my-mosquitto`  |
-  | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD` | `my-mosquitto`  |
+  | `MQTT_JS_URL`, `MQTT_JS_USERNAME`, `MQTT_JS_PASSWORD`                    | `ly-mosquitto`  |
+  | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD` | `ly-mosquitto`  |
 - The topics of a run start with a prefix of its own, so a shared server is fine.
 - The contract of every data source area (pool, setup, host, attach guard, optional connections,
   closed and dropped connections, health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in

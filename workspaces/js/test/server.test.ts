@@ -4,8 +4,8 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { mqttSuite } from '@leyyo/mqtt/testing/suite';
 import { MqttJs } from '@leyyo/mqtt-js';
 
-// Runs against a real server on MQTT 5 when MQTT_JS_URL is set (e.g. `mqtt://127.0.0.1:1883` of
-// `my-mosquitto`, with MQTT_JS_USERNAME and MQTT_JS_PASSWORD); skipped otherwise. Topics of a run
+// Runs against a real server on MQTT 5 when MQTT_JS_URL is set (e.g. `mqtt://127.0.0.1:31883` of
+// `ly-mosquitto`, with MQTT_JS_USERNAME and MQTT_JS_PASSWORD); skipped otherwise. Topics of a run
 // carry a domain of their own.
 const env = testTool.envOf('MQTT_JS');
 const url = env['url'];

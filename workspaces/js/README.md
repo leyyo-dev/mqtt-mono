@@ -119,5 +119,5 @@ MqttJs.create('devices')
 
 ## Tests
 
-Against Aedes (MQTT 3.1.1) in the test process always, and against `my-mosquitto` (Mosquitto 2,
+Against Aedes (MQTT 3.1.1) in the test process always, and against `ly-mosquitto` (Mosquitto 2,
 MQTT 5) when `MQTT_JS_URL` is set, with `MQTT_JS_USERNAME` and `MQTT_JS_PASSWORD`.

@@ -124,6 +124,6 @@ MqttAws.create('things')
 
 ## Tests
 
-The shared suite runs when `MQTT_AWS_ENDPOINT` is set; against `my-mosquitto` with
-`MQTT_AWS_ENDPOINT=127.0.0.1`, `MQTT_AWS_PORT=1883`, `MQTT_AWS_AUTH=none`, `MQTT_AWS_USERNAME` and
+The shared suite runs when `MQTT_AWS_ENDPOINT` is set; against `ly-mosquitto` with
+`MQTT_AWS_ENDPOINT=127.0.0.1`, `MQTT_AWS_PORT=31883`, `MQTT_AWS_AUTH=none`, `MQTT_AWS_USERNAME` and
 `MQTT_AWS_PASSWORD`. AWS IoT itself needs an account.
