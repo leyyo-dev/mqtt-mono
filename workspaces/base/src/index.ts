@@ -9,6 +9,7 @@ export {
   type MqttBrokerSetupOptions,
 } from './broker.ts';
 export { MQTT_CONFIG, MqttConfig } from './config/mqtt.config.ts';
+export { MqttConnectionScopeItems, type MqttConnectionScope } from './mqtt-connection-scope.ts';
 export { MqttAuthenticationError } from './errors/mqtt-authentication.error.ts';
 export { MqttMessageTooLargeError } from './errors/mqtt-message-too-large.error.ts';
 export { MqttPublishRefusedError } from './errors/mqtt-publish-refused.error.ts';

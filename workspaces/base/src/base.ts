@@ -32,6 +32,7 @@ import type { MqttQuotaError } from './errors/mqtt-quota.error.ts';
 import { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { MqttConfig } from './config/mqtt.config.ts';
+import type { MqttConnectionScope } from './mqtt-connection-scope.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
@@ -114,6 +115,13 @@ export interface MqttOptions {
    * without subscribers and worker pods with them. `MQTT_LISTENERS` wins over it.
    */
   readonly listeners?: boolean | undefined;
+  /**
+   * How long the client of the connection lives: `process` (default), one client for the process;
+   * `request`, one client per request, only on a driver that runs per request
+   * (`connectionScopes`), else a developer error (`leyyo.mqtt.unsupported-scope`). Given in code
+   * only: no driver config reads it, as it follows the runtime, not the deployment.
+   */
+  readonly connectionScope?: MqttConnectionScope | undefined;
 }
 
 /**
@@ -347,6 +355,9 @@ const DEFAULT_CALL_TIMEOUT_MS = 120_000;
 /** The most messages a subscriber holds when `maxPending` says nothing. */
 const DEFAULT_MAX_PENDING = 1000;
 
+/** The scopes of a driver that opens one client for the process. */
+const PROCESS_SCOPE: readonly MqttConnectionScope[] = Object.freeze(['process']);
+
 /**
  * The tries of a subscription the server refused after a new session: 1 s, doubling up to 30 s,
  * until it is taken or the connection closes.
@@ -448,7 +459,8 @@ export abstract class MqttBase<
   /**
    * Takes the driver, the name, where the settings come from, what `.native(...)` gave and the
    * hooks `.hook(...)` gave. Options given in code are checked here; a config when it is read.
-   * @throws {DeveloperError} `leyyo.mqtt.invalid-name`, `leyyo.mqtt.invalid-prefix`.
+   * @throws {DeveloperError} `leyyo.mqtt.invalid-name`, `leyyo.mqtt.invalid-prefix`,
+   * `leyyo.mqtt.unsupported-scope`.
    */
   protected constructor(
     tech: string,
@@ -476,6 +488,7 @@ export abstract class MqttBase<
     this._mqttHooks = hooks;
     if ('options' in settings) {
       this._checkOptions(settings.options);
+      this._checkScope(settings.options);
     }
   }
 
@@ -502,13 +515,17 @@ export abstract class MqttBase<
    * The options, resolved once: those given in code, or the values of the config, read after the
    * config is loaded. Drivers read them when they open, never in their constructor.
    * @throws {ConfigLoadError}, {DeveloperError} `leyyo.mqtt.wrong-config`,
-   * `leyyo.mqtt.invalid-prefix`.
+   * `leyyo.mqtt.invalid-prefix`, `leyyo.mqtt.unsupported-scope`.
    */
   protected resolved(): O {
     if (this._mqttResolved === undefined) {
       const read = sourceSettings.read(this._mqttSettings, { area: 'mqtt', name: this.name });
       const options = 'options' in read ? read.options : this.toOptions(read.config);
       this._checkOptions(options);
+      if (!('options' in read)) {
+        // Options in code were checked at attach; a driver may turn the config's values.
+        this._checkScope(options);
+      }
       this._mqttResolved = options;
     }
     return this._mqttResolved;
@@ -520,6 +537,35 @@ export abstract class MqttBase<
    */
   protected toOptions(values: C): O {
     return values as unknown as O;
+  }
+
+  /**
+   * Refuses a `connectionScope` the driver does not run.
+   * @throws {DeveloperError} `leyyo.mqtt.unsupported-scope`.
+   */
+  private _checkScope(options: O): void {
+    const scope = this._scopeOf(options);
+    if (this.connectionScopes.includes(scope)) {
+      return;
+    }
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.mqtt.unsupported-scope',
+      `${driver} (${this.name}) does not run with the connection scope ${scope}`,
+      {
+        mqtt: this.name,
+        driver,
+        scope,
+        scopes: [...this.connectionScopes],
+        hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
+        fix: `Leave connectionScope out of the options of ${driver} (process), or use a driver that runs per request.`,
+      },
+    );
+  }
+
+  /** The `connectionScope` of the options; `process` without it. */
+  private _scopeOf(options: O): MqttConnectionScope {
+    return options.connectionScope ?? 'process';
   }
 
   /** The fields of `values` that have a value; drivers pass only these to their library. */
@@ -560,10 +606,32 @@ export abstract class MqttBase<
   }
 
   /**
-   * The client of the driver's library, for what Leyyo does not offer.
+   * The client of the driver's library, for what Leyyo does not offer. With `connectionScope`
+   * `process` it is one object for the process; with `request` it may be the client of the
+   * current request only: read it where it is used, never keep it in a field or across requests
+   * (Workers refuse a socket of another request).
    * @throws {DeveloperError} `leyyo.mqtt.not-open` before the connection is open.
    */
   abstract get native(): N;
+
+  /**
+   * How long the client of the connection lives: `process` (default), one client opened once and
+   * shared by every call until shutdown, so `native` is the same object for every call; `request`,
+   * one client per request (an edge driver), so `native` belongs to the request that reads it and
+   * is never kept beyond it. Read from the options, so after the config is loaded for a config
+   * source.
+   */
+  get connectionScope(): MqttConnectionScope {
+    return this._scopeOf(this.resolved());
+  }
+
+  /**
+   * The connection scopes the driver runs: `process` only; a driver that opens a client per
+   * request adds `request`. Asked while the connection is built, so a getter, never a field.
+   */
+  protected get connectionScopes(): readonly MqttConnectionScope[] {
+    return PROCESS_SCOPE;
+  }
 
   /** Whether the connection is open. */
   abstract get isConnected(): boolean;
