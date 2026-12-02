@@ -143,6 +143,11 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     return (this.resolved().protocolVersion ?? this._library.protocolVersion ?? 5) === 5;
   }
 
+  /** Whether it asks for a persistent session: `clean: false`, or the `clean` of `.native(...)`. */
+  protected override hasPersistentSession(): boolean {
+    return !(this.resolved().clean ?? this._library.clean ?? true);
+  }
+
   /**
    * Connects; fails when the first attempt fails, and reconnects on its own afterwards. The URL and
    * the settings of the options win over those of `.native(...)`.

@@ -143,3 +143,44 @@ connection would send, not as a structured clone, which would drop the methods o
 call. Only the producers are relayed; the calls that read or manage the server (`clearRetained`)
 stay on the main thread, and a publish the main thread began is not stopped by an abort of the
 worker's call, since it may already be on the wire. `text` and `binary` data cross as they are.
+
+## 2026-12-02: subscribers come back through the restore of their connection
+
+The subscribers that wait for an optional connection that is down subscribe through
+`ConnectionSpec.restore` of `@leyyo/core` (common-1590): the core runs `MqttHost`'s restore each
+time the connection is back, by a background try or by an operation's success, and runs it again
+with backoff (1 s doubling up to 30 s) while it fails, whatever the error. Before, the probe
+mounted them, and one error other than a 503 (a refused subscription, a quota) dropped the
+subscriber for good while the health check said `UP` (review 2, 10d-03). A subscriber that cannot
+subscribe now keeps waiting with its registration (the 10d-01 change), so a message the server
+queued for a persistent session still finds its handler; the check is `DOWN` with `waiting` and
+`connection: 'restoring'` until all are subscribed. A developer error (`leyyo.mqtt.duplicate-filter`)
+never heals: that subscriber is dropped and logged as `error`. A refused subscription (403) is
+tried again without a cap, at most every 30 s; the `DOWN` check is what tells an operator.
+
+## 2026-12-02: subscription identifiers come from the filters (mqtt-235)
+
+The subscription identifier of a subscriber was the next number on its connection, so it followed
+the order of the subscribers: a deploy that added, removed or reordered them gave them other ids,
+and the messages a persistent session had queued with the old ids named no subscriber (or another
+one) and were acknowledged without a handler. The id is now the 32-bit FNV-1a hash of the
+subscriber's wire filters (sorted, joined, with the prefix and the `$share` part), mapped to
+1..268435455; the same filters get the same id in every process. A collision on the connection
+takes the next free id, which may follow the order again; the chance is about n²/2²⁹ for n
+subscribers. As a net under both, `receive` takes the server's ids only when each names a
+subscriber whose filter matches the topic; otherwise the message goes to every subscriber whose
+filter matches. That may deliver a message twice when the server sent a copy per subscription and
+one copy carries an old id, which at-least-once allows; dropping it was worse.
+
+## 2026-12-02: no persistent session with held-back listeners (mqtt-236)
+
+Subscribers held back at start (`listeners: false`) register only at `mqttSubscribers.start`. A
+connection that opens earlier (eager, or a publish) with a persistent session gets the session's
+queue at once, and those messages would be acknowledged with no handler. Holding them
+unacknowledged until the start was the other way, but MQTT.js handles one packet after the other,
+so one held message stops every subscriber of the connection, and the start may never come. The
+user decided (2026-12-02) to refuse the combination at start: `prepare` throws
+`leyyo.mqtt.persistent-held-back` (a developer error naming the fix: a clean session, or the
+listeners on). The driver tells whether it keeps a persistent session (`hasPersistentSession()`):
+MQTT.js by `clean: false` (the option or `.native(...)`), aws-crt by a `sessionBehavior` of
+`RejoinPostSuccess` or `RejoinAlways` in `.native(...)`.

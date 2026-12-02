@@ -48,6 +48,20 @@ service is away (on MQTT 5 for its session expiry, which the driver sends: one d
 `@leyyo/mqtt-js`). A message that comes while a connection closes, or whose handler the close
 aborted and that failed then, is not acknowledged, so the server sends it again to the next
 session.
+The subscribers are registered on their connections before any connection opens: the server
+sends the messages queued for a persistent session as soon as the connection is open, for every
+filter at once, so each finds its handler and is acknowledged only once it was handled, also those
+of a filter whose SUBSCRIBE has not gone out yet. The same holds after a reconnect, and for an
+optional connection that comes back: its subscribers stay registered while it is down.
+On MQTT 5 the subscription identifier of a subscriber is derived from its filters (with the
+prefix and the shared group): a hash in the range MQTT 5 allows (1 to 268 435 455), the same in
+every process, so a deploy that adds, removes or reorders subscribers leaves the identifiers of
+the others as they were, and the messages a persistent session queued before it still name their
+subscribers. Two subscribers whose hashes collide (rare) get the next free identifier, which may
+change with their order. A message whose identifier names no subscriber that matches it (a filter
+changed by the deploy, or such a collision) goes to every subscriber whose filter matches, never
+acknowledged without a handler; a server that sent it a copy per subscription may then deliver it
+twice to one, as at-least-once allows.
 In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the publishers are declared, but no
 subscriber is subscribed, so a connection opens on the task's first publish (an eager one at
 bootstrap); the in-process broker of
@@ -245,6 +259,13 @@ mqttSubscribers.start(...)`, with the connection and the classes). `mqttSubscrib
   (`start('events')` for one connection), opening the connection when it is not open yet. One
   image thus runs web pods that only publish (`MQTT_LISTENERS=off`) and worker pods that
   subscribe, or starts its subscribers later from a command or a hub message.
+- A connection with held-back subscribers may not keep a persistent session (MQTT.js
+  `clean: false`, a rejoining `sessionBehavior` of aws-crt): the start stops with
+  `leyyo.mqtt.persistent-held-back`. The server sends the queue of the session as soon as the
+  connection opens (eager, or on a publish), before `start` registers the subscribers, so the
+  messages would be acknowledged without a handler; holding them unacknowledged instead would stop
+  MQTT.js, which reads one packet after the other, for the whole connection. Use a clean session
+  (the default), or let the listeners start at bootstrap.
 - `MqttHost` calls `mqttSubscribers.prepare()` before any connection opens: it compiles the
   subscribers and marks each class an inbound user of its connection, so that connection opens at
   bootstrap; `mount()` then subscribes them. Neither runs in a task of `leyyo run`.
@@ -594,7 +615,10 @@ When it cannot open (at bootstrap or on its first call), it is logged once as do
 in the background; its publishes fail at once with `MqttUnavailableError` until it is back, logged
 once too. A call that fails with `MqttUnavailableError` marks it down the same way; a quota or a
 timeout (`MqttQuotaError`, `MqttTimeoutError`) fails that call only. Its
-subscribers do not stop the start: they subscribe once the connection is back. Its health check
+subscribers do not stop the start: they subscribe once the connection is back (mounted back through the restore of its connection, `ConnectionSpec.restore` of `@leyyo/core`): one that fails to subscribe, with any error, keeps
+waiting with its registration (a message of a persistent session still finds its handler) and is tried again with backoff (1 s doubling up to 30 s), and the health check is `DOWN`
+with the waiting classes in `waiting` and `connection: 'restoring'` until all are subscribed; a
+developer error (a mistake of the setup) is dropped and logged as `error`. Its health check
 shows `required: false`, and `usedBy` lists its `@MqttSubscriber` and `@MqttPublisher` classes.
 
 ## Health and metrics

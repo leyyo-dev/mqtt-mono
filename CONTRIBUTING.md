@@ -87,7 +87,15 @@ standard TC39 decorators, `@leyyo/core` imported first.
   and compared there; a record that `mqttSubscribers.lazy` declares too stops the start.
 - On MQTT 5 every subscription has a subscription identifier, and a message goes only to the
   subscriptions the server names in it (servers send overlapping subscriptions a copy each, or one
-  copy naming them all). On MQTT 3.1.1 it goes to every subscription whose filter matches.
+  copy naming them all). On MQTT 3.1.1 it goes to every subscription whose filter matches. The
+  identifier is the FNV-1a hash of the subscriber's wire filters (sorted, with the prefix and the
+  `$share` part) in 1..268435455, the next free one on a collision (mqtt-235, 2026-12-02), so it
+  survives a deploy; a message whose identifier names no subscriber that matches it goes by the
+  filters. A driver's own private members never take the base's names (`_namedIdsOf`,
+  `_subscriptionIdOf`): TypeScript's `private` shares one name space at runtime.
+- A connection with held-back subscribers (`listeners: false`) and a persistent session
+  (`hasPersistentSession()` of the driver: MQTT.js `clean: false`, aws-crt's rejoining
+  `sessionBehavior`) stops the start with `leyyo.mqtt.persistent-held-back` (mqtt-236).
 - `messaging.destination` is the filter that matched (`devices/+/telemetry`), like the route of
   an HTTP call; the topic itself is in `mqttCall.topic`, marked `pii`, since it may name a device.
   Metrics use the filter.
@@ -214,6 +222,13 @@ to one of them is made in all four:
   eagerness is ignored: the connection never opens at start. A driver built on another area's connection compares
   `connectionScope: 'process'` as no value in `shareOf`, so naming the default on one side still
   shares.
+- Readers of an optional connection that was down (common-1590, 2026-12-02): the listeners,
+  workers and subscribers that wait for it are mounted by the restore of the connection
+  (`ConnectionSpec.restore` of `@leyyo/core`), which the core runs each time the connection is back
+  and again with backoff while it fails, whatever the error; `mountWaiting` keeps a reader that
+  fails and throws the first error, drops one only on a developer error, and the health check is
+  `DOWN` (`waiting`, `connection: 'restoring'`) until all are mounted. The host's probe only asks
+  the server (`connections.probe`).
 - Waits between tries come from `@leyyo/util-retry`, never a local copy (`prd.5.4`). MQTT.js and
   aws-crt reconnect on their own; the base tries again, in the background, a subscription the
   server refused after a new session (`resubscribe`), until it is taken or the connection closes.

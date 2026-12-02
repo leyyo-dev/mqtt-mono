@@ -71,7 +71,8 @@ MqttAws.create('things')
   (or other call). aws-crt, with its native part, is loaded then, not when the package is
   imported, so refused credentials show on that first call. `listeners: false`
   (`MQTT_AWS_LISTENERS=off`, or `MQTT_LISTENERS`) holds its subscribers back until
-  `mqttSubscribers.start(...)` (see `@leyyo/mqtt`).
+  `mqttSubscribers.start(...)` (see `@leyyo/mqtt`); a rejoining `sessionBehavior` in
+  `.native(...)` (a persistent session) is refused with it (`leyyo.mqtt.persistent-held-back`).
 - `auth` says how it signs in: `x509` (the default with a certificate) builds X.509 from the files
   on port 8883; `sigv4` (the default without one) SigV4 over WebSocket on port 443, signed by the
   default AWS credentials chain (environment, profile, IRSA in EKS, the instance role) or

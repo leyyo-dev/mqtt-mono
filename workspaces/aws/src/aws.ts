@@ -72,6 +72,11 @@ const KEEP_ALIVE_SECONDS = 60;
 
 /** The port of a plain MQTT server, for the auth `none`. */
 const PLAIN_PORT = 1883;
+/**
+ * `ClientSessionBehavior.RejoinPostSuccess` (2) and `RejoinAlways` (3) of aws-crt: a persistent
+ * session, by value, as aws-crt loads only on the first open.
+ */
+const REJOINING: ReadonlySet<number> = new Set([2, 3]);
 
 /** The bytes of a received payload, whatever form aws-crt gives it in. */
 function bufferOf(payload: mqtt5.Payload | undefined): Buffer {
@@ -146,6 +151,15 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
 
   /** Always: the client speaks MQTT 5 only. */
   readonly hasProperties = true;
+
+  /**
+   * Whether `.native(...)` asks to rejoin the session (`sessionBehavior` `RejoinPostSuccess` or
+   * `RejoinAlways` of aws-crt, compared by value: aws-crt loads only on the first open).
+   */
+  protected override hasPersistentSession(): boolean {
+    const behavior: number | undefined = this._library.sessionBehavior;
+    return behavior !== undefined && REJOINING.has(behavior);
+  }
 
   /** The options of a config: the same fields, without credentials as an object. */
   protected override toOptions(values: MqttAwsConf): MqttAwsOptions {

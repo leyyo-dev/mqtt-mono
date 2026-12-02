@@ -27,7 +27,13 @@ import {
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
-import type { MqttMessage, MqttQos, MqttSubscribeOptions, MqttSubscription } from './base.ts';
+import type {
+  MqttMessage,
+  MqttQos,
+  MqttRegistration,
+  MqttSubscribeOptions,
+  MqttSubscription,
+} from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts } from './pool.ts';
@@ -36,12 +42,21 @@ import { FQN } from './namespace.ts';
 
 const log = logger.named('leyyo.mqtt.MqttSubscriberPool');
 
-/** A subscriber method of an optional connection that is down, subscribed once it is back. */
+/**
+ * A subscriber method: prepared for `mount`, or of an optional connection that is down, subscribed
+ * once it is back.
+ */
 interface WaitingSubscriber {
   /** The class name of a decorated subscriber, the FQN of a lazy one. */
   readonly name: string;
   readonly connection: string;
   readonly options: MqttSubscribeOptions;
+  /**
+   * Its registration on the connection, made before the connection opens (`prepare`) or when it
+   * starts waiting: a message the server sends at once (a persistent session's queue, also after
+   * an optional connection comes back) finds its handler.
+   */
+  readonly registration?: MqttRegistration;
 }
 
 /** A subscriber class compiled by `prepare`: its methods, subscribed by `mount` or `start`. */
@@ -227,8 +242,10 @@ export interface MqttSubscriberPool {
    * user of its connection (`use(cls, 'inbound')` of `@leyyo/core`), so the connection opens at
    * start, and `mount` subscribes it. The subscribers of a connection whose listeners are off
    * (`listeners: false`, `MQTT_<DRIVER>_LISTENERS=off`, `MQTT_LISTENERS=off`) are held back
-   * instead, logged once at `info`, until `start`. `MqttHost` calls it at bootstrap.
-   * @throws {DeveloperError} `leyyo.mqtt.duplicate-filter`, `leyyo.mqtt.not-found`,
+   * instead, logged once at `info`, until `start`; such a connection may not keep a persistent
+   * session (`clean: false`). `MqttHost` calls it at bootstrap.
+   * @throws {DeveloperError} `leyyo.mqtt.persistent-held-back` for held-back subscribers on a
+   * connection with a persistent session, `leyyo.mqtt.duplicate-filter`, `leyyo.mqtt.not-found`,
    * `leyyo.core.connections.inbound-on-outbound` for a subscriber of an outbound driver, and the
    * checks of `compileHandler`; for a lazy subscriber `leyyo.mqtt.lazy-without-unit` when no unit
    * lists its FQN, and `leyyo.mqtt.lazy-declared-twice` for its class imported before the start
@@ -289,11 +306,17 @@ export interface MqttSubscriberPool {
   /** The subscriber classes held back at start, of one connection or of all, not started yet. */
   held(connection?: string): readonly string[];
   /**
-   * Subscribes the subscribers of an optional connection that was down when they were mounted;
-   * `MqttHost` calls it once the connection is back. A subscriber whose connection is still down
-   * keeps waiting.
+   * Subscribes the subscribers of an optional connection that was down when they were mounted: the
+   * restore of the connection (`ConnectionSpec.restore` of `@leyyo/core`), run by the core each
+   * time it is back. A subscriber that cannot subscribe keeps waiting with its registration; the
+   * first error comes out, so the core runs it again with backoff (an unavailable error marks the
+   * connection down, and its return runs it again). A developer error (a mistake of the setup)
+   * never heals: that subscriber is dropped and logged as `error`.
+   * @throws {Error} the first error of a subscriber that could not subscribe.
    */
   mountWaiting(connection: string): Promise<void>;
+  /** The subscriber classes waiting for their connection to take them, of one connection or of all. */
+  waiting(connection?: string): readonly string[];
   /** Stops every subscription; `MqttHost` calls it at shutdown, before the connections close. */
   stop(): Promise<void>;
   /**
@@ -425,6 +448,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         prepared.push(entry);
         continue;
       }
+      this._checkHeldBack(entry);
       connection?.assertInbound(entry.name);
       connection?.use(entry.name);
       this._held.push(entry);
@@ -436,7 +460,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         subscribers: names,
       });
     }
-    this._prepared = prepared;
+    this._prepared = this._register(prepared);
   }
 
   async mount(options: MqttSubscriberMountOptions = {}): Promise<void> {
@@ -467,26 +491,56 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   }
 
   async mountWaiting(connection: string): Promise<void> {
+    let failure: { readonly error: unknown } | undefined;
     for (const entry of this._waiting.filter((w) => w.connection === connection)) {
       try {
-        const subscription = await mqtts.get(connection).subscribe(entry.options);
+        const subscription = await this._subscribe(entry);
         this._waiting.splice(this._waiting.indexOf(entry), 1);
         this._subscriptions.push(subscription);
       } catch (e) {
         if (this._isDown(connection, e)) {
-          // Down again: the connection is tried again in the background and comes back here.
-          return;
+          // Down again: the core marks it down and runs this again once it is back.
+          throw e;
         }
-        this._waiting.splice(this._waiting.indexOf(entry), 1);
-        log.error('an MQTT subscriber could not subscribe', e, {
+        if (e instanceof DeveloperError) {
+          // A mistake of the setup never heals by trying again: dropped, loudly.
+          this._waiting.splice(this._waiting.indexOf(entry), 1);
+          entry.registration?.cancel();
+          log.error('an MQTT subscriber could not subscribe', e, {
+            mqtt: connection,
+            subscriber: entry.name,
+          });
+          continue;
+        }
+        // Kept waiting with its registration, never dropped: a message of a persistent session
+        // still finds its handler, and the core runs this again with backoff.
+        log.debug('an MQTT subscriber could not subscribe', e, {
           mqtt: connection,
           subscriber: entry.name,
         });
+        failure ??= { error: e };
       }
+    }
+    if (failure !== undefined) {
+      throw failure.error;
     }
   }
 
+  waiting(connection?: string): readonly string[] {
+    return [
+      ...new Set(
+        this._waiting
+          .filter((w) => connection === undefined || w.connection === connection)
+          .map((w) => w.name),
+      ),
+    ];
+  }
+
   async stop(): Promise<void> {
+    // Registered on their connections, never subscribed: forgotten there too.
+    for (const entry of [...this._waiting, ...(this._prepared ?? []).flatMap((p) => p.methods)]) {
+      entry.registration?.cancel();
+    }
     this._waiting.length = 0;
     this._held.length = 0;
     this._prepared = undefined;
@@ -825,15 +879,20 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     const mqtt = mqtts.get(prepared.connection);
     const connection = connections.find('mqtt', mqtt.name);
     const subscriptions: MqttSubscription[] = [];
+    // Registered before any of them subscribes: the server may send the queue of a persistent
+    // session for every filter as soon as the connection is open.
+    const methods = this._register([prepared])[0]?.methods ?? [];
+    let index = 0;
     try {
-      for (const entry of prepared.methods) {
+      for (const [at, entry] of methods.entries()) {
+        index = at;
         // An optional connection that is down: the method subscribes once it is back.
         if (connection !== undefined && !connection.isRequired && !connection.isUp) {
           this._waiting.push(entry);
           continue;
         }
         try {
-          subscriptions.push(await mqtt.subscribe(entry.options));
+          subscriptions.push(await this._subscribe(entry));
         } catch (e) {
           if (!this._isDown(mqtt.name, e)) {
             throw e;
@@ -842,10 +901,75 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         }
       }
     } catch (e) {
+      // The failed method and those after it were registered, never subscribed.
+      methods.slice(index).forEach((m) => m.registration?.cancel());
       await Promise.allSettled(subscriptions.map((s) => s.stop()));
       throw e;
     }
     return subscriptions;
+  }
+
+  /**
+   * Refuses a subscriber held back on a connection with a persistent session: the server sends the
+   * session's queue as soon as the connection opens (eager, or on a publish), before `start`
+   * registers the subscriber, so the messages would be acknowledged without a handler; holding them
+   * unacknowledged instead stops MQTT.js, which reads one packet after the other, for every
+   * subscriber of the connection.
+   * @throws {DeveloperError} `leyyo.mqtt.persistent-held-back`.
+   */
+  private _checkHeldBack(entry: PreparedSubscriber): void {
+    if (!mqtts.get(entry.connection).$leyyo.isPersistent()) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.mqtt.persistent-held-back',
+      `The subscriber ${entry.name} is held back on MQTT ${entry.connection}, which keeps a persistent session`,
+      {
+        mqtt: entry.connection,
+        subscriber: entry.name,
+        hint: 'The server sends the queue of a persistent session as soon as the connection opens; a held-back subscriber is not there to take it, so its messages would be acknowledged without a handler.',
+        fix: 'Use a clean session (MQTT.js: clean: true, MQTT_JS_CLEAN=true, the default; aws-crt: no rejoining sessionBehavior in .native(...)), or start the listeners at start: listeners: true (MQTT_<DRIVER>_LISTENERS=on, MQTT_LISTENERS=on).',
+      },
+    );
+  }
+
+  /**
+   * Registers every method of the subscribers on its connection, on this side only; one
+   * registered already keeps its registration. A failure forgets what this call registered.
+   * @throws {DeveloperError} the checks of `subscribe`.
+   */
+  private _register(prepared: readonly PreparedSubscriber[]): PreparedSubscriber[] {
+    const made: MqttRegistration[] = [];
+    try {
+      return prepared.map((p) => ({
+        ...p,
+        methods: p.methods.map((m) => {
+          if (m.registration !== undefined) {
+            return m;
+          }
+          const registration = mqtts.get(m.connection).$leyyo.register(m.options);
+          made.push(registration);
+          return { ...m, registration };
+        }),
+      }));
+    } catch (e) {
+      made.forEach((r) => {
+        r.cancel();
+      });
+      throw e;
+    }
+  }
+
+  /**
+   * Subscribes a method on the server through its registration (one is made when it has none); a
+   * failure keeps the registration for the caller to keep or cancel.
+   */
+  private async _subscribe(entry: WaitingSubscriber): Promise<MqttSubscription> {
+    if (entry.registration === undefined) {
+      return mqtts.get(entry.connection).subscribe(entry.options);
+    }
+    await entry.registration.subscribe();
+    return entry.registration.subscription;
   }
 
   /** Runs the method; an error result is thrown, so the connection logs it. */

@@ -151,10 +151,41 @@ export interface MqttBaseLeyyo<O> {
    * its options (after the config load).
    */
   isListening(): boolean;
+  /**
+   * Whether the connection keeps a persistent session on the server (MQTT.js `clean: false`, a
+   * rejoining `sessionBehavior` of aws-crt): the server queues the messages of its subscriptions
+   * while it is away and sends them as soon as it opens. Reads its options (after the config load).
+   */
+  isPersistent(): boolean;
   /** Pauses the subscribers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
   pauseReaders(command: MessagingReaderCommand): Promise<void>;
   /** Resumes the subscribers the command names that no other pause holds. */
   resumeReaders(command: MessagingReaderCommand): Promise<void>;
+  /**
+   * Registers a subscriber on this side only, before its connection opens: a message the server
+   * sends as soon as it opens (a persistent session's queue) finds its handler, so it is never
+   * acknowledged without one. `subscribe()` of the result tells the server. With the checks of
+   * `subscribe`.
+   */
+  register(options: MqttSubscribeOptions): MqttRegistration;
+}
+
+/**
+ * A subscriber registered on this side only (`$leyyo.register`): it takes the messages that
+ * match it from the start, and the server learns of it with `subscribe()`.
+ * @internal
+ */
+export interface MqttRegistration {
+  /** The subscription; `stop()` ends it, subscribed or not. */
+  readonly subscription: MqttSubscription;
+  /**
+   * Subscribes it on the server (opening a connection left for its first use); nothing for one a
+   * pause holds. A failure keeps the registration: `cancel()` or `subscription.stop()` ends it.
+   * @throws {MqttUnavailableError} and the other errors of `subscribe`.
+   */
+  subscribe(): Promise<void>;
+  /** Forgets it on this side, without telling the server: after a subscribe that failed. */
+  cancel(): void;
 }
 
 /** The quality of service: 0 at most once, 1 at least once, 2 exactly once. */
@@ -280,7 +311,9 @@ export interface MqttWireIncoming {
   readonly headers: Readonly<Record<string, string>>;
   /**
    * The subscription identifiers the server gave the message (MQTT 5); it goes to those
-   * subscriptions only. Without them it goes to every subscription whose filter matches.
+   * subscriptions only. Without them, or when one names no subscription whose filter matches (an
+   * id of an earlier deploy, queued by a persistent session), it goes to every subscription whose
+   * filter matches.
    */
   readonly subscriptionIds?: readonly number[];
 }
@@ -309,7 +342,10 @@ const CONTENT_TYPES: Readonly<Record<MqttFormat, string>> = {
 const log = logger.named('leyyo.mqtt.MqttBase');
 
 interface Running {
-  /** The subscription identifier of MQTT 5, unique on the connection. */
+  /**
+   * The subscription identifier of MQTT 5, unique on the connection: derived from its wire filters
+   * (`_subscriptionIdOf`), so it stays the same across a deploy that adds, removes or reorders subscribers.
+   */
   readonly id: number;
   readonly filters: readonly string[];
   readonly wire: readonly MqttWireFilter[];
@@ -347,6 +383,11 @@ interface Turn {
 
 /** The most messages a paused subscriber keeps for its resume; more are dropped, with a warning. */
 const MAX_HELD = 1000;
+/** The largest subscription identifier of MQTT 5 (§3.8.2.1.2); the smallest is 1. */
+const MAX_SUBSCRIPTION_ID = 268_435_455;
+/** The offset basis and the prime of the 32-bit FNV-1a hash that derives subscription ids. */
+const FNV_OFFSET = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
 
 /** How long a handler may take with one message when neither the subscriber nor the connection says. */
 const DEFAULT_HANDLER_TIMEOUT_MS = 60_000;
@@ -446,7 +487,6 @@ export abstract class MqttBase<
   /** The message whose handler makes a call: a subscriber that stops itself never waits for itself. */
   private readonly _turns = new AsyncLocalStorage<Turn>();
   private _isClosing = false;
-  private _lastId = 0;
   /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
   private _mqttOpenedAt: number | undefined;
   /** The markers of the publisher side, one per topic template (`DIRECT_TOPIC` without one). */
@@ -503,9 +543,11 @@ export abstract class MqttBase<
       options: () => this.resolved(),
       isEager: () => this._isEager(),
       isListening: () => this._areaSettings()?.listeners ?? this.resolved().listeners !== false,
+      isPersistent: () => this.hasPersistentSession(),
       library: this._mqttLibrary,
       pauseReaders: (command) => this._pauseReaders(command),
       resumeReaders: (command) => this._resumeReaders(command),
+      register: (options) => this._register(options),
     };
     return this._mqttLeyyo;
   }
@@ -711,6 +753,15 @@ export abstract class MqttBase<
    * received: the correlation id and the data version are lost, own headers are refused.
    */
   abstract get hasProperties(): boolean;
+
+  /**
+   * Whether the connection keeps a persistent session on the server, whose queued messages come as
+   * soon as it opens; off unless the driver says otherwise. Reads its options (after the config
+   * load).
+   */
+  protected hasPersistentSession(): boolean {
+    return false;
+  }
 
   /**
    * Opens the connection: `MqttHost` calls it at bootstrap for a connection with subscribers or an
@@ -1020,6 +1071,23 @@ export abstract class MqttBase<
    * @throws {MqttUnavailableError} When the server does not take it.
    */
   async subscribe<D>(options: MqttSubscribeOptions<D>): Promise<MqttSubscription> {
+    const registration = this._register(options as MqttSubscribeOptions);
+    try {
+      await registration.subscribe();
+    } catch (e) {
+      registration.cancel();
+      throw e;
+    }
+    return registration.subscription;
+  }
+
+  /**
+   * Registers a subscriber on this side, without telling the server (`$leyyo.register`). It takes
+   * the messages that match it at once: a retained one may come before the subscribe returns, the
+   * queue of a persistent session as soon as the connection opens. A pause of the hub that holds
+   * one of its filters registers it paused.
+   */
+  private _register(options: MqttSubscribeOptions): MqttRegistration {
     this._checkInboundScope();
     const targets: readonly MessagingTarget[] = Array.isArray(options.filters)
       ? (options.filters as readonly MessagingTarget[])
@@ -1098,14 +1166,15 @@ export abstract class MqttBase<
       readers.set(filter, messagingHookTool.observer(mqttHooks, endpoint));
       endpoints.push(endpoint);
     });
+    const wire = filters.map((f) => ({ filter: share + this._wirePrefix() + f, qos }));
     const running: Running = {
-      id: this._nextId(),
+      id: this._subscriptionIdOf(wire),
       filters,
-      wire: filters.map((f) => ({ filter: share + this._wirePrefix() + f, qos })),
+      wire,
       group,
       format: options.format ?? 'json',
       handlerTimeoutMs: options.handlerTimeoutMs,
-      handler: options.handler as (message: MqttMessage, signal: AbortSignal) => Promise<void>,
+      handler: options.handler,
       readers,
       endpoints,
       chain: Promise.resolve(),
@@ -1118,23 +1187,12 @@ export abstract class MqttBase<
     // A pause of the hub that holds one of its filters: it starts paused, unknown to the server.
     const held = this._pauseOf(running);
     if (held === undefined) {
-      // Added before the server knows it: a retained message may come before the call returns.
       this._running.add(running);
-      try {
-        await this._run(
-          'subscribe',
-          () => this.subscribeWire(running.wire, running.id),
-          () => this._unsubscribeLate(running),
-        );
-      } catch (e) {
-        this._running.delete(running);
-        throw e;
-      }
     } else {
       this._paused.add(running);
       this._tellPaused(running, held, true);
     }
-    return {
+    const subscription: MqttSubscription = {
       filters,
       group,
       stop: async () => {
@@ -1163,6 +1221,24 @@ export abstract class MqttBase<
         }
       },
     };
+    return {
+      subscription,
+      subscribe: async () => {
+        if (!this._running.has(running)) {
+          // Paused (it subscribes on its resume), stopped or forgotten by a close.
+          return;
+        }
+        await this._run(
+          'subscribe',
+          () => this.subscribeWire(running.wire, running.id),
+          () => this._unsubscribeLate(running),
+        );
+      },
+      cancel: () => {
+        this._running.delete(running);
+        this._paused.delete(running);
+      },
+    };
   }
 
   /**
@@ -1180,7 +1256,7 @@ export abstract class MqttBase<
     }
     const topic = wire.topic.slice(prefix.length);
     const handled: Promise<void>[] = [];
-    const { subscriptionIds: ids } = wire;
+    const ids = this._namedIdsOf(wire.subscriptionIds, topic);
     // A message the server sent before it took the unsubscribe of a pause is kept for the resume,
     // never dropped. It is acknowledged now: a client that holds a message unacknowledged (MQTT.js
     // handles one packet after the other) would stop taking the messages of every subscriber.
@@ -1218,6 +1294,27 @@ export abstract class MqttBase<
       }
     }
     return Promise.all(handled).then(() => undefined);
+  }
+
+  /**
+   * The subscription identifiers a message goes to: those the server gave, when each names a
+   * subscriber of this connection whose filter matches the topic; `undefined` (every subscriber
+   * whose filter matches) without them, or when one names none. A persistent session may queue a
+   * message for an id of an earlier deploy (a filter changed, or a collision took another id):
+   * matched by its filters, never acknowledged without a handler. A copy the server sent for such
+   * an old id may then reach a subscriber that gets its own copy too, as at-least-once allows.
+   */
+  private _namedIdsOf(
+    ids: readonly number[] | undefined,
+    topic: string,
+  ): readonly number[] | undefined {
+    if (ids === undefined) {
+      return undefined;
+    }
+    const all = [...this._running, ...this._paused];
+    const isKnown = (id: number): boolean =>
+      all.some((r) => r.id === id && r.filters.some((f) => mqttTopic.matches(f, topic)));
+    return ids.every(isKnown) ? ids : undefined;
   }
 
   /**
@@ -1704,10 +1801,29 @@ export abstract class MqttBase<
     }
   }
 
-  /** The next subscription identifier; MQTT 5 allows 1 to 268 435 455. */
-  private _nextId(): number {
-    this._lastId = this._lastId >= 268_435_455 ? 1 : this._lastId + 1;
-    return this._lastId;
+  /**
+   * The subscription identifier of a subscriber, from its wire filters (with the prefix and the
+   * `$share` part, sorted): their FNV-1a hash in the range MQTT 5 allows, 1 to 268 435 455. The
+   * same filters get the same id in every process, so the ids of the messages a persistent session
+   * queued before a deploy still name their subscribers. A collision with another subscriber of the
+   * connection takes the next free id; that one is not stable, and `receive` falls back to the
+   * filters for a message whose id names no subscriber that matches it.
+   */
+  private _subscriptionIdOf(wire: readonly MqttWireFilter[]): number {
+    const taken = new Set([...this._running, ...this._paused].map((r) => r.id));
+    const text = wire
+      .map((w) => w.filter)
+      .sort()
+      .join('\n');
+    let hash = FNV_OFFSET;
+    for (const byte of Buffer.from(text, 'utf8')) {
+      hash = Math.imul(hash ^ byte, FNV_PRIME) >>> 0;
+    }
+    let id = (hash % MAX_SUBSCRIPTION_ID) + 1;
+    while (taken.has(id)) {
+      id = (id % MAX_SUBSCRIPTION_ID) + 1;
+    }
+    return id;
   }
 
   private _wire<D>(input: MqttPublishInput<D>): MqttWireOutgoing {

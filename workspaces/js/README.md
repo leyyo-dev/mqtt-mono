@@ -64,6 +64,8 @@ MqttJs.create('devices')
   (86 400). MQTT 5 ends a session without one when the connection closes, so the server would keep
   nothing between two connections; past the expiry it drops the session and its queued messages.
   MQTT 3.1.1 has no expiry: the server keeps a persistent session as long as it wants.
+  With `listeners: false` the start refuses it (`leyyo.mqtt.persistent-held-back`): its queue
+  would come before the held-back subscribers.
 - A publish or a filter the server refused for a quota (MQTT 5 reason code 0x97) is a
   `MqttQuotaError` (429), which does not mark the connection down; other refusals are
   `MqttPublishRefusedError` / `MqttSubscriptionRefusedError`.

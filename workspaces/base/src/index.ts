@@ -30,6 +30,7 @@ export {
   type MqttSettings,
   type MqttPublishInput,
   type MqttQos,
+  type MqttRegistration,
   type MqttSubscribeOptions,
   type MqttSubscription,
   type MqttWireFilter,

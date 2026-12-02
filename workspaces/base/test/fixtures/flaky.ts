@@ -18,6 +18,8 @@ import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 export class FlakyMqtt extends MqttMemory {
   failOpen: Error | undefined;
   isDropped = false;
+  /** The error its subscribes fail with while set (another than `isDropped`'s). */
+  failSubscribe: Error | undefined;
 
   /** The setup of a flaky connection. */
   static flaky(name?: string): MqttSetup<FlakyMqtt, MqttMemoryOptions> {
@@ -41,6 +43,9 @@ export class FlakyMqtt extends MqttMemory {
   }
 
   protected override subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
+    if (this.failSubscribe !== undefined) {
+      return Promise.reject(this.failSubscribe);
+    }
     return this.isDropped ? this._dropped('subscribe') : super.subscribeWire(filters, id);
   }
 
