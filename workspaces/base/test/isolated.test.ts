@@ -66,4 +66,69 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     await host.close();
     assert.equal(isolated.relay.has('leyyo.mqtt.publish'), false);
   });
+
+  test('[mqtt-t243] clearRetained in an isolated worker goes to the main thread connection, its error comes back, and the relay is removed at shutdown', async () => {
+    const mqtt = MqttMemory.create().configure({}).attach();
+    await mqtt.connect();
+    const host = new MqttHost();
+    await host.connect();
+    assert.equal(isolated.relay.has('leyyo.mqtt.clear-retained'), true);
+    await mqtt.publish('settings/level', { data: 3, retain: true });
+    assert.equal(mqtt.native.retained.has('settings/level'), true);
+
+    // The connection attached in the worker never opens: its clearRetained is relayed.
+    const opened = await report.run('clearAttached', ['settings/level'], OPTIONS);
+    assert.equal(opened, false);
+    assert.equal(mqtt.native.retained.has('settings/level'), false);
+
+    // A filter is no topic: refused on the main thread, revived in the worker as its class.
+    const refused = await report.run('clearAttached', ['settings/+'], OPTIONS).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    assert.ok(refused instanceof DeveloperError);
+    assert.equal(refused.code, 'leyyo.mqtt.invalid-topic');
+    assert.match(
+      refused.stack ?? '',
+      /<isolated main thread> \(relay leyyo\.mqtt\.clear-retained\)/,
+    );
+    await host.close();
+    assert.equal(isolated.relay.has('leyyo.mqtt.clear-retained'), false);
+  });
+
+  test('[mqtt-t244] mqtts.get() in an isolated worker is a stand-in: its publish and clearRetained go to the main thread, other members are refused, nothing is attached there', async () => {
+    const mqtt = MqttMemory.create().configure({}).attach();
+    await mqtt.connect();
+    const host = new MqttHost();
+    await host.connect();
+    await mqtt.publish('settings/mode', { data: 'eco', retain: true });
+    const received: MqttMessage[] = [];
+    const subscription = await mqtt.subscribe({
+      filters: 'devices/+/commands',
+      handler: (message) => {
+        received.push(message);
+        return Promise.resolve();
+      },
+    });
+    const { attached, callerId } = await asl.run('cron', async () => ({
+      attached: await report.run('useByHand', ['d-9', 'settings/mode'], OPTIONS),
+      callerId: asl.correlationId,
+    }));
+    assert.equal(attached, false);
+    await testTool.until(() => received.length === 1);
+    const [message] = received;
+    assert.equal(message?.topic, 'devices/d-9/commands');
+    assert.equal(message.headers['correlation-id'], callerId);
+    assert.equal(mqtt.native.retained.has('settings/mode'), false);
+
+    const refused = await report.run('pingByHand', [], OPTIONS).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    assert.ok(refused instanceof DeveloperError);
+    assert.equal(refused.code, 'leyyo.mqtt.isolated-not-relayed');
+    assert.equal(refused.params['member'], 'ping');
+    await subscription.stop();
+    await host.close();
+  });
 });

@@ -7,6 +7,8 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  isolated,
+  type IsolatedTarget,
   lazyFqnOf,
   lazyHost,
   lazyRecords,
@@ -94,7 +96,16 @@ interface LazySubscriber {
   readonly specs?: readonly OnTopicSpec[];
   /** The compile options of `prepare`, which the load of the class uses. */
   compile: CompileOptions;
+  /**
+   * The class of a subscriber of `@Lazy() @Isolated()` (its record says `isolated`): every message
+   * runs in a worker thread of its own (`isolated.run`), which loads the class; this process
+   * never does.
+   */
+  readonly isolated?: IsolatedTarget;
 }
+
+/** The name of the invoker that handles a message of an isolated subscriber in its worker thread. */
+const MESSAGE_INVOKER = 'leyyo.mqtt.message';
 
 /** Options of `@MqttSubscriber`; they hold for every topic of the class. */
 export interface MqttSubscriberOptions {
@@ -621,7 +632,11 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     const { mqtt: name, filters, ...rest } = declared.options;
     const mqtt = mqtts.get(name);
     const container = declared.compile.container;
-    const handler = async (message: MqttMessage): Promise<void> => {
+    const handler = async (message: MqttMessage, signal: AbortSignal): Promise<void> => {
+      if (declared.isolated !== undefined) {
+        await this._runIsolated(declared.isolated, message, signal);
+        return;
+      }
       const plans = await host.load(container === undefined ? {} : { container });
       const plan = plans.get(message.filter);
       if (plan === undefined) {
@@ -794,6 +809,10 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       isRecorded: true,
       specs,
       compile: {},
+      // The core registers an isolated record only with its URL.
+      ...(record.isolated === true && record.url !== undefined
+        ? { isolated: { fqn: record.fqn, url: record.url } }
+        : {}),
     };
   }
 
@@ -972,6 +991,73 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     return entry.registration.subscription;
   }
 
+  /**
+   * Handles a message of an isolated subscriber in a worker thread of its own (`isolated.run`
+   * through the invoker `leyyo.mqtt.message`), in the event context the connection opened, which
+   * the worker thread takes over: the handler's signal (its time limit, a stop or a close) aborts
+   * it. Its error is revived as its class and thrown, so the connection logs it as for a handler
+   * of this thread.
+   */
+  private async _runIsolated(
+    target: IsolatedTarget,
+    message: MqttMessage,
+    signal: AbortSignal,
+  ): Promise<void> {
+    // A plain copy: the message crosses as a structured clone.
+    const carried: MqttMessage = {
+      topic: message.topic,
+      filter: message.filter,
+      data: message.data,
+      dataVersion: message.dataVersion,
+      headers: { ...message.headers },
+      qos: message.qos,
+      isRetained: message.isRetained,
+      isDuplicate: message.isDuplicate,
+    };
+    await isolated.run(target, message.filter, [carried], { invoker: MESSAGE_INVOKER, signal });
+  }
+
+  /**
+   * In the worker thread of an isolated subscriber: compiles the `@OnTopic` method of the filter
+   * the message matched and handles the message, as the main thread handles a message of a
+   * subscriber it loaded.
+   * @throws {DeveloperError} `leyyo.mqtt.lazy-not-a-subscriber`, `leyyo.mqtt.lazy-filters-mismatch`;
+   * the error of the handler.
+   */
+  async runIsolated(cls: AnyClass, filter: string, message: MqttMessage): Promise<void> {
+    const fqn = nameOf(cls);
+    if (!registry.has(cls, subscriberDef)) {
+      throw new DeveloperError(
+        'leyyo.mqtt.lazy-not-a-subscriber',
+        `The isolated subscriber ${fqn} is not a class of @MqttSubscriber`,
+        {
+          subscriber: fqn,
+          hint: 'The record of an isolated subscriber names its class by FQN; the worker thread loaded a class with that FQN which is no subscriber.',
+          fix: `@Fqn('${fqn}')\n@Lazy()\n@Isolated()\n@MqttSubscriber()\nexport class TelemetrySubscriber { @OnTopic('devices/+/telemetry') async received(data: TelemetryDto) { ... } }`,
+        },
+      );
+    }
+    const entry = registry
+      .decoratorsOf(cls, { def: onTopicDef })
+      .find((e) =>
+        (e.options as OnTopicSpec).filters.some((f) => messagingPolicyTool.nameOf(f) === filter),
+      );
+    if (entry === undefined) {
+      throw new DeveloperError(
+        'leyyo.mqtt.lazy-filters-mismatch',
+        `The class of the isolated subscriber ${fqn} handles no ${filter}`,
+        {
+          subscriber: fqn,
+          filter,
+          hint: 'The subscriber subscribed at start to the filters of its record; its class has no @OnTopic method of this one, so leyyo gen was not run after the class changed.',
+          fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again.',
+        },
+      );
+    }
+    const plan = compileHandler(cls, entry.member ?? '', { joinScope: true });
+    await this._handle(plan, message);
+  }
+
   /** Runs the method; an error result is thrown, so the connection logs it. */
   private async _handle(plan: HandlerPlan, message: MqttMessage): Promise<void> {
     // The plan joins an `mqtt` context forked from the one the connection opened, with its
@@ -988,8 +1074,15 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   }
 }
 
+const mqttSubscribersImpl = new MqttSubscriberPoolImpl();
 /** The MQTT subscribers of the process. */
-export const mqttSubscribers: MqttSubscriberPool = new MqttSubscriberPoolImpl();
+export const mqttSubscribers: MqttSubscriberPool = mqttSubscribersImpl;
+
+// The worker thread of an isolated subscriber imports this package with the class (its
+// `@MqttSubscriber`), so the invoker that handles its messages is there.
+isolated.$leyyo.defineInvoker(MESSAGE_INVOKER, (cls, filter, args) =>
+  mqttSubscribersImpl.runIsolated(cls, filter, args[0] as MqttMessage),
+);
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.mqtt.subscribers', () => {

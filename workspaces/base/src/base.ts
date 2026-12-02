@@ -1044,11 +1044,17 @@ export abstract class MqttBase<
   /**
    * Removes the retained message of a topic (by itself or by its policy): an empty retained
    * message. The broker forwards it to the current subscribers; the connection skips it, so
-   * handlers never see it.
+   * handlers never see it. In an isolated worker it goes to the main thread's connection of the
+   * same name (relay `leyyo.mqtt.clear-retained`), which makes it and answers its error.
    * @throws {DeveloperError} `leyyo.mqtt.invalid-topic`.
    * @throws {MqttUnavailableError} When the server does not take it.
    */
   async clearRetained(target: MessagingTarget): Promise<void> {
+    if (mqttRelay.isActive) {
+      // An isolated worker removes it through the main thread's open connection (common-1683).
+      await mqttRelay.clearRetained(this.name, target);
+      return;
+    }
     const topic = messagingPolicyTool.nameOf(target);
     mqttTopic.assertTopic(topic);
     messagingPolicyTool.warnUsed('mqtt', target, 'writer');

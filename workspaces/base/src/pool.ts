@@ -8,6 +8,7 @@ import {
 } from '@leyyo/core';
 import { MQTT_DEFAULT_NAME, type MqttBase } from './base.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
+import { mqttRelay } from './relay.ts';
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -25,7 +26,9 @@ if (!stereotypes.has('mqtt')) {
 /** The MQTT connections of the process, by name. */
 export interface MqttPool {
   /**
-   * The connection of the name (`main` when none is given).
+   * The connection of the name (`main` when none is given). In an isolated worker a connection
+   * not attached there is a stand-in: its `publish` and `clearRetained` go to the main thread's
+   * connection of the name, any other member is `leyyo.mqtt.isolated-not-relayed`.
    * @throws {DeveloperError} `leyyo.mqtt.not-found` when there is none.
    */
   get(name?: string): MqttBase;
@@ -108,6 +111,10 @@ class MqttPoolImpl implements MqttPool {
 
   get(name = MQTT_DEFAULT_NAME): MqttBase {
     const found = this._connections.get(name);
+    if (found === undefined && mqttRelay.isActive) {
+      // An isolated worker opens no connection: a stand-in relays to the main thread's (common-1683).
+      return mqttRelay.stubOf(name);
+    }
     if (found === undefined) {
       throw new DeveloperError(
         'leyyo.mqtt.not-found',

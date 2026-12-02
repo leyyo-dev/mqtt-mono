@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt-testing",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "The shared tests of the mqtt packages of the Leyyo platform, on Vitest (mqttSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
@@ -55,12 +55,12 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.141",
+    "@leyyo/core": "^2.0.144",
     "@leyyo/mqtt": "^2.0.50",
     "vitest": "^5.0.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.141",
+    "@leyyo/core": "^2.0.144",
     "@leyyo/mqtt": "*",
     "@leyyo/test": "^2.0.27"
   }

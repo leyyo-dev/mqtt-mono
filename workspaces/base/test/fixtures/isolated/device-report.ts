@@ -1,5 +1,12 @@
 import { asl, Fqn, Isolated } from '@leyyo/core';
-import { MqttPublisher, PublishTopic, publishedTopic, type PublishTopicOptions } from '@leyyo/mqtt';
+import {
+  MqttPublisher,
+  mqtts,
+  PublishTopic,
+  publishedTopic,
+  type PublishTopicOptions,
+} from '@leyyo/mqtt';
+import { MqttMemory } from '@leyyo/mqtt/testing';
 
 /** A publisher the isolated class publishes with. */
 @MqttPublisher()
@@ -27,5 +34,31 @@ export class DeviceReport {
       { command: 'reboot' },
       { params: { deviceId: 'd-0' }, headers: { 'data-version': '9' } },
     );
+  }
+
+  /**
+   * Removes a retained message through a connection attached in the worker; answers whether that
+   * connection opened.
+   */
+  async clearAttached(topic: string): Promise<boolean> {
+    const own = MqttMemory.create().configure({}).attach();
+    await own.clearRetained(topic);
+    return own.isConnected;
+  }
+
+  /**
+   * Publishes and removes a retained message through `mqtts.get()` of a worker that attached no
+   * connection; answers whether the worker's pool holds one.
+   */
+  async useByHand(deviceId: string, retained: string): Promise<boolean> {
+    const main = mqtts.get();
+    await main.publish(`devices/${deviceId}/commands`, { data: { command: 'reboot' } });
+    await main.clearRetained(retained);
+    return mqtts.find() !== undefined;
+  }
+
+  /** Calls a member of `mqtts.get()` that is not relayed. */
+  async pingByHand(): Promise<void> {
+    await mqtts.get('devices').ping();
   }
 }
