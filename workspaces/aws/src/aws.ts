@@ -1,4 +1,10 @@
-import { DeveloperError, logger, type HookSet } from '@leyyo/core';
+import {
+  DeveloperError,
+  logger,
+  transportPolicy,
+  type HookSet,
+  type TransportTls,
+} from '@leyyo/core';
 import { randomUUID } from 'node:crypto';
 import {
   MqttAuthenticationError,
@@ -131,6 +137,10 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
   ) {
     super('aws', name, settings, library, hooks);
     this._library = library ?? {};
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
   }
 
   /**
@@ -163,6 +173,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
 
   /** The options of a config: the same fields, without credentials as an object. */
   protected override toOptions(values: MqttAwsConf): MqttAwsOptions {
+    this._checkTransport(values);
     return values;
   }
 
@@ -428,6 +439,38 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         ...ownConnect,
       },
     } as mqtt5.Mqtt5ClientConfig;
+  }
+
+  /**
+   * Reports the connection to the transport policy of `@leyyo/core` (common-1660): off loopback it
+   * goes with TLS and the certificate verified, unless it has an exception (`insecure`). `x509`
+   * (port 8883) and `sigv4` (WebSocket on 443) always run over verified TLS; `none` is plain MQTT
+   * (port 1883, the CONNECT sends the user and the password as they are) unless `.native(...)`
+   * gives a `tlsCtx`. aws-crt's TLS context is opaque, so one given there is reported as
+   * verified: whether it checks the peer (`verify_peer`) cannot be read back.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: MqttAwsOptions): void {
+    const auth = options.auth ?? (options.certPath === undefined ? 'sigv4' : 'x509');
+    const port = options.port ?? (auth === 'x509' ? 8883 : auth === 'sigv4' ? 443 : PLAIN_PORT);
+    const tls: TransportTls =
+      auth !== 'none' || this._library.tlsCtx !== undefined ? 'verified' : 'none';
+    const host = options.endpoint.trim();
+    transportPolicy.check({
+      kind: 'mqtt-aws',
+      name: this.name,
+      address: `${host.includes(':') ? `[${host}]` : host}:${String(port)}`,
+      tls,
+      hasCredentials:
+        auth !== 'none' ||
+        options.username !== undefined ||
+        options.password !== undefined ||
+        this._library.connectProperties?.username !== undefined ||
+        this._library.connectProperties?.password !== undefined,
+      insecure: options.insecure,
+      setting:
+        "MQTT_AWS_AUTH (x509 or sigv4), the tlsCtx of .native(...) for auth: 'none', or MQTT_AWS_INSECURE_REASON",
+    });
   }
 
   /** aws-crt, loaded by the first open. */

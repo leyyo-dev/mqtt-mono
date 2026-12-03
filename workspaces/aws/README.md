@@ -102,6 +102,26 @@ MqttAws.create('things')
   entry (`@leyyo/mqtt-aws`) no longer exports `awsCrt`; a project that imported it from there
   imports it from `@leyyo/mqtt-aws/sdk` (breaking). Importing `/sdk` loads aws-crt.
 
+**Behaviour change (2026-12-03, common-1660):** off loopback the connection must be protected by
+TLS with the server's certificate verified, in every environment, through the transport policy of
+`@leyyo/core` (`transportPolicy`). Before, the auth `none` went as plain MQTT on port 1883 (with
+the user name and the password of the CONNECT in plain text) to any host.
+
+- `x509` and `sigv4` always run over verified TLS and change nothing. Off loopback, the auth
+  `none` without a TLS context in `.native(...)` (`tlsCtx`, as the config builders of aws-crt
+  make it) is refused at attach (or when the config is read, at start) with
+  `leyyo.core.transport.refused`. On loopback (`localhost`, `127.0.0.1`, `::1`) nothing changes.
+- aws-crt's TLS context is opaque: a `tlsCtx` given in `.native(...)` is reported as verified,
+  since whether it checks the server (`verify_peer`) cannot be read back. Never turn the check off
+  there.
+- Fix: use `x509` or `sigv4`, or give the transport in `.native(...)` (a certificate from memory,
+  as above). Only when something else protects the path (a service mesh doing mTLS, a server on a
+  closed network), give the connection an exception with its reason,
+  `.configure({ ..., insecure: { reason: 'mTLS by the mesh' } })` or `MQTT_AWS_INSECURE_REASON`, or
+  trust the network of the deployment (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
+
 ## Keys
 
 | Key                           | Field              | Notes                                                                                       |
@@ -125,6 +145,7 @@ MqttAws.create('things')
 | `MQTT_AWS_MAX_PENDING`        | `maxPending`       | the most messages one subscriber holds; 1000 by default                                     |
 | `MQTT_AWS_EAGER`              | `eager`            | opens at bootstrap also without subscribers; off by default; `MQTT_EAGER` wins              |
 | `MQTT_AWS_LISTENERS`          | `listeners`        | `off` holds its subscribers back until `mqttSubscribers.start(...)`; `MQTT_LISTENERS` wins  |
+| `MQTT_AWS_INSECURE_REASON`    | `insecure.reason`  | the exception from the transport policy                                                     |
 
 ## Tests
 

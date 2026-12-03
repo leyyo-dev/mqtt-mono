@@ -1,4 +1,13 @@
-import { Alias, Config, Field, Port, Sealed, Secret } from '@leyyo/core';
+import {
+  Alias,
+  Config,
+  Field,
+  Port,
+  Sealed,
+  Secret,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { MqttOptions } from '@leyyo/mqtt';
 import type { auth } from 'aws-crt';
 import type { MqttAwsAuth } from '../mqtt-aws-auth.ts';
@@ -30,6 +39,13 @@ export interface MqttAwsConf extends MqttOptions {
   readonly username?: string | undefined;
   /** The password of the CONNECT packet. */
   readonly password?: string | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): off loopback the
+   * connection goes with TLS and the certificate verified (`x509`, `sigv4`, or the `tlsCtx` of
+   * `.native(...)` for `none`) unless it has `insecure: { reason }`, which lets the plain MQTT of
+   * the auth `none` through. The reason is required in `staging` and `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -97,4 +113,6 @@ export class MqttAwsConfig implements MqttAwsConf {
    * `mqttSubscribers.start(...)`; on when missing. `MQTT_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `MQTT_AWS_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }

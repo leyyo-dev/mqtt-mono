@@ -148,7 +148,7 @@ describe('the server', () => {
 
 describe('config', () => {
   test('[mqtt-t156] the main connection reads MQTT_JS_*, another name MQTT_JS_<NAME>_*', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
+    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
     vi.stubEnv('MQTT_JS_USERNAME', 'leyyo');
     vi.stubEnv('MQTT_JS_PASSWORD', 'secret');
     vi.stubEnv('MQTT_JS_PROTOCOL_VERSION', '4');
@@ -159,7 +159,7 @@ describe('config', () => {
     const devices = MqttJs.create('devices').configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
     testMatch.like(main.$leyyo.options(), {
-      url: 'mqtt://main:1883',
+      url: 'mqtt://localhost:1883',
       username: 'leyyo',
       password: 'secret',
       protocolVersion: 4,
@@ -174,7 +174,7 @@ describe('config', () => {
   });
 
   test('[mqtt-t157] MQTTJS_SOCKS_PROXY, the variable of MQTT.js, is the alias of MQTT_JS_SOCKS_PROXY', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
+    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
     vi.stubEnv('MQTTJS_SOCKS_PROXY', 'socks5://proxy:1080');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
@@ -182,9 +182,9 @@ describe('config', () => {
   });
 
   test('[mqtt-t158] the token, the config class and an arrow returning it read the same section', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
-    vi.stubEnv('MQTT_JS_A_URL', 'mqtt://a:1883');
-    vi.stubEnv('MQTT_JS_B_URL', 'mqtt://b:1883');
+    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
+    vi.stubEnv('MQTT_JS_A_URL', 'mqtt://localhost:1884');
+    vi.stubEnv('MQTT_JS_B_URL', 'mqtt://localhost:1885');
     const main = MqttJs.create().configure(MqttJsConfig).attach();
     const a = MqttJs.create('a')
       .configure(() => MqttJsConfig)
@@ -193,12 +193,12 @@ describe('config', () => {
     config.load({ sources: [envSource()] });
     testMatch.same(
       [main, a, b].map((m) => m.$leyyo.options().url),
-      ['mqtt://main:1883', 'mqtt://a:1883', 'mqtt://b:1883'],
+      ['mqtt://localhost:1883', 'mqtt://localhost:1884', 'mqtt://localhost:1885'],
     );
   });
 
   test('[mqtt-t159] a topic prefix of the config that is not kebab-case is a developer error', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
+    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
     vi.stubEnv('MQTT_JS_PREFIX', 'a/b');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     config.load({ sources: [envSource()] });
@@ -217,8 +217,8 @@ describe('config', () => {
   });
 
   test('[mqtt-t161] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://main:1883');
-    vi.stubEnv('MQTT_JS_TRUSTED_URL', 'mqtt://trusted:1883');
+    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
+    vi.stubEnv('MQTT_JS_TRUSTED_URL', 'mqtt://localhost:1886');
     vi.stubEnv('MQTT_JS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     const trusted = MqttJs.create('trusted').configure(MQTT_JS_CONFIG).attach();
@@ -326,6 +326,7 @@ describe('sealed fields', () => {
     testMatch.same(sealed, [
       'clean',
       'clientId',
+      'insecure',
       'password',
       'prefix',
       'protocolVersion',

@@ -98,6 +98,23 @@ MqttJs.create('devices')
   The main entry (`@leyyo/mqtt-js`) no longer exports `mqttjs`; a project that imported it from
   there imports it from `@leyyo/mqtt-js/sdk` (breaking).
 
+**Behaviour change (2026-12-03, common-1660):** off loopback the connection must be protected by
+TLS with the server's certificate verified, in every environment, through the transport policy of
+`@leyyo/core` (`transportPolicy`). Before, `mqtt://` and `ws://` URLs (with the user name and the
+password of the CONNECT in plain text) went as they were.
+
+- Off loopback, an `mqtt://` or `ws://` URL, or `mqtts://` / `wss://` with
+  `.native({ rejectUnauthorized: false })`, is refused at attach (or when the config is read, at
+  start) with `leyyo.core.transport.refused`. On loopback (`localhost`, `127.0.0.1`, `::1`)
+  nothing changes. The scheme of the URL decides; TLS is never turned on by the driver.
+- Fix: use `mqtts://` or `wss://` and give a private CA as `.native({ ca })`, never
+  `rejectUnauthorized: false`. Only when something else protects the path (a service mesh doing
+  mTLS, a server on a closed network), give the connection an exception with its reason,
+  `.configure({ ..., insecure: { reason: 'mTLS by the mesh' } })` or `MQTT_JS_INSECURE_REASON`, or
+  trust the network of the deployment (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
+
 ## Keys
 
 | Key                              | Field                  | Notes                                                                                       |
@@ -121,6 +138,7 @@ MqttJs.create('devices')
 | `MQTT_JS_MAX_PENDING`            | `maxPending`           | the most messages one subscriber holds; 1000 by default                                     |
 | `MQTT_JS_EAGER`                  | `eager`                | opens at bootstrap also without subscribers; off by default; `MQTT_EAGER` wins              |
 | `MQTT_JS_LISTENERS`              | `listeners`            | `off` holds its subscribers back until `mqttSubscribers.start(...)`; `MQTT_LISTENERS` wins  |
+| `MQTT_JS_INSECURE_REASON`        | `insecure.reason`      | the exception from the transport policy                                                     |
 
 ## Tests
 

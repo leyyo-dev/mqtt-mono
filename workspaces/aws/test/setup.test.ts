@@ -176,6 +176,7 @@ describe('sealed fields', () => {
       'certPath',
       'clientId',
       'endpoint',
+      'insecure',
       'keyPath',
       'password',
       'port',
@@ -277,7 +278,7 @@ describe('failures of the client itself', () => {
     const lines = logger.$testCapture();
     try {
       const mqtt = MqttAws.create('crt-failure')
-        .configure({ endpoint: ENDPOINT, auth: 'none' })
+        .configure({ endpoint: '127.0.0.1', auth: 'none' })
         .native({ disableMetrics: true })
         .attach();
       await assert.rejects(mqtt.connect(), MqttUnavailableError);

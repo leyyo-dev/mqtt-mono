@@ -1,4 +1,10 @@
-import { DeveloperError, logger, type HookSet } from '@leyyo/core';
+import {
+  DeveloperError,
+  logger,
+  transportPolicy,
+  type HookSet,
+  type TransportTls,
+} from '@leyyo/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import {
@@ -123,6 +129,19 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   ) {
     super('js', name, settings, library, hooks);
     this._library = library ?? {};
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
+  }
+
+  /**
+   * The options of the config, checked by the transport policy when they are read.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  protected override toOptions(values: MqttJsOptions): MqttJsOptions {
+    this._checkTransport(values);
+    return values;
   }
 
   /**
@@ -136,6 +155,38 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   /** Whether the client is connected. */
   get isConnected(): boolean {
     return this._client?.connected === true;
+  }
+
+  /**
+   * Reports the connection to the transport policy of `@leyyo/core` (common-1660): off loopback it
+   * goes over `mqtts://` or `wss://` with the certificate verified (the CONNECT sends the user and
+   * the password as they are), unless it has an exception (`insecure`). The scheme of the URL
+   * decides, since `.native(...)` cannot set the protocol; `rejectUnauthorized: false` of
+   * `.native(...)` makes it unverified.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: MqttJsOptions): void {
+    const isTls = /^(mqtts|wss):/i.test(options.url.trim());
+    const tls: TransportTls = !isTls
+      ? 'none'
+      : this._library.rejectUnauthorized === false
+        ? 'unverified'
+        : 'verified';
+    transportPolicy.check({
+      kind: 'mqtt',
+      name: this.name,
+      address: options.url,
+      tls,
+      hasCredentials:
+        /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(options.url) ||
+        options.username !== undefined ||
+        options.password !== undefined ||
+        this._library.username !== undefined ||
+        this._library.password !== undefined,
+      insecure: options.insecure,
+      setting:
+        'MQTT_JS_URL (mqtts:// or wss://; a private CA: .native({ ca })), or MQTT_JS_INSECURE_REASON',
+    });
   }
 
   /** Whether the connection speaks MQTT 5. */

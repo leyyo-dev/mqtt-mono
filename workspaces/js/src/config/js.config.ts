@@ -1,4 +1,13 @@
-import { Alias, Config, Field, Sealed, Secret, Url } from '@leyyo/core';
+import {
+  Alias,
+  Config,
+  Field,
+  Sealed,
+  Secret,
+  TransportInsecureConfig,
+  Url,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { MqttOptions } from '@leyyo/mqtt';
 
 /** The FQN of `MqttJsConfig`, its token in `.configure(...)`. */
@@ -12,7 +21,10 @@ export type MqttJsProtocolVersion = 3 | 4 | 5;
  * and the other options of MQTT.js go to `.native(...)`.
  */
 export interface MqttJsOptions extends MqttOptions {
-  /** The server: `mqtt://host:1883`, `mqtts://`, `ws://` or `wss://`; a secret in the config. */
+  /**
+   * The server: `mqtts://host:8883` or `wss://`; `mqtt://` and `ws://` on loopback only, or with
+   * `insecure`. A secret in the config.
+   */
   readonly url: string;
   /** The user name. */
   readonly username?: string | undefined;
@@ -40,6 +52,13 @@ export interface MqttJsOptions extends MqttOptions {
   readonly reconnectPeriodMs?: number | undefined;
   /** A SOCKS proxy, `socks5://host:1080`; none by default. */
   readonly socksProxy?: string | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): off loopback the
+   * `url` must be `mqtts://` or `wss://` with the certificate verified unless the connection has
+   * `insecure: { reason }`, which lets `mqtt://`, `ws://` or `rejectUnauthorized: false` through.
+   * The reason is required in `staging` and `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -108,4 +127,6 @@ export class MqttJsConfig implements MqttJsOptions {
    * `mqttSubscribers.start(...)`; on when missing. `MQTT_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `MQTT_JS_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }
