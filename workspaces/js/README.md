@@ -72,11 +72,11 @@ MqttJs.create('devices')
 - The first connect fails with `MqttUnavailableError` when the server cannot be reached; after
   that the client reconnects and subscribes again on its own. An open while it reconnects (the
   host's probe of a connection that is down) ends that client first, so there is never a second
-  client with the same client id; the new client subscribes every subscriber again.
+  client with the same client id (mqtt-t148); the new client subscribes every subscriber again.
 - A message is acknowledged once its handlers ran; MQTT.js handles the messages of a connection
   one at a time, so a slow handler holds the others (and the keepalive answers behind them). A
   handler that takes longer than `handlerTimeoutMs` (60 000 by default) is logged as failed and
-  its message acknowledged, so a hung handler never stalls the client. Busy subscribers get a
+  its message acknowledged, so a hung handler never stalls the client (mqtt-t120, mqtt-t62). Busy subscribers get a
   connection of their own.
 - A handler may publish, subscribe and unsubscribe on its own connection. MQTT.js reads the
   server's answer (PUBACK, SUBACK) only after the handler ended, so such a call resolves once
@@ -106,7 +106,8 @@ password of the CONNECT in plain text) went as they were.
 - Off loopback, an `mqtt://` or `ws://` URL, or `mqtts://` / `wss://` with
   `.native({ rejectUnauthorized: false })`, is refused at attach (or when the config is read, at
   start) with `leyyo.core.transport.refused`. On loopback (`localhost`, `127.0.0.1`, `::1`)
-  nothing changes. The scheme of the URL decides; TLS is never turned on by the driver.
+  nothing changes. The scheme of the URL decides; TLS is never turned on by the driver
+  (mqtt-t248, mqtt-t250).
 - Fix: use `mqtts://` or `wss://` and give a private CA as `.native({ ca })`, never
   `rejectUnauthorized: false`. Only when something else protects the path (a service mesh doing
   mTLS, a server on a closed network), give the connection an exception with its reason,

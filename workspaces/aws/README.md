@@ -107,7 +107,7 @@ TLS with the server's certificate verified, in every environment, through the tr
 `@leyyo/core` (`transportPolicy`). Before, the auth `none` went as plain MQTT on port 1883 (with
 the user name and the password of the CONNECT in plain text) to any host.
 
-- `x509` and `sigv4` always run over verified TLS and change nothing. Off loopback, the auth
+- `x509` and `sigv4` always run over verified TLS and change nothing (mqtt-t251). Off loopback, the auth
   `none` without a TLS context in `.native(...)` (`tlsCtx`, as the config builders of aws-crt
   make it) is refused at attach (or when the config is read, at start) with
   `leyyo.core.transport.refused`. On loopback (`localhost`, `127.0.0.1`, `::1`) nothing changes.

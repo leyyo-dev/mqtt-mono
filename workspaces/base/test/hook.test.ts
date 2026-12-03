@@ -165,6 +165,26 @@ describe('endpoints', () => {
     await db.close();
   });
 
+  test('[mqtt-t255] publishes without a template are observed once per connection as (direct), never by their topics', async () => {
+    const observed: MessagingEndpoint[] = [];
+    mqtts.hook({ endpointObserved: (e) => void observed.push(e) });
+    const devices = MqttMemory.create('devices').configure({}).attach();
+    const alarms = MqttMemory.create('alarms').configure({}).attach();
+    await devices.connect();
+    await alarms.connect();
+    await devices.publish('devices/ab12/commands', { data: { c: 1 } });
+    await devices.publish('devices/cd34/commands', { data: { c: 2 } });
+    await alarms.publish('alarms/ef56/raised', { data: { c: 3 } });
+    await testTool.settle();
+    testMatch.same(observed.map((e) => [e.source, e.role, e.target]).sort(), [
+      ['alarms', 'writer', '(direct)'],
+      ['devices', 'writer', '(direct)'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(observed), /ab12|cd34|ef56/);
+    await devices.close();
+    await alarms.close();
+  });
+
   test('[mqtt-t103] a filter or a template given by its policy: readers outside it are refused, the endpoints carry the policy, never a concrete topic', async () => {
     const declared: MessagingEndpoint[] = [];
     const observed: MessagingEndpoint[] = [];

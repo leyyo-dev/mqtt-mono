@@ -1,7 +1,7 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
-import { provider, stereotypes, testResets, type ProviderFactory } from '@leyyo/core';
+import { isolated, provider, stereotypes, testResets, type ProviderFactory } from '@leyyo/core';
 import {
   MqttBrokerHost,
   MqttBrokerProvider,
@@ -83,6 +83,21 @@ describe('mqtt-broker area', () => {
     await brokerHost.stop();
     testMatch.same(calls, ['broker:listen', 'broker:close']);
     assert.equal(mqtt.isConnected, false);
+  });
+
+  test('[mqtt-t254] in an isolated worker the broker host never starts the broker, so a worker never binds its port', async () => {
+    await testResets.$testRun();
+    FakeBrokerProvider.create().broker({ port: 0 }).attach();
+    const isWorker = vi.spyOn(isolated, 'isWorker', 'get').mockReturnValue(true);
+    try {
+      const host = new MqttBrokerHost();
+      await host.start();
+      assert.equal(provider.get(MqttBrokerProvider).address, undefined);
+      testMatch.same(calls, []);
+    } finally {
+      isWorker.mockRestore();
+    }
+    await testResets.$testRun();
   });
 
   test('[mqtt-t74] the broker listens on 127.0.0.1 by default and knows loopback hosts', async () => {

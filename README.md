@@ -62,12 +62,12 @@ Planned packages are in `workspaces.md`, the decisions in `docs/decisions.md`, l
 The client connections are data sources (the leyyo `dsr` rule):
 `MqttJs.create().configure(MQTT_JS_CONFIG).attach()` reads `MQTT_JS_*`, `.configure({ url })` takes
 the options; the default name is `main`. The broker inside the process stays a provider (the
-`mqtt-broker` area) and always listens at start. `@leyyo/mqtt-js` was `@leyyo/mqtt-mqttjs`.
+`mqtt-broker` area) and always listens at start (mqtt-t73). `@leyyo/mqtt-js` was `@leyyo/mqtt-mqttjs`.
 
 A client driver loads its library only when its connection opens, so importing it loads none. The
 library is re-exported from the driver's `/sdk` entry only, never from its main entry: a project
 that imported `mqttjs` from `@leyyo/mqtt-js` or `awsCrt` from `@leyyo/mqtt-aws` imports it from
-`@leyyo/mqtt-js/sdk` or `@leyyo/mqtt-aws/sdk` (breaking).
+`@leyyo/mqtt-js/sdk` or `@leyyo/mqtt-aws/sdk` (breaking; mqtt-t202, mqtt-t203).
 
 The MQTT.js driver runs the shared suite against an Aedes broker in the test process every time;
 the MQTT.js and AWS drivers run it against a real server on MQTT 5 when their keys are set

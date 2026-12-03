@@ -10,7 +10,7 @@ export interface MqttSuiteTarget {
   readonly dispose?: () => Promise<void>;
 }
 
-/** Opens an MQTT connection; `prefix` is unique per call, so suites never share topics. */
+/** Opens an MQTT connection; `prefix` is `t<pid>x<ms>`, so suites of other processes or test runs get topics of their own. */
 export type MqttSuiteFactory = (prefix: string) => Promise<MqttSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
