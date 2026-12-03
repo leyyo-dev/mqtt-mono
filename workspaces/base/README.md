@@ -229,8 +229,10 @@ export class DeviceReport {
   binds its port.
 - A connection taken by hand (`mqtts.get('devices')`) needs no attach in the worker: there it is
   a stand-in for the main thread's connection of the name, whose `publish` and `clearRetained` go
-  to the main thread; any other member (`subscribe`, `ping`, `drain`, ...) is the developer error
-  `leyyo.mqtt.isolated-not-relayed`, so nothing passes silently. `mqtts.find(...)` still answers
+  to the main thread; a name the main thread has not attached fails the call there with
+  `leyyo.mqtt.not-found`, revived in the worker as its class. Any other member (`subscribe`,
+  `ping`, `drain`, ...) is the developer error `leyyo.mqtt.isolated-not-relayed`, so nothing
+  passes silently. `mqtts.find(...)` still answers
   only what the worker attached. A connection attached in the worker opens nothing either: its
   `publish` and `clearRetained` are relayed the same way.
 
