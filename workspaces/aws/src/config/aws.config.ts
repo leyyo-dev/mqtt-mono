@@ -66,53 +66,87 @@ export interface MqttAwsOptions extends MqttAwsConf {
 @Config(MQTT_AWS_CONFIG, { prefix: 'MQTT_AWS', onDemand: true })
 export class MqttAwsConfig implements MqttAwsConf {
   /** `MQTT_AWS_ENDPOINT`: the data endpoint of the account. */
-  @Field('leyyo.core.PlainText') @Sealed() endpoint!: string;
+  @Field('leyyo.core.PlainText')
+  @Sealed()
+  endpoint!: string;
   /** `MQTT_AWS_PORT`: the port; by the auth when missing. */
-  @Field('leyyo.core.Integer | undefined') @Port() @Sealed() port: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  @Port()
+  @Sealed()
+  port: number | undefined;
   /** `MQTT_AWS_AUTH`: `x509`, `sigv4` or `none`. */
-  @Field('leyyo.mqtt.aws.MqttAwsAuth | undefined') @Sealed() auth: MqttAwsAuth | undefined;
+  @Field('leyyo.mqtt.aws.MqttAwsAuth | undefined')
+  @Sealed()
+  auth: MqttAwsAuth | undefined;
   /** `MQTT_AWS_CLIENT_ID`: the client id the policy allows. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() clientId: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  clientId: string | undefined;
   /** `MQTT_AWS_CERT_PATH`: the path of the device certificate, PEM. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() certPath: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  certPath: string | undefined;
   /** `MQTT_AWS_KEY_PATH`: the path of its private key, PEM. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() keyPath: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  keyPath: string | undefined;
   /** `MQTT_AWS_CA_PATH`: the path of the Amazon root CA. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() caPath: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  caPath: string | undefined;
   /** `MQTT_AWS_REGION`, or `AWS_REGION`: the region of SigV4. */
-  @Field('leyyo.core.PlainText | undefined') @Alias('AWS_REGION') @Sealed() region:
-    string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Alias('AWS_REGION')
+  @Sealed()
+  region: string | undefined;
   /** `MQTT_AWS_KEEP_ALIVE_SECONDS`: how long the connection stays alive without packets. */
-  @Field('leyyo.core.Integer | undefined') keepAliveSeconds: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  keepAliveSeconds: number | undefined;
   /** `MQTT_AWS_USERNAME`: the user name of the CONNECT packet. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() username: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  username: string | undefined;
   /** `MQTT_AWS_PASSWORD`: the password of the CONNECT packet. */
-  @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() password: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Secret()
+  @Sealed()
+  password: string | undefined;
   /** `MQTT_AWS_PREFIX`: a first segment before every topic on the wire. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() prefix: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  prefix: string | undefined;
   /**
    * `MQTT_AWS_IS_BAGGAGE_TRUSTED`: whether received baggage enters the context. The transport's own
    * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default).
    */
-  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined')
+  isBaggageTrusted: boolean | undefined;
   /** `MQTT_AWS_HANDLER_TIMEOUT_MS`: how long a handler may take with one message; 60 000 by default. */
-  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerTimeoutMs: number | undefined;
   /** `MQTT_AWS_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default. */
-  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerGraceMs: number | undefined;
   /** `MQTT_AWS_CALL_TIMEOUT_MS`: the longest one call of the connection may take; 120 000 by default, 0 turns it off. */
-  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  callTimeoutMs: number | undefined;
   /** `MQTT_AWS_MAX_PENDING`: the most messages one subscriber holds; 1000 by default. */
-  @Field('leyyo.core.Integer | undefined') maxPending: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  maxPending: number | undefined;
   /**
    * `MQTT_AWS_EAGER`: the connection opens at start also without subscribers; off when missing (it
    * opens on its first publish). `MQTT_EAGER` wins over it.
    */
-  @Field('boolean | undefined') eager: boolean | undefined;
+  @Field('boolean | undefined')
+  eager: boolean | undefined;
   /**
    * `MQTT_AWS_LISTENERS`: `off` holds its subscribers back at start until
    * `mqttSubscribers.start(...)`; on when missing. `MQTT_LISTENERS` wins over it.
    */
-  @Field('boolean | undefined') listeners: boolean | undefined;
+  @Field('boolean | undefined')
+  listeners: boolean | undefined;
   /** `MQTT_AWS_INSECURE_REASON`: the exception from the transport policy, with its reason. */
-  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
+  @Field(TransportInsecureConfig)
+  @Sealed()
+  insecure!: TransportInsecureConfig;
 }

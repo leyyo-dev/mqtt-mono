@@ -50,7 +50,8 @@ const got: string[] = [];
 
 @Config('mqtt.test.LazyMemoryConfig', { prefix: 'MQTT_LAZY_MEMORY', onDemand: true })
 class LazyMemoryConfig implements MqttOptions {
-  @Field('leyyo.core.Integer') maxPending!: number;
+  @Field('leyyo.core.Integer')
+  maxPending!: number;
 }
 
 /** A memory connection that reads `MQTT_LAZY_MEMORY_*`, like a driver with a config class. */

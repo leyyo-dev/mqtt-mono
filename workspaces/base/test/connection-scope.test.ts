@@ -33,7 +33,8 @@ async function reset(): Promise<void> {
 
 @Config('mqtt.test.ScopedMemoryConfig', { prefix: 'MQTT_SCOPED_MEMORY', onDemand: true })
 class ScopedMemoryConfig implements MqttMemoryOptions {
-  @Field('boolean') eager!: boolean;
+  @Field('boolean')
+  eager!: boolean;
 }
 
 /**

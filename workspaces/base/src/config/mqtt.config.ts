@@ -15,11 +15,13 @@ export class MqttConfig {
    * connection's own `eager` decides (off by default: a connection without subscribers opens on
    * its first publish).
    */
-  @Field('boolean | undefined') eager: boolean | undefined;
+  @Field('boolean | undefined')
+  eager: boolean | undefined;
   /**
    * `MQTT_LISTENERS`: `off` holds the subscribers of every connection back at start (web pods of
    * an image whose worker pods take the messages); `mqttSubscribers.start(...)` starts them. When
    * unset each connection's own `listeners` decides (on by default).
    */
-  @Field('boolean | undefined') listeners: boolean | undefined;
+  @Field('boolean | undefined')
+  listeners: boolean | undefined;
 }
