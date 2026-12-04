@@ -15,7 +15,7 @@ import { MqttJs, type MqttJsOptions } from '@leyyo/mqtt-js';
 
 // A persistent session (`clean: false`) keeps the messages published while the service is away;
 // the next start receives them for every filter. Runs on an Aedes broker in the test process
-// (MQTT 3.1.1) always, and on a real server on MQTT 5 when MQTT_JS_URL is set (`my-mosquitto`, with
+// (MQTT 3.1.1) always, and on a real server on MQTT 5 when MQTT_JS_URL is set (`ly-mosquitto`, with
 // MQTT_JS_USERNAME and MQTT_JS_PASSWORD).
 const env = testTool.envOf('MQTT_JS');
 const url = env['url'];
