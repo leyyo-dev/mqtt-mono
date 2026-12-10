@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt",
-  "version": "2.0.58",
+  "version": "2.0.59",
   "description": "The MQTT base of the Leyyo platform for Node.js: named connections, topics and filters, QoS, retained messages and shared subscriptions, the mqtt-broker area and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -38,7 +38,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=24"

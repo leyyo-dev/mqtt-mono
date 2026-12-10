@@ -184,15 +184,17 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
    * the other way round, or the auth `x509` without them.
    * @throws {MqttUnavailableError} When the first attempt fails.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     // A client that lost its connection may still be trying to reconnect: it is ended first, so
     // there is never a second client (two sessions with one client id throw each other out).
     const isReplacing = this._client !== undefined;
     if (isReplacing) {
-      await this.disconnect();
+      await this.disconnect(signal);
     }
     // Loaded on the first open: an application whose connection never opens never loads aws-crt.
     const crt = await awsCrtLibrary.load();
+    signal?.throwIfAborted();
     this._crt = crt;
     const authCodes = authCodesOf(crt);
     const client = new crt.mqtt5.Mqtt5Client(this._clientConfig(crt));
@@ -202,7 +204,11 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       log.error('an AWS IoT client failed', e, { mqtt: this.name });
     });
     let hasConnected = false;
+    let abandoned = false;
     client.on('messageReceived', (event) => {
+      if (abandoned) {
+        return;
+      }
       // Taken while the event is emitted, or aws-crt acknowledges the message itself.
       const handle = event.acknowledgementControl?.acquireHandle() ?? null;
       const { message } = event;
@@ -229,6 +235,9 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         });
     });
     client.on('connectionSuccess', (event) => {
+      if (abandoned || (hasConnected && this._client !== client)) {
+        return;
+      }
       this._isConnected = true;
       this._limitBytes = event.settings.maximumPacketSizeToServer;
       // A reconnect into a new session (clean by default): the server knows no subscription.
@@ -238,53 +247,81 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       hasConnected = true;
     });
     client.on('disconnection', (event) => {
+      if (this._client !== client) {
+        return;
+      }
       this._isConnected = false;
       log.warn('an AWS IoT connection was lost', event.error, { mqtt: this.name });
     });
-    await new Promise<void>((resolve, reject) => {
-      let isSettled = false;
-      client.on('connectionSuccess', () => {
-        if (!isSettled) {
-          isSettled = true;
-          resolve();
-        }
-      });
-      client.on('connectionFailure', (event) => {
-        if (!isSettled) {
-          isSettled = true;
-          client.stop();
-          client.close();
-          const reasonCode = event.connack?.reasonCode;
-          const params = { mqtt: this.name, op: 'connect' };
-          reject(
-            reasonCode !== undefined && authCodes.has(reasonCode)
-              ? MqttAuthenticationError.from(event.error, { ...params, reasonCode })
-              : MqttUnavailableError.from(event.error, params),
-          );
-        }
-      });
+    const { promise, resolve, reject } = Promise.withResolvers<undefined>();
+    const params = { mqtt: this.name, op: 'connect' };
+    const onConnect = (): void => {
+      resolve(undefined);
+    };
+    const onFailure = (event: mqtt5.ConnectionFailureEvent): void => {
+      const reasonCode = event.connack?.reasonCode;
+      reject(
+        reasonCode !== undefined && authCodes.has(reasonCode)
+          ? MqttAuthenticationError.from(event.error, { ...params, reasonCode })
+          : MqttUnavailableError.from(event.error, params),
+      );
+    };
+    const onAbort = (): void => {
+      reject(new MqttUnavailableError(params));
+    };
+    client.once('connectionSuccess', onConnect);
+    client.once('connectionFailure', onFailure);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      signal?.throwIfAborted();
       client.start();
-    });
+      await promise;
+      signal?.throwIfAborted();
+    } catch (e) {
+      abandoned = true;
+      this._isConnected = false;
+      try {
+        client.stop();
+      } finally {
+        client.close();
+      }
+      throw e;
+    } finally {
+      client.removeListener('connectionSuccess', onConnect);
+      client.removeListener('connectionFailure', onFailure);
+      signal?.removeEventListener('abort', onAbort);
+    }
     this._client = client;
     if (isReplacing) {
       await this.resubscribe();
     }
   }
 
-  protected async disconnect(): Promise<void> {
+  protected async disconnect(signal?: AbortSignal): Promise<void> {
     const client = this._client;
     this._client = undefined;
     this._isConnected = false;
     if (client === undefined) {
       return;
     }
-    await new Promise<void>((resolve) => {
-      client.on('stopped', () => {
-        resolve();
-      });
+    const timeoutMs = this.resolved().callTimeoutMs ?? 0;
+    const deadline = signal ?? AbortSignal.timeout(timeoutMs > 0 ? timeoutMs : 120_000);
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    const finish = (): void => {
+      resolve(undefined);
+    };
+    client.once('stopped', finish);
+    deadline.addEventListener('abort', finish, { once: true });
+    try {
       client.stop();
-    });
-    client.close();
+      if (!deadline.aborted) {
+        await promise;
+      }
+    } finally {
+      deadline.removeEventListener('abort', finish);
+      client.removeListener('stopped', finish);
+      client.close();
+    }
   }
 
   /**

@@ -1,0 +1,19 @@
+{
+  "leyyo.mqtt.MqttAuthenticationError": "2.0.0",
+  "leyyo.mqtt.MqttConfig": "2.0.0",
+  "leyyo.mqtt.MqttConfig.eager": "2.0.0",
+  "leyyo.mqtt.MqttConfig.listeners": "2.0.0",
+  "leyyo.mqtt.MqttConnectionScope": "2.0.0",
+  "leyyo.mqtt.MqttConnectionScope#process": "2.0.0",
+  "leyyo.mqtt.MqttConnectionScope#request": "2.0.0",
+  "leyyo.mqtt.MqttFormat": "2.0.0",
+  "leyyo.mqtt.MqttFormat#binary": "2.0.0",
+  "leyyo.mqtt.MqttFormat#json": "2.0.0",
+  "leyyo.mqtt.MqttFormat#text": "2.0.0",
+  "leyyo.mqtt.MqttMessageTooLargeError": "2.0.0",
+  "leyyo.mqtt.MqttPublishRefusedError": "2.0.0",
+  "leyyo.mqtt.MqttQuotaError": "2.0.0",
+  "leyyo.mqtt.MqttSubscriptionRefusedError": "2.0.0",
+  "leyyo.mqtt.MqttTimeoutError": "2.0.0",
+  "leyyo.mqtt.MqttUnavailableError": "2.0.0"
+}

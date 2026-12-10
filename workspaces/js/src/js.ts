@@ -206,7 +206,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
    * or 5.
    * @throws {MqttUnavailableError} When the first attempt fails.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const { url, ...rest } = this.resolved();
     const version = rest.protocolVersion;
     if (version !== undefined && ![3, 4, 5].includes(version)) {
@@ -242,10 +243,11 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     // never a second client (two sessions with one client id throw each other out).
     const isReplacing = this._client !== undefined;
     if (isReplacing) {
-      await this.disconnect();
+      await this.disconnect(signal);
     }
     // Loaded on the first open: an application whose connection never opens never loads MQTT.js.
     const { connect } = await mqttJsLibrary.load();
+    signal?.throwIfAborted();
     const client = connect(url, {
       protocolVersion: 5,
       ...library,
@@ -293,12 +295,22 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       this._limitBytes = connack.properties?.maximumPacketSize;
     });
     await new Promise<void>((resolve, reject) => {
-      const onConnect = (): void => {
+      const cleanup = (): void => {
+        client.off('connect', onConnect);
         client.off('close', onClose);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        cleanup();
+        client.end(true);
+        reject(new MqttUnavailableError({ mqtt: this.name, op: 'connect' }));
+      };
+      const onConnect = (): void => {
+        cleanup();
         resolve();
       };
       const onClose = (): void => {
-        client.off('connect', onConnect);
+        cleanup();
         client.end(true);
         const params = { mqtt: this.name, op: 'connect' };
         reject(
@@ -311,7 +323,12 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       };
       client.once('connect', onConnect);
       client.once('close', onClose);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
+    if (signal?.aborted) {
+      client.end(true);
+      signal.throwIfAborted();
+    }
     this._client = client;
     if (isReplacing) {
       // A new client: the server knows the subscriptions only when it kept the session.
@@ -341,10 +358,58 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     return { properties: { ...library.properties, sessionExpiryInterval: interval } };
   }
 
-  protected async disconnect(): Promise<void> {
+  protected async disconnect(signal?: AbortSignal): Promise<void> {
     const client = this._client;
     this._client = undefined;
-    await client?.endAsync();
+    if (client === undefined) {
+      return;
+    }
+    const timeoutMs = this.resolved().callTimeoutMs ?? 0;
+    const deadline = signal ?? AbortSignal.timeout(timeoutMs > 0 ? timeoutMs : 120_000);
+    await this._drainOutgoing(client, deadline);
+    if (deadline.aborted || !client.connected) {
+      await client.endAsync(true);
+      return;
+    }
+    // A graceful MQTT.js end cannot be upgraded by calling end(true) a second time.
+    const destroy = (): void => {
+      client.stream.destroy();
+    };
+    deadline.addEventListener('abort', destroy, { once: true });
+    try {
+      await client.endAsync();
+    } finally {
+      deadline.removeEventListener('abort', destroy);
+    }
+  }
+
+  private async _drainOutgoing(client: MqttClient, signal: AbortSignal): Promise<void> {
+    if (signal.aborted || !client.connected || Object.keys(client.outgoing).length === 0) {
+      return;
+    }
+    // Inspect outgoing after MQTT.js has handled the packet. Its outgoingEmpty event only
+    // fires once a graceful end has started, which would prevent switching to a forced end.
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    const finish = (): void => {
+      resolve(undefined);
+    };
+    const check = (): void => {
+      queueMicrotask(() => {
+        if (Object.keys(client.outgoing).length === 0) {
+          finish();
+        }
+      });
+    };
+    client.on('packetreceive', check);
+    client.once('close', finish);
+    signal.addEventListener('abort', finish, { once: true });
+    try {
+      await promise;
+    } finally {
+      client.off('packetreceive', check);
+      client.off('close', finish);
+      signal.removeEventListener('abort', finish);
+    }
   }
 
   /**

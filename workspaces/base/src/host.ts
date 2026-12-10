@@ -5,6 +5,7 @@ import {
   type ConnectionSpec,
   containerOf,
   healthChecks,
+  type HookCall,
   Injectable,
   lazyRef,
   OnBootstrap,
@@ -109,18 +110,20 @@ export class MqttHost {
    * Closes every connection, then forgets the subscribers; one that fails to close keeps no other
    * open. The connections close first, without unsubscribing: a persistent session (`clean:
    * false`) keeps its subscriptions on the server and the messages queued for them while the
-   * service is away. Each close still waits for the messages its subscribers are handling.
+   * service is away. Each close waits for the messages its subscribers are handling; under the
+   * lifecycle (`call`) each close gets half of the hook's `timeoutMs` as its budget (`MqttBase.close`).
    */
   @OnShutdown()
-  async close(): Promise<void> {
+  async close(call?: HookCall): Promise<void> {
     this._unserve?.();
     this._unserve = undefined;
     connections.stop('mqtt');
+    const budget = call === undefined ? undefined : Math.max(1, Math.floor(call.timeoutMs / 2));
     // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(
       mqtts
         .list()
-        .map((c) => closing.quietly(() => c.close(), { area: 'mqtt', connection: c.name })),
+        .map((c) => closing.quietly(() => c.close(budget), { area: 'mqtt', connection: c.name })),
     );
     await mqttSubscribers.stop();
   }

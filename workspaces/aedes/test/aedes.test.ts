@@ -1,5 +1,6 @@
-import { connect, type Server } from 'node:net';
-import { afterEach, describe, onTestFinished, test } from 'vitest';
+import { once } from 'node:events';
+import { connect, createServer, type Server } from 'node:net';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
 import { logger, provider, stereotypes, testResets } from '@leyyo/core';
@@ -31,6 +32,101 @@ describe('the Aedes broker', () => {
     assert.equal(broker.address, undefined);
     assert.equal(broker.native.closed, true);
     await assert.doesNotReject(broker.close());
+  });
+
+  test('[mqtt-t264] a failed port bind closes Aedes and permits a retry', async () => {
+    const blocker = createServer();
+    const listening = once(blocker, 'listening');
+    blocker.listen(0, '127.0.0.1');
+    await listening;
+    const address = blocker.address();
+    assert.ok(address !== null && typeof address !== 'string');
+    const broker = AedesProvider.create().broker({ port: address.port }).attach();
+    try {
+      await assert.rejects(broker.listen(), { code: 'EADDRINUSE' });
+      assert.equal(broker.native.closed, true);
+      assert.equal(broker.address, undefined);
+    } finally {
+      await new Promise<void>((resolve) => {
+        blocker.close(() => {
+          resolve();
+        });
+      });
+      if (!broker.native.closed) {
+        await new Promise<void>((resolve) => {
+          broker.native.close(resolve);
+        });
+      }
+    }
+    try {
+      const [first, second] = await Promise.all([broker.listen(), broker.listen()]);
+      assert.equal(first, second);
+      assert.equal(first.port, address.port);
+      await new Promise<void>((resolve, reject) => {
+        broker.native.publish(
+          {
+            cmd: 'publish',
+            topic: 'orders/created',
+            payload: Buffer.from('ok'),
+            qos: 0,
+            dup: false,
+            retain: false,
+          },
+          (error?: Error | null) => {
+            if (error == null) {
+              resolve();
+            } else {
+              reject(error);
+            }
+          },
+        );
+      });
+    } finally {
+      await broker.close();
+    }
+  });
+
+  test('[mqtt-t265] shutdown terminates a TCP client that never sends CONNECT', async () => {
+    const broker = AedesProvider.create()
+      .aedes({ connectTimeout: 5000 })
+      .broker({ port: 0 })
+      .attach();
+    const address = await broker.listen();
+    const server = (broker as unknown as { _server: Server })._server;
+    const accepted = once(server, 'connection');
+    const socket = connect(address.port, address.host);
+    const socketErrors: string[] = [];
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      socketErrors.push(error.code ?? error.message);
+    });
+    await accepted;
+    const closing = broker.close();
+    try {
+      await vi.waitFor(
+        () => {
+          assert.equal(socket.destroyed, true);
+        },
+        { timeout: 500 },
+      );
+      await closing;
+      assert.ok(socketErrors.every((code) => code === 'ECONNRESET'));
+    } finally {
+      socket.destroy();
+      await closing;
+    }
+  });
+
+  test('[mqtt-t266] a close in the same turn as listen leaves no listening port', async () => {
+    const broker = AedesProvider.create().broker({ port: 0 }).attach();
+    const starting = broker.listen();
+    const closing = broker.close();
+    try {
+      await Promise.all([starting, closing]);
+      assert.equal(broker.address, undefined);
+      assert.equal(broker.native.closed, true);
+    } finally {
+      await broker.close();
+    }
   });
 
   test('[mqtt-t29] listens on 127.0.0.1 by default', () => {

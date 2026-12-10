@@ -1,8 +1,8 @@
-import { afterEach, describe, test, vi } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { asl, config, defineAslRules, logger, messaging } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { MqttUnavailableError, mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
+import { MqttHost, MqttUnavailableError, mqtts, type MqttWireIncoming } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
 afterEach(() => {
@@ -803,6 +803,90 @@ describe('a stop or a close aborts the handlers', () => {
     await testTool.settle(20);
     // The server sends it again to the next session.
     assert.equal(isAcknowledged, false);
+  });
+
+  test('[mqtt-t256] shutdown disconnects after the drain deadline and leaves the late delivery unacknowledged', async () => {
+    const mqtt = await open();
+    const entered = Promise.withResolvers<AbortSignal>();
+    const gate = Promise.withResolvers<undefined>();
+    let acknowledged = 0;
+    let handled = 0;
+    await mqtt.subscribe({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 60_000,
+      handler: (message, signal) => {
+        handled++;
+        entered.resolve(signal);
+        return gate.promise.then(() => {
+          throw new Error(String(message.data));
+        });
+      },
+    });
+    for (const data of [1, 2]) {
+      void receive(mqtt, wireOf(data)).then(() => {
+        acknowledged++;
+      });
+    }
+    const signal = await entered.promise;
+    const shutdown = new MqttHost().close({
+      stage: 'shutdown',
+      signal: new AbortController().signal,
+      timeoutMs: 80,
+    });
+    onTestFinished(async () => {
+      gate.resolve(undefined);
+      await shutdown;
+    });
+    // The handler ignores its signal and waits for the gate: only the budget ends the shutdown.
+    await shutdown;
+    assert.equal(signal.aborted, true);
+    assert.equal(mqtt.isConnected, false);
+    gate.resolve(undefined);
+    await gate.promise;
+    // The chain is promise jobs only: one turn of the event loop runs it to its end.
+    await testTool.flush();
+    assert.equal(acknowledged, 0);
+    assert.equal(handled, 1);
+  });
+
+  test('[mqtt-t267] a close without a budget waits for a handler that ignores its signal, past any drain cap', async () => {
+    const mqtt = await open();
+    const entered = Promise.withResolvers<AbortSignal>();
+    const gate = Promise.withResolvers<undefined>();
+    onTestFinished(() => {
+      gate.resolve(undefined);
+    });
+    let finished = false;
+    await mqtt.subscribe<number>({
+      filters: 'orders/order-created',
+      handlerTimeoutMs: 60_000,
+      handler: async (_m, signal) => {
+        entered.resolve(signal);
+        await gate.promise;
+        finished = true;
+      },
+    });
+    void receive(mqtt, wireOf(1));
+    const signal = await entered.promise;
+    let isClosed = false;
+    // Fake timers from here on: any drain cap the close set would fire on the advance below.
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const closing = mqtt.close().then(() => {
+      isClosed = true;
+    });
+    assert.equal(signal.aborted, true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    // Still open while the handler runs: the close waits for it, not for a fixed drain time.
+    assert.equal(isClosed, false);
+    assert.equal(mqtt.isConnected, true);
+    vi.useRealTimers();
+    gate.resolve(undefined);
+    await closing;
+    assert.equal(finished, true);
+    assert.equal(mqtt.isConnected, false);
   });
 
   test('[mqtt-t194] a stop still waits, up to its time limit, for a handler that ignores its signal', async () => {

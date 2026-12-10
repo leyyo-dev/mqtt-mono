@@ -36,6 +36,10 @@ export class TelemetrySubscriber {
 - A message that comes while a connection closes is not acknowledged, so the next session gets it.
   A close aborts the signals of the running handlers (`MqttUnavailableError`, `op: 'stop'`); a
   message whose handler fails then is not acknowledged either and comes again in the next session.
+  A plain `close()` waits for the running handlers, each up to its own time limit. Under the
+  application's shutdown the wait is bounded by the shutdown budget; past it the unfinished and
+  queued deliveries are redelivered according to their QoS and session settings. Handlers should
+  honour the abort signal.
 - Messages of one subscription are handled one after the other, in order.
 
 **Why it is shaped this way.** A failed handler is still acknowledged: MQTT has no negative

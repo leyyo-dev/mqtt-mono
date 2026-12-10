@@ -359,6 +359,8 @@ interface Running {
   /** The endpoint of each filter, as reported; the hub pauses a subscriber by them. */
   readonly endpoints: readonly MessagingEndpointInput[];
   chain: Promise<void>;
+  /** Whether shutdown stopped waiting for this subscription to drain. */
+  abandoned: boolean;
   /** The messages in `chain`, waiting or being handled (`maxPending` at most). */
   pending: number;
   /** Whether a message was dropped for a full chain: the first drop is a warning, the next debug lines. */
@@ -495,6 +497,7 @@ export abstract class MqttBase<
   private _mqttEpoch = 0;
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _mqttOpening: Promise<void> | undefined;
+  private _mqttOpenAbort: AbortController | undefined;
   /** Ends the background tries of the last `resubscribe`: a new session or a close. */
   private _resubscribing: AbortController | undefined;
 
@@ -773,6 +776,9 @@ export abstract class MqttBase<
    * later leaves the connection open.
    */
   async connect(): Promise<void> {
+    if (this._isClosing || this._mqttOpenAbort?.signal.aborted) {
+      throw new MqttUnavailableError({ mqtt: this.name, op: 'connect' });
+    }
     if (this.isConnected) {
       return;
     }
@@ -780,9 +786,17 @@ export abstract class MqttBase<
     this.resolved();
     const epoch = this._mqttEpoch;
     await this.bounded('connect', () => {
-      this._mqttOpening ??= this._mqttOpen(epoch).finally(() => {
-        this._mqttOpening = undefined;
-      });
+      if (epoch !== this._mqttEpoch || this._isClosing) {
+        throw new MqttUnavailableError({ mqtt: this.name, op: 'connect' });
+      }
+      if (this._mqttOpening === undefined) {
+        const controller = new AbortController();
+        this._mqttOpenAbort = controller;
+        this._mqttOpening = this._mqttOpen(epoch, controller.signal).finally(() => {
+          this._mqttOpenAbort = undefined;
+          this._mqttOpening = undefined;
+        });
+      }
       return this._mqttOpening;
     });
   }
@@ -791,9 +805,9 @@ export abstract class MqttBase<
    * Opens the driver, then tells the hooks. A connection closed meanwhile (`epoch`) is closed
    * again: a late open must not leave a connection behind.
    */
-  private async _mqttOpen(epoch: number): Promise<void> {
+  private async _mqttOpen(epoch: number, signal: AbortSignal): Promise<void> {
     try {
-      await this.open();
+      await this.open(signal);
     } catch (e) {
       if (e instanceof BaseError) {
         throw e;
@@ -825,16 +839,25 @@ export abstract class MqttBase<
    * next session. Called from a handler, it aborts nothing of that handler's subscriber and does
    * not wait for that handler's own subscriber (that would wait for itself): the connection closes
    * while the handler still runs, and its message is not acknowledged either. The driver's close
-   * of the connection is given up after `callTimeoutMs`, with a warning.
+   * of the connection is given up after `callTimeoutMs` (`0`: no limit), with a warning.
+   *
+   * Without `timeoutMs` the close waits for every handler being run, each up to its own time limit
+   * (`handlerTimeoutMs` and its grace). With `timeoutMs` (the budget of a shutdown) the wait for
+   * the handlers takes at most half of it and the driver's close the rest (and never more than
+   * `callTimeoutMs`); a subscriber still busy past its half is left behind with a warning, and its
+   * messages are not acknowledged, so the server sends them again to the next session.
+   * @param timeoutMs the budget of the whole close; none for a close that waits for the handlers.
    */
-  async close(): Promise<void> {
+  async close(timeoutMs?: number): Promise<void> {
+    const deadline = timeoutMs === undefined ? undefined : Date.now() + Math.max(1, timeoutMs);
     this._mqttEpoch++;
+    this._isClosing = true;
+    this._mqttOpenAbort?.abort(new MqttUnavailableError({ mqtt: this.name, op: 'connect' }));
     this._resubscribing?.abort();
     this._resubscribing = undefined;
     const running = [...this._running, ...this._paused];
     running.forEach((r) => r.resuming?.abort());
     const isFromHandler = running.some((r) => this._isOwnTurn(r));
-    this._isClosing = true;
     // After `_isClosing`: a message whose handler this aborts is never acknowledged (`_handle`).
     running
       .filter((r) => !this._isOwnTurn(r))
@@ -858,13 +881,25 @@ export abstract class MqttBase<
     let closing: Promise<void>;
     try {
       // From a handler, its own subscriber's chain holds that handler: never waited for.
-      await Promise.allSettled(this._othersChains(running));
+      const draining = Promise.allSettled(this._othersChains(running));
+      const drainMs =
+        timeoutMs === undefined ? undefined : Math.max(1, Math.floor(Math.max(1, timeoutMs) / 2));
+      if (drainMs === undefined) {
+        await draining;
+      } else if (await timeLimits.outlasts(draining, drainMs)) {
+        running
+          .filter((r) => !this._isOwnTurn(r))
+          .forEach((r) => {
+            r.abandoned = true;
+          });
+        log.warn('MQTT subscribers did not drain before shutdown', { mqtt: this.name, drainMs });
+      }
       this._paused.forEach((r) => {
         this._dropHeld(r, 'closed');
       });
       this._running.clear();
       this._paused.clear();
-      closing = this._disconnectWithin().finally(finish);
+      closing = this._disconnectWithin(deadline).finally(finish);
     } catch (e) {
       finish();
       throw e;
@@ -890,27 +925,42 @@ export abstract class MqttBase<
   }
 
   /**
-   * Closes the driver's connection within `callTimeoutMs` (`dsr.10.3`): a close that waits on a
-   * half-open socket would hold the shutdown until SIGKILL. Past the limit it is given up with one
+   * Closes the driver's connection within `callTimeoutMs` (`dsr.10.3`) and the rest of the close's
+   * budget (`deadline`), whichever ends first: a close that waits on a half-open socket would hold
+   * the shutdown until SIGKILL. Past the limit the driver's close is aborted and given up with one
    * warning; the driver forgot its client already, so a later `connect` opens a new one. A
-   * connection whose options were never read (never opened) closes without a limit.
+   * connection whose options were never read (never opened) and `callTimeoutMs: 0` have no limit
+   * of their own.
    */
-  private async _disconnectWithin(): Promise<void> {
-    if (this._mqttResolved === undefined) {
-      await this.disconnect();
+  private async _disconnectWithin(deadline: number | undefined): Promise<void> {
+    const callTimeoutMs =
+      this._mqttResolved === undefined
+        ? 0
+        : (this._mqttResolved.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS);
+    const limits = [
+      ...(callTimeoutMs > 0 ? [callTimeoutMs] : []),
+      ...(deadline === undefined ? [] : [Math.max(1, deadline - Date.now())]),
+    ];
+    const controller = new AbortController();
+    const disconnecting = this.disconnect(controller.signal);
+    if (limits.length === 0) {
+      await disconnecting;
       return;
     }
-    try {
-      await this.bounded('close', () => this.disconnect());
-    } catch (e) {
-      if (!(e instanceof MqttTimeoutError)) {
-        throw e;
-      }
-      log.warn('an MQTT connection did not close within callTimeoutMs; the close is given up', e, {
-        mqtt: this.name,
-        driver: this.tech,
-      });
+    const limitMs = Math.min(...limits);
+    if (await timeLimits.outlasts(disconnecting, limitMs)) {
+      controller.abort();
+      log.warn(
+        'an MQTT connection did not close within callTimeoutMs or the shutdown budget; the close is given up',
+        {
+          mqtt: this.name,
+          driver: this.tech,
+          timeoutMs: limitMs,
+        },
+      );
+      return;
     }
+    await disconnecting;
   }
 
   /**
@@ -1184,6 +1234,7 @@ export abstract class MqttBase<
       readers,
       endpoints,
       chain: Promise.resolve(),
+      abandoned: false,
       pending: 0,
       isFullTold: false,
       held: [],
@@ -1335,14 +1386,16 @@ export abstract class MqttBase<
     wire: MqttWireIncoming,
   ): Promise<void> {
     running.pending++;
-    const handled = running.chain.then(() => this._handle(running, topic, filter, wire));
+    const handled = running.chain.then(() =>
+      running.abandoned ? true : this._handle(running, topic, filter, wire),
+    );
     running.chain = handled
       .then(() => undefined)
       .finally(() => {
         running.pending--;
       });
     return running.chain.then(async () =>
-      (await handled) ? new Promise<void>(() => undefined) : undefined,
+      (await handled) || running.abandoned ? new Promise<void>(() => undefined) : undefined,
     );
   }
 
@@ -1685,9 +1738,9 @@ export abstract class MqttBase<
   /**
    * Opens the connection from the resolved options; fails when the first attempt fails. A driver
    * loads its library here (`await import(...)`, types with `import type`), so an application
-   * whose connection never opens never loads it.
+   * whose connection never opens never loads it. On abort, release any client created during open.
    */
-  protected abstract open(): Promise<void>;
+  protected abstract open(signal?: AbortSignal): Promise<void>;
   /**
    * Asks the server one cheap question for the health check (`ping`): a round trip that changes
    * nothing (`inf.3.4`); `signal` aborts it past `callTimeoutMs`. A driver whose server is in the
@@ -1703,8 +1756,8 @@ export abstract class MqttBase<
   protected abstract subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void>;
   /** Unsubscribes from filters. */
   protected abstract unsubscribeWire(filters: readonly MqttWireFilter[]): Promise<void>;
-  /** Closes the connection; subscribers are stopped already. */
-  protected abstract disconnect(): Promise<void>;
+  /** Closes the native connection after subscriber drain. Abort requests immediate cleanup. */
+  protected abstract disconnect(signal?: AbortSignal): Promise<void>;
 
   /**
    * The marker of the publisher side of a topic template, made on its first publish. The template
