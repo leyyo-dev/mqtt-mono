@@ -87,8 +87,12 @@ export class RefusingMqtt extends MqttMemory {
     await super.open();
   }
 
+  /** The signals of the closes of the connection, in order. */
+  readonly closeSignals: (AbortSignal | undefined)[] = [];
+
   /** Forgets the connection at once, as a driver does, then waits for `closeGate`. */
-  protected override async disconnect(): Promise<void> {
+  protected override async disconnect(signal?: AbortSignal): Promise<void> {
+    this.closeSignals.push(signal);
     await super.disconnect();
     await this.closeGate;
   }

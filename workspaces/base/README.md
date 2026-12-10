@@ -144,7 +144,12 @@ await devices.subscribe({
   may take: connecting, a publish, a subscribe or unsubscribe, the health check. It only ends a
   call that would wait forever; the library's own timeouts (`connectTimeoutMs`) still apply within
   it. A call past it fails with `MqttTimeoutError` (504) and leaves the connection up; a
-  subscription the server takes after its subscribe timed out is unsubscribed.
+  subscription the server takes after its subscribe timed out is unsubscribed. The driver's close
+  of the connection is given up past `callTimeoutMs` or the rest of the budget of
+  `close(timeoutMs)`, its signal aborted with `MqttTimeoutError` (mqtt-t98, mqtt-t268); with
+  `callTimeoutMs: 0` a plain `close()` waits for it without a limit. A close gives up an open
+  still under way: a later `connect()` opens anew, and an open that ends after a newer connection
+  opened leaves that connection alone (mqtt-t269, mqtt-t270).
 - Handlers run in a context of kind `mqtt` inside the `event` context that holds `messaging` and
   `mqttCall`: a message comes from outside the service (a device), so its writes follow the field
   rules like those of an HTTP call. A `data-version` that is not a positive integer drops the

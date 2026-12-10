@@ -273,4 +273,60 @@ describe('the time limit of a call, the health check and refused grants', () => 
       logger.$testReset();
     }
   });
+
+  test('[mqtt-t268] a close given up past its limit aborts the driver with MqttTimeoutError', async () => {
+    logger.$testCapture();
+    try {
+      const mqtt = RefusingMqtt.refusing('stuck-close').configure({ callTimeoutMs: 0 }).attach();
+      await mqtt.connect();
+      mqtt.closeGate = new Promise(() => undefined);
+      await mqtt.close(60);
+      assert.equal(mqtt.isConnected, false);
+      assert.ok(mqtt.closeSignals.at(-1)?.reason instanceof MqttTimeoutError);
+    } finally {
+      logger.$testReset();
+    }
+  });
+
+  test('[mqtt-t269] an open that never settles does not refuse the connects after a close; its late end leaves the newer connection open', async () => {
+    const lines = logger.$testCapture();
+    try {
+      const mqtt = RefusingMqtt.refusing('stuck-open').configure({ callTimeoutMs: 0 }).attach();
+      const stuck = Promise.withResolvers<undefined>();
+      mqtt.openGate = stuck.promise;
+      const first = mqtt.connect().catch((e: unknown) => e);
+      await testTool.settle(5);
+      await mqtt.close();
+      mqtt.openGate = undefined;
+      await mqtt.connect();
+      assert.equal(mqtt.isConnected, true);
+      stuck.resolve(undefined);
+      assert.ok((await first) instanceof MqttUnavailableError);
+      assert.equal(mqtt.isConnected, true);
+      assert.equal(
+        lines.filter((l) =>
+          l.message.startsWith('an abandoned MQTT open settled after a newer connection started'),
+        ).length,
+        1,
+      );
+      await mqtt.close();
+    } finally {
+      logger.$testReset();
+    }
+  });
+
+  test('[mqtt-t270] the late end of an open given up by a close is closed with a signal of the base', async () => {
+    const mqtt = RefusingMqtt.refusing('late-open').configure({ callTimeoutMs: 0 }).attach();
+    const late = Promise.withResolvers<undefined>();
+    mqtt.openGate = late.promise;
+    const first = mqtt.connect().catch((e: unknown) => e);
+    await testTool.settle(5);
+    await mqtt.close();
+    const closes = mqtt.closeSignals.length;
+    late.resolve(undefined);
+    assert.ok((await first) instanceof MqttUnavailableError);
+    assert.equal(mqtt.isConnected, false);
+    assert.equal(mqtt.closeSignals.length, closes + 1);
+    assert.ok(mqtt.closeSignals.at(-1) instanceof AbortSignal);
+  });
 });

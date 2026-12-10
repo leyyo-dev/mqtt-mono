@@ -304,21 +304,20 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     if (client === undefined) {
       return;
     }
-    const timeoutMs = this.resolved().callTimeoutMs ?? 0;
-    const deadline = signal ?? AbortSignal.timeout(timeoutMs > 0 ? timeoutMs : 120_000);
+    // The caller bounds the close (`callTimeoutMs`, a shutdown budget); without a signal it waits.
     const { promise, resolve } = Promise.withResolvers<undefined>();
     const finish = (): void => {
       resolve(undefined);
     };
     client.once('stopped', finish);
-    deadline.addEventListener('abort', finish, { once: true });
+    signal?.addEventListener('abort', finish, { once: true });
     try {
       client.stop();
-      if (!deadline.aborted) {
+      if (signal?.aborted !== true) {
         await promise;
       }
     } finally {
-      deadline.removeEventListener('abort', finish);
+      signal?.removeEventListener('abort', finish);
       client.removeListener('stopped', finish);
       client.close();
     }

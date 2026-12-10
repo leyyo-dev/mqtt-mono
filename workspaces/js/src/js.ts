@@ -364,10 +364,9 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     if (client === undefined) {
       return;
     }
-    const timeoutMs = this.resolved().callTimeoutMs ?? 0;
-    const deadline = signal ?? AbortSignal.timeout(timeoutMs > 0 ? timeoutMs : 120_000);
-    await this._drainOutgoing(client, deadline);
-    if (deadline.aborted || !client.connected) {
+    // The caller bounds the close (`callTimeoutMs`, a shutdown budget); without a signal it waits.
+    await this._drainOutgoing(client, signal);
+    if (signal?.aborted === true || !client.connected) {
       await client.endAsync(true);
       return;
     }
@@ -375,16 +374,20 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     const destroy = (): void => {
       client.stream.destroy();
     };
-    deadline.addEventListener('abort', destroy, { once: true });
+    signal?.addEventListener('abort', destroy, { once: true });
     try {
       await client.endAsync();
     } finally {
-      deadline.removeEventListener('abort', destroy);
+      signal?.removeEventListener('abort', destroy);
     }
   }
 
-  private async _drainOutgoing(client: MqttClient, signal: AbortSignal): Promise<void> {
-    if (signal.aborted || !client.connected || Object.keys(client.outgoing).length === 0) {
+  private async _drainOutgoing(client: MqttClient, signal?: AbortSignal): Promise<void> {
+    if (
+      signal?.aborted === true ||
+      !client.connected ||
+      Object.keys(client.outgoing).length === 0
+    ) {
       return;
     }
     // Inspect outgoing after MQTT.js has handled the packet. Its outgoingEmpty event only
@@ -402,13 +405,13 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     };
     client.on('packetreceive', check);
     client.once('close', finish);
-    signal.addEventListener('abort', finish, { once: true });
+    signal?.addEventListener('abort', finish, { once: true });
     try {
       await promise;
     } finally {
       client.off('packetreceive', check);
       client.off('close', finish);
-      signal.removeEventListener('abort', finish);
+      signal?.removeEventListener('abort', finish);
     }
   }
 

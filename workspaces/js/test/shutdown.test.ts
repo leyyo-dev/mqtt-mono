@@ -133,3 +133,56 @@ test('[mqtt-t262] shutdown closes the MQTT socket before CONNACK', async () => {
     await connecting;
   }
 });
+
+test('[mqtt-t272] a close of MQTT.js without a signal ends gracefully, with no time limit of its own', async () => {
+  const sockets = new Set<Socket>();
+  let isGraceful = false;
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => {
+      sockets.delete(socket);
+    });
+    socket.once('data', () => {
+      socket.on('data', (data) => {
+        if (data[0] === 0xe0) {
+          isGraceful = true;
+        }
+      });
+      socket.write(Buffer.from([0x20, 0x02, 0x00, 0x00]));
+    });
+  });
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== 'string');
+  const mqtt = MqttJs.create('unbounded-close')
+    .configure({
+      url: `mqtt://127.0.0.1:${String(address.port)}`,
+      protocolVersion: 4,
+      reconnectPeriodMs: 0,
+      keepaliveSeconds: 0,
+      callTimeoutMs: 0,
+    })
+    .attach();
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  try {
+    await mqtt.connect();
+    await (mqtt as unknown as { disconnect(signal?: AbortSignal): Promise<void> }).disconnect();
+    await vi.waitFor(() => {
+      assert.equal(isGraceful, true);
+    });
+    assert.equal(timeout.mock.calls.length, 0);
+    assert.equal(mqtt.isConnected, false);
+  } finally {
+    timeout.mockRestore();
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+  }
+});

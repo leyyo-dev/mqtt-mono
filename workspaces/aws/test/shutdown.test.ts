@@ -90,3 +90,28 @@ test('[mqtt-t263] shutdown releases AWS CRT during initial connect', async () =>
   assert.ok((await connecting) instanceof MqttUnavailableError);
   assert.equal(mqtt.isConnected, false);
 });
+
+test('[mqtt-t271] a close of AWS CRT without a signal waits for stopped, with no time limit of its own', async () => {
+  const mqtt = MqttAws.create()
+    .configure({ endpoint: 'localhost', auth: 'none', callTimeoutMs: 0 })
+    .attach();
+  await mqtt.connect();
+  const client = mqtt.native;
+  const release = vi.spyOn(client, 'close');
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  let isClosed = false;
+  const closing = (mqtt as unknown as { disconnect(signal?: AbortSignal): Promise<void> })
+    .disconnect()
+    .then(() => {
+      isClosed = true;
+    });
+  await vi.waitFor(() => {
+    assert.equal(client.listenerCount('stopped'), 1);
+  });
+  assert.equal(isClosed, false);
+  client.emit('stopped', {});
+  await closing;
+  assert.equal(release.mock.calls.length, 1);
+  assert.equal(timeout.mock.calls.length, 0);
+  timeout.mockRestore();
+});

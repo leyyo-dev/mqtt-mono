@@ -498,6 +498,12 @@ export abstract class MqttBase<
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _mqttOpening: Promise<void> | undefined;
   private _mqttOpenAbort: AbortController | undefined;
+  /**
+   * Raised when a close gives up on the open under way: a later `connect` starts a new open
+   * instead of being refused by one that never settles, and the late end of the old open never
+   * touches the state of a newer connection.
+   */
+  private _mqttGeneration = 0;
   /** Ends the background tries of the last `resubscribe`: a new session or a close. */
   private _resubscribing: AbortController | undefined;
 
@@ -792,10 +798,15 @@ export abstract class MqttBase<
       if (this._mqttOpening === undefined) {
         const controller = new AbortController();
         this._mqttOpenAbort = controller;
-        this._mqttOpening = this._mqttOpen(epoch, controller.signal).finally(() => {
-          this._mqttOpenAbort = undefined;
-          this._mqttOpening = undefined;
-        });
+        const opening = this._mqttOpen(epoch, this._mqttGeneration, controller.signal).finally(
+          () => {
+            if (this._mqttOpening === opening) {
+              this._mqttOpenAbort = undefined;
+              this._mqttOpening = undefined;
+            }
+          },
+        );
+        this._mqttOpening = opening;
       }
       return this._mqttOpening;
     });
@@ -803,9 +814,11 @@ export abstract class MqttBase<
 
   /**
    * Opens the driver, then tells the hooks. A connection closed meanwhile (`epoch`) is closed
-   * again: a late open must not leave a connection behind.
+   * again, within `callTimeoutMs`: a late open must not leave a connection behind. When a newer
+   * open started or opened since the close gave this one up (`generation`), the late end is left
+   * alone with a warning: closing the driver now would close that newer connection.
    */
-  private async _mqttOpen(epoch: number, signal: AbortSignal): Promise<void> {
+  private async _mqttOpen(epoch: number, generation: number, signal: AbortSignal): Promise<void> {
     try {
       await this.open(signal);
     } catch (e) {
@@ -815,7 +828,14 @@ export abstract class MqttBase<
       throw MqttUnavailableError.from(e, { mqtt: this.name, op: 'connect' });
     }
     if (epoch !== this._mqttEpoch) {
-      await this.disconnect();
+      if (this._isOwnLateOpen(generation)) {
+        await this._disconnectWithin(undefined);
+      } else {
+        log.warn('an abandoned MQTT open settled after a newer connection started', {
+          mqtt: this.name,
+          driver: this.tech,
+        });
+      }
       throw new MqttUnavailableError({ mqtt: this.name, op: 'connect' });
     }
     this._mqttOpenedAt = Date.now();
@@ -853,6 +873,7 @@ export abstract class MqttBase<
     this._mqttEpoch++;
     this._isClosing = true;
     this._mqttOpenAbort?.abort(new MqttUnavailableError({ mqtt: this.name, op: 'connect' }));
+    this._abandonOpen();
     this._resubscribing?.abort();
     this._resubscribing = undefined;
     const running = [...this._running, ...this._paused];
@@ -919,6 +940,30 @@ export abstract class MqttBase<
     await closing;
   }
 
+  /**
+   * Gives up the open under way, aborted by a close: a later `connect` starts a new one instead
+   * of waiting for, or being refused by, an open that may never settle.
+   */
+  private _abandonOpen(): void {
+    if (this._mqttOpening === undefined) {
+      return;
+    }
+    this._mqttOpening = undefined;
+    this._mqttOpenAbort = undefined;
+    this._mqttGeneration++;
+  }
+
+  /**
+   * Whether the late end of the open of `generation` may close the driver: it is the current
+   * attempt, or no newer open started or opened since it was given up.
+   */
+  private _isOwnLateOpen(generation: number): boolean {
+    return (
+      generation === this._mqttGeneration ||
+      (this._mqttOpening === undefined && this._mqttOpenedAt === undefined)
+    );
+  }
+
   /** `MQTT_EAGER` and `MQTT_LISTENERS`, once the config is loaded. */
   private _areaSettings(): MqttConfig | undefined {
     return config.isLoaded ? config.get(MqttConfig) : undefined;
@@ -949,7 +994,8 @@ export abstract class MqttBase<
     }
     const limitMs = Math.min(...limits);
     if (await timeLimits.outlasts(disconnecting, limitMs)) {
-      controller.abort();
+      controller.abort(new MqttTimeoutError({ mqtt: this.name, op: 'close', timeoutMs: limitMs }));
+      void disconnecting.catch(() => undefined);
       log.warn(
         'an MQTT connection did not close within callTimeoutMs or the shutdown budget; the close is given up',
         {
