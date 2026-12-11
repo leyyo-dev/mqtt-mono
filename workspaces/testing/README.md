@@ -61,5 +61,5 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/mqtt/testing`.
 
 Types:
 
-- `MqttSuiteFactory`: opens a connection; `prefix` is the first segment of every topic of the run, made of the process id and the time the suite starts, so runs on one server at the same time keep to topics of their own.
+- `MqttSuiteFactory`: opens a connection; `prefix` is the first segment of every topic of the run, made of the process id, the time the suite starts and the count of suites started in this process (`t<pid>x<ms>n<count>`), so runs on one server at the same time, and two suites started in the same millisecond, keep to topics of their own.
 - `MqttSuiteTarget`: a connected MQTT connection, with how to clean up afterwards.

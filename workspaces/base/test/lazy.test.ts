@@ -95,10 +95,11 @@ class SendOnlyMemory extends MqttMemory {
 }
 
 describe('connections opened on their first use', () => {
-  test('[mqtt-t199] a connection without subscribers stays closed at start, healthy, and opens on its first publish, once for concurrent ones', async () => {
+  test('[mqtt-t199] a connection without subscribers stays closed at start, healthy while optional, and opens on its first publish, once for concurrent ones; a required one is opened by its check', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
-    const main = RefusingMqtt.refusing().configure({ eager: false }).attach();
+    const main = RefusingMqtt.refusing().configure({ eager: false }).optional().attach();
+    const needed = MqttMemory.create('needed').configure({ eager: false }).attach();
     const host = new MqttHost();
     await host.connect();
     try {
@@ -124,6 +125,15 @@ describe('connections opened on their first use', () => {
       assert.equal(main.native.published.get('orders/o-1/created')?.length, 3);
       assert.equal(connections.find('mqtt', 'main')?.isIdle, false);
       await check.check(new AbortController().signal);
+      // A required connection left idle is opened by its check, so a broker that is down reads
+      // DOWN before the first call.
+      assert.equal(needed.isConnected, false);
+      // A ping resolves with nothing: the check holds.
+      assert.equal(
+        await infra.checks.get('mqtt-needed')?.check(new AbortController().signal),
+        undefined,
+      );
+      assert.equal(needed.isConnected, true);
     } finally {
       await host.close();
     }
@@ -195,7 +205,10 @@ describe('connections opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     const lines = logger.$testCapture();
-    const held = MqttMemory.create('events').configure({ listeners: false, eager: false }).attach();
+    const held = MqttMemory.create('events')
+      .configure({ listeners: false, eager: false })
+      .optional()
+      .attach();
     const heldHost = new MqttHost();
     await heldHost.connect();
     try {

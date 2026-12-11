@@ -10,7 +10,14 @@ export interface MqttSuiteTarget {
   readonly dispose?: () => Promise<void>;
 }
 
-/** Opens an MQTT connection; `prefix` is `t<pid>x<ms>`, so suites of other processes or test runs get topics of their own. */
+/** The suites set up in this process, so two set up in one millisecond still differ. */
+let suiteCount = 0;
+
+/**
+ * Opens an MQTT connection; `prefix` is `t<pid>x<ms>n<count>` (the count of suites in this
+ * process), so suites of other processes, of other test runs or set up in the same millisecond get
+ * topics of their own.
+ */
 export type MqttSuiteFactory = (prefix: string) => Promise<MqttSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
@@ -30,8 +37,8 @@ function collect<D>(into: MqttMessage<D>[]): (message: MqttMessage<D>) => Promis
  * it checks that no header travels.
  */
 export function mqttSuite(_file: number, create: MqttSuiteFactory, waitMs = 5000): void {
-  // The first segment of every topic of the run, unique per run.
-  const domain = `t${String(process.pid)}x${String(Date.now())}`;
+  // The first segment of every topic of the suite, unique per suite.
+  const domain = `t${String(process.pid)}x${String(Date.now())}n${String(++suiteCount)}`;
   const topic = (name: string): string => `${domain}/${name}`;
   let target: MqttSuiteTarget | undefined;
   let mqtt: MqttBase;

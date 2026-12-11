@@ -682,8 +682,9 @@ shows `required: false`, and `usedBy` lists its `@MqttSubscriber` and `@MqttPubl
 through `healthChecks` of `@leyyo/core`, and `mqttMetrics` measures the messages through
 `metricFactory` of the core. `@leyyo/app-infra` plugs into these contracts when the application
 imports it, so the checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package
-never imports it (test-t26, test-t41 of the contract suite). A connection left for its first publish is `UP` with the details
-`{ connection: 'idle' }` until it opens. The check of an open connection fails when it is not
+never imports it (test-t26, test-t41 of the contract suite). An optional connection left for its first publish is `UP` with the
+details `{ connection: 'idle' }` until it opens; a required one (the default) is opened by its check,
+so a broker that is down reads `DOWN` before the first call. The check of an open connection fails when it is not
 connected, and otherwise asks the server a question within `callTimeoutMs` that changes nothing on
 it. Subscribers held back on the connection are listed in the details either way
 (`{ connection: 'idle', held: ['AuditSubscriber'] }`, `{ held: [...] }` once it is open); they never

@@ -214,7 +214,7 @@ describe('publishing', () => {
 describe('propagation', () => {
   test('[mqtt-t114] with isBaggageTrusted the propagated context fields reach the subscriber, in the baggage property', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Tenant', {
-      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true, maxLength: 64 },
     });
     const mqtt = await open(undefined, true);
     const seen: (string | undefined)[] = [];
@@ -237,7 +237,7 @@ describe('propagation', () => {
 
   test('[mqtt-t115] the baggage of a received message is ignored by default', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Device', {
-      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true, maxLength: 64 },
     });
     const mqtt = await open();
     const seen: (string | undefined)[] = [];
@@ -285,7 +285,7 @@ describe('propagation', () => {
 
   test('[mqtt-t117] without isBaggageTrusted, PROPAGATION_TRUSTED_KINDS decides for the mqtt kind; event does not count', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.mqtt.Kind', {
-      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true, maxLength: 64 },
     });
     const mqtt = await open();
     const seen: (string | undefined)[] = [];
