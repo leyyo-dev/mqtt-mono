@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.62 (2026-12-12)
+
+mqtt: subscribers subscribe in @OnServe, a persistent session opens there (common-1774)
+
 ## 2.0.61 (2026-12-11)
 
 mqtt: unique suite prefixes, bounded fields

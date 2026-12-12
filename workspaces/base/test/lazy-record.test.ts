@@ -19,6 +19,12 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { MqttHost, mqtts, MqttSubscriber, mqttSubscribers, OnTopic } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: MqttHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await mqttSubscribers.stop();
   connections.$testReset();
@@ -145,6 +151,7 @@ describe('a subscriber of @Lazy()', () => {
     const main = MqttMemory.create().configure({ eager: false }).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(main.isConnected, true);
       assert.equal(connections.find('mqtt', 'main')?.hasInbound, true);
@@ -185,6 +192,7 @@ describe('a subscriber of @Lazy()', () => {
     const main = MqttMemory.create().configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       await main.publish(`gateways${n}/g-1/status`, { data: 'x' });
       await main.drain();
@@ -212,7 +220,7 @@ describe('a subscriber of @Lazy()', () => {
     await catalog.resolve(loaded.fqn);
     MqttMemory.create().configure({}).attach();
     const again = new MqttHost();
-    await again.connect();
+    await startHost(again);
     try {
       const filters = mqttSubscribers.list().flatMap((s) => s.filters);
       assert.equal(
@@ -237,7 +245,7 @@ describe('a subscriber of @Lazy()', () => {
     });
     MqttMemory.create().configure({}).attach();
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.mqtt.duplicate-subscriber',
     );
     assert.equal(twice.loads, 0);
@@ -257,6 +265,9 @@ describe('a subscriber of @Lazy()', () => {
       load: () => Promise.resolve(),
     });
     MqttMemory.create().configure({}).attach();
-    assert.equal(await testTool.rejectionCodeOf(new MqttHost().connect()), 'leyyo.mqtt.no-filters');
+    assert.equal(
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
+      'leyyo.mqtt.no-filters',
+    );
   });
 });

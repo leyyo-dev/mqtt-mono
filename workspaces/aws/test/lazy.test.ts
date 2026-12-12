@@ -41,6 +41,7 @@ describe('the entries of the AWS driver', () => {
     assert.equal(mqtt.$leyyo.isListening(), false);
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     assert.equal(mqtt.isConnected, false);
     assert.equal(loaded.isLoaded, false);
     await host.close();

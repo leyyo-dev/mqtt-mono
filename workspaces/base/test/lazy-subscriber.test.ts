@@ -15,6 +15,12 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { MqttHost, mqtts, MqttSubscriber, mqttSubscribers, OnTopic } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: MqttHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await mqttSubscribers.stop();
   connections.$testReset();
@@ -114,6 +120,7 @@ describe('a lazy subscriber', () => {
     const main = MqttMemory.create().configure({ eager: false }).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       // An inbound user: the connection opened at start and a subscription per filter runs.
       assert.equal(main.isConnected, true);
@@ -158,6 +165,7 @@ describe('a lazy subscriber', () => {
     const main = MqttMemory.create().configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       const of = (filters: readonly string[]): (readonly string[])[] =>
         mqttSubscribers
@@ -215,7 +223,7 @@ describe('a lazy subscriber', () => {
     config.load({ sources: [testTool.source()] });
     MqttMemory.create().configure({}).attach();
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.mqtt.lazy-without-unit',
     );
     assert.equal(
@@ -268,6 +276,7 @@ describe('a lazy subscriber', () => {
     const main = MqttMemory.create().configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       // The classes loaded by earlier tests stay in the registry and mount as decorated ones; the
       // early class is mounted once, as the lazy subscriber it is declared as.
@@ -320,7 +329,7 @@ describe('a lazy subscriber', () => {
     mqttSubscribers.lazy(declaring.fqn, { filters: [...declaring.filters] });
     MqttMemory.create().configure({}).attach();
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.mqtt.lazy-declared-twice',
     );
   });

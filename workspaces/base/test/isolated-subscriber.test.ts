@@ -62,6 +62,7 @@ describe('a subscriber of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     const main = MqttMemory.create().configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       testMatch.same(
         mqttSubscribers.list().map((s) => s.filters),
@@ -103,6 +104,7 @@ describe('a subscriber of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     const main = MqttMemory.create().configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       await main.publish('isolated/d-2/telemetry', { data: 'missing' });
       await testTool.until(
@@ -127,6 +129,7 @@ describe('a subscriber of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     const main = MqttMemory.create().configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       await main.publish('isolated/d-3/telemetry', { data: 'wait' });
       await testTool.until(() => lines.some((l) => l.message === 'message waiting'), {

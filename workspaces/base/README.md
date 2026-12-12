@@ -41,8 +41,11 @@ npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-js
 MQTT client connections are data sources (the leyyo `dsr` rule). A driver package gives the
 connection (`MqttJs` of `@leyyo/mqtt-js`, `MqttAws` of `@leyyo/mqtt-aws`), each extending
 `MqttBase`; `MqttHost` reads the config of every attached connection at bootstrap, opens the
-connections a subscriber uses and the eager ones there, leaves any other for its first publish
-(see "When a connection opens"), and closes them at shutdown. At shutdown the connections close first, without unsubscribing: a persistent session (`clean:
+connections a subscriber uses and the eager ones there, subscribes the subscribers once every
+check of the start passed (`@OnServe`, so a start that fails never takes a message; a connection
+that keeps a persistent session for subscribers opens there too, since its server sends the queue
+at once), leaves any
+other for its first publish (see "When a connection opens"), and closes them at shutdown. At shutdown the connections close first, without unsubscribing: a persistent session (`clean:
 false`) keeps its subscriptions on the server, with the messages queued for them while the
 service is away (on MQTT 5 for its session expiry, which the driver sends: one day by default in
 `@leyyo/mqtt-js`). A message that comes while a connection closes, or whose handler the close
@@ -258,7 +261,7 @@ MqttJs.named('commands').configure({ url, listeners: false }); // its subscriber
 | Option      | Driver key                | Area key (wins)  | Default                                                             |
 | ----------- | ------------------------- | ---------------- | ------------------------------------------------------------------- |
 | `eager`     | `MQTT_{DRIVER}_EAGER`     | `MQTT_EAGER`     | off: opens at bootstrap only with a subscriber; on for `MqttMemory` |
-| `listeners` | `MQTT_{DRIVER}_LISTENERS` | `MQTT_LISTENERS` | on: subscribers subscribe at bootstrap                              |
+| `listeners` | `MQTT_{DRIVER}_LISTENERS` | `MQTT_LISTENERS` | on: subscribers subscribe once the start's checks passed            |
 
 The area keys are `MqttConfig` (FQN `MQTT_CONFIG`), read for every connection of the process; set,
 they win over the driver's key and `.configure(...)`. `MQTT_EAGER=true` opens every connection at

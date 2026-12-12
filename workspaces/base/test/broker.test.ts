@@ -77,6 +77,7 @@ describe('mqtt-broker area', () => {
     const host = new MqttHost();
     await brokerHost.start();
     await host.connect();
+    await host.serve();
     assert.notEqual(provider.get(MqttBrokerProvider).address, undefined);
     assert.equal(mqtt.isConnected, true);
     await host.close();

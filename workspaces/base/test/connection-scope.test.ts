@@ -17,6 +17,12 @@ import {
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: MqttHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await reset();
 });
@@ -107,6 +113,7 @@ describe('connection scope', () => {
     // The scope does not change when a connection opens (dsr.3.8): read at start, opened on use.
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     assert.equal(main.isConnected, true);
     assert.equal(given.isConnected, false);
     await given.publish('devices/telemetry', { data: 1 });
@@ -123,7 +130,7 @@ describe('connection scope', () => {
     ScopedMemory.scoped().configure(ScopedMemoryConfig).attach();
     config.load({ sources: [testTool.source({ MQTT_SCOPED_MEMORY_EAGER: 'false' })] });
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.mqtt.unsupported-scope',
     );
   });
@@ -136,6 +143,7 @@ describe('connection scope', () => {
     assert.equal(edge.connectionScope, 'request');
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     assert.equal(edge.isConnected, false);
     await edge.publish('devices/telemetry', { data: 1 });
     assert.equal(edge.isConnected, true);
@@ -158,14 +166,14 @@ describe('connection scope', () => {
     ScopedEdgeMemory.scopedEdge().configure(ScopedMemoryConfig).attach();
     config.load({ sources: [testTool.source({ MQTT_SCOPED_MEMORY_EAGER: 'true' })] });
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.mqtt.eager-request',
     );
     await reset();
     EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
     config.load({ sources: [testTool.source({ MQTT_EAGER: 'true' })] });
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.mqtt.eager-request',
     );
 
@@ -177,6 +185,7 @@ describe('connection scope', () => {
     const lazy = EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
     const lazyHost = new MqttHost();
     await lazyHost.connect();
+    await lazyHost.serve();
     assert.equal(lazy.isConnected, false);
     assert.equal(
       await testTool.rejectionCodeOf(
@@ -199,7 +208,7 @@ describe('connection scope', () => {
       }
     }
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.mqtt.request-inbound',
     );
     assert.equal(EdgeSubscriber.name, 'EdgeSubscriber');

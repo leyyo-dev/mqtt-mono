@@ -60,6 +60,7 @@ describe('an MQTT.js connection opened on its first use', () => {
     const lazy = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     assert.equal(library.isLoaded, false);
     assert.equal(lazy.isConnected, false);
     await lazy.connect();

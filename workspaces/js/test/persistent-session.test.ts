@@ -1,6 +1,6 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, connections, Input, Output, testResets } from '@leyyo/core';
+import { config, connections, Injectable, Input, OnVerify, Output, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   MqttHost,
@@ -79,6 +79,7 @@ async function messagesAfterRestart(server: Partial<MqttJsOptions> & { url: stri
   MqttJs.create('kept').configure(kept).attach();
   const first = new MqttHost();
   await first.connect();
+  await first.serve();
   await first.close();
   await restart();
   const sender = MqttJs.create('sender')
@@ -93,6 +94,7 @@ async function messagesAfterRestart(server: Partial<MqttJsOptions> & { url: stri
   MqttJs.create('kept').configure(kept).attach();
   const second = new MqttHost();
   await second.connect();
+  await second.serve();
   try {
     await testTool.until(() => got.length >= 3 || undefined, { timeoutMs: 3000 });
     return {
@@ -155,6 +157,68 @@ describe('a persistent session on mqtt.js', () => {
       );
     },
   );
+});
+
+describe('a start that fails its checks', () => {
+  test('[mqtt-t274] on aedes, a persistent session opens only after the checks: a failed start takes none of its queue', async () => {
+    @Injectable()
+    class FailingVerification {
+      // A check that takes a while, as one that asks another service does.
+      @OnVerify()
+      async verify(): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        throw new Error('injected verification failure');
+      }
+    }
+    const broker = AedesProvider.create().broker({ port: 0, host: '127.0.0.1' }).attach();
+    const { port } = await broker.listen();
+    const server = { url: `mqtt://127.0.0.1:${String(port)}`, protocolVersion: 4 as const };
+    const prefix = `pf${String(process.pid)}x${String(Date.now())}`;
+    const kept = {
+      ...server,
+      prefix,
+      clientId: `${prefix}-kept`,
+      clean: false,
+      sessionExpirySeconds: 60,
+    };
+    try {
+      MqttJs.create('kept').configure(kept).attach();
+      const first = new MqttHost();
+      await first.connect();
+      await first.serve();
+      await first.close();
+      await restart();
+      const sender = MqttJs.create('sender')
+        .configure({ ...server, prefix })
+        .attach();
+      await sender.connect();
+      await sender.publish('alerts/fire', { data: 1, qos: 1 });
+      await sender.close();
+      await restart();
+      // The start fails at its checks: the session is not opened, so its queue stays on the server.
+      MqttJs.create('kept').configure(kept).attach();
+      await assert.rejects(
+        testTool.lifecycle([MqttHost, KeptSubscriber, FailingVerification]).start(),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      testMatch.same(got, []);
+      await mqtts.get('kept').close();
+      await restart();
+      // The next start that passes takes it.
+      MqttJs.create('kept').configure(kept).attach();
+      const next = new MqttHost();
+      await next.connect();
+      await next.serve();
+      try {
+        await testTool.until(() => got.length >= 1 || undefined, { timeoutMs: 3000 });
+        testMatch.same(got, [['fire', 1]]);
+      } finally {
+        await next.close();
+      }
+    } finally {
+      await broker.close();
+    }
+  });
 });
 
 describe('subscription identifiers on a persistent session', () => {

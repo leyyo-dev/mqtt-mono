@@ -5,6 +5,12 @@ import { stereotypes } from '@leyyo/core';
 import { mqtts, MqttHost } from '@leyyo/mqtt';
 import { MqttMemory, mqttTesting } from '@leyyo/mqtt/testing';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: MqttHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(() => {
   mqtts.$testReset();
 });
@@ -58,14 +64,14 @@ describe('setup', () => {
     const own = MqttMemory.create('owned').configure({}).$leyyo.build();
     assert.equal(own.name, 'owned');
     assert.equal(mqtts.find('owned'), undefined);
-    await assert.doesNotReject(new MqttHost().connect());
+    await assert.doesNotReject(startHost(new MqttHost()));
   });
 });
 
 describe('host', () => {
   test('[mqtt-t135] a setup left without attach() is attached at the bootstrap', async () => {
     MqttMemory.create('later').configure({});
-    await new MqttHost().connect();
+    await startHost(new MqttHost());
     assert.equal(mqtts.get('later').name, 'later');
   });
 });

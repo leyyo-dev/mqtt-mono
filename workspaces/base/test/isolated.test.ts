@@ -36,6 +36,7 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     await mqtt.connect();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     const received: MqttMessage[] = [];
     const subscription = await mqtt.subscribe({
       filters: 'devices/+/commands',
@@ -72,6 +73,7 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     await mqtt.connect();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     assert.equal(isolated.relay.has('leyyo.mqtt.clear-retained'), true);
     await mqtt.publish('settings/level', { data: 3, retain: true });
     assert.equal(mqtt.native.retained.has('settings/level'), true);
@@ -101,6 +103,7 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     await mqtt.connect();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     await mqtt.publish('settings/mode', { data: 'eco', retain: true });
     const received: MqttMessage[] = [];
     const subscription = await mqtt.subscribe({

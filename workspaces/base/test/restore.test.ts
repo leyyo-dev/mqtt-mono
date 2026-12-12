@@ -46,6 +46,7 @@ describe('subscribers of an optional connection that comes back', () => {
     const host = new MqttHost();
     try {
       await host.connect();
+      await host.serve();
       testMatch.same(mqttSubscribers.waiting('devices'), [TelemetrySubscriber.name]);
       const check = infra.checks.get('mqtt-devices');
       assert.ok(check !== undefined);

@@ -111,6 +111,7 @@ describe('sessions', () => {
     const mqtt = CountingMemory.createCounting('persistent').configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     testMatch.same(
       mqttSubscribers.list().map((s) => s.filters),
       [['devices/+/telemetry']],

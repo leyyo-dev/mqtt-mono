@@ -66,6 +66,7 @@ describe('health checks', () => {
     const infra = testTool.infra();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     assert.equal(mqttSubscribers.list().length, 0);
     const check = infra.checks.get('mqtt-devices');
     assert.equal(check?.critical, false);
@@ -110,6 +111,7 @@ describe('tasks of leyyo run', () => {
     try {
       const host = new MqttHost();
       await host.connect();
+      await host.serve();
       // No subscriber is mounted in a task, so nothing opens the connection at start.
       assert.equal(devices.isConnected, false);
       testMatch.same(declare.mock.calls, testMatch.someOf([['devices/{deviceId}/telemetry']]));
@@ -132,6 +134,7 @@ describe('what a failed call tells of the connection', () => {
     const devices = RefusingMqtt.refusing('devices').configure({}).optional().attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       devices.failSend = Object.assign(new Error('quota exceeded'), { code: 'quota' });
       const busy = await devices
@@ -164,6 +167,7 @@ describe('the time limit of a call, the health check and refused grants', () => 
       .attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       devices.sendGate = new Promise(() => undefined);
       const late = await devices
@@ -224,6 +228,7 @@ describe('the time limit of a call, the health check and refused grants', () => 
     const devices = RefusingMqtt.refusing('devices').configure({}).optional().attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       devices.failSend = Object.assign(new Error('not authorized'), { code: 'auth' });
       const refused = await devices

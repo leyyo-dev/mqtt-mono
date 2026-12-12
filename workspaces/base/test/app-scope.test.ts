@@ -1,7 +1,7 @@
 import { afterEach, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import type { AnyClass } from '@leyyo/core';
+import { Injectable, OnVerify, type AnyClass } from '@leyyo/core';
 import {
   MqttHost,
   MqttPublisher,
@@ -94,5 +94,23 @@ describe('handlers of the application', () => {
     await testTool.until(() => heard.length === 2);
     await testTool.settle(20);
     testMatch.same(heard, ['first', 'second']);
+  });
+
+  test('[mqtt-t273] a start that fails its checks never takes a message: the subscribers subscribe in @OnServe', async () => {
+    MqttMemory.create().configure({ eager: true }).attach();
+    let subscribedAtVerify = -1;
+    @Injectable()
+    class FailingVerification {
+      @OnVerify()
+      verify(): void {
+        subscribedAtVerify = mqttSubscribers.list().length;
+        throw new Error('injected verification failure');
+      }
+    }
+    await assert.rejects(
+      testTool.lifecycle([MqttHost, FirstSubscriber, FailingVerification]).start(),
+    );
+    assert.equal(subscribedAtVerify, 0);
+    testMatch.same(heard, []);
   });
 });

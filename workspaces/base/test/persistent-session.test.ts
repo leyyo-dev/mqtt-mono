@@ -114,6 +114,7 @@ describe('a persistent session', () => {
     );
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     await mqtt.drain();
     // The acknowledgement follows the handler by a few microtasks.
     await new Promise((resolve) => setImmediate(resolve));
@@ -132,6 +133,7 @@ describe('a persistent session', () => {
     const mqtt = SessionMqtt.session('session').configure({ hasProperties: false }).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     await mqtt.lose();
     mqtt.queued.push(
       { topic: 'devices/d-1/telemetry', data: 4 },
@@ -160,6 +162,7 @@ describe('a persistent session', () => {
     mqtt.failOpen = new MqttUnavailableError({ mqtt: 'session', op: 'connect' });
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     assert.equal(mqttSubscribers.list().length, 0);
     mqtt.queued.push(
       { topic: 'devices/d-1/telemetry', data: 7 },

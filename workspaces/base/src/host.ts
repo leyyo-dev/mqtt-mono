@@ -9,6 +9,7 @@ import {
   Injectable,
   lazyRef,
   OnBootstrap,
+  OnServe,
   OnShutdown,
   provider,
   tasks,
@@ -58,12 +59,19 @@ export class MqttBrokerHost {
 export class MqttHost {
   /** Removes the main thread's side of the relay of isolated workers. */
   private _unserve: (() => void) | undefined;
+  /**
+   * The connections left closed at bootstrap for `serve`: a persistent session with subscribers,
+   * whose server sends its queue as soon as it opens (common-1774).
+   */
+  private _deferred: ConnectionSpec[] = [];
 
   /**
    * Reads the config of every attached connection (a wrong config stops the start, opened or not),
    * prepares the subscribers, opens the connections a subscriber uses and the eager ones
    * (`.configure({ eager: true })`, `MQTT_<DRIVER>_EAGER`, `MQTT_EAGER`), registers their health
-   * checks, declares the publishers, then subscribes the subscribers. Any other connection opens on
+   * checks and declares the publishers; the subscribers subscribe in `serve`, and a connection
+   * that keeps a persistent session for subscribers opens there (its server sends the queue at
+   * once). Any other connection opens on
    * its first publish (its driver loads its library then), and its health check is `UP` until then.
    * A required connection that fails stops the start; an optional one (`.optional()`) is tried
    * again in the background, and its subscribers subscribe once it is back (the restore of its
@@ -75,7 +83,7 @@ export class MqttHost {
    * connection, mounts no subscriber, and its publishes go to the main thread.
    * @throws {DeveloperError} `leyyo.mqtt.eager-request` for `MQTT_EAGER=true` on a connection of
    * the request scope, and the checks of `mqttSubscribers.prepare` (`leyyo.mqtt.request-inbound`),
-   * `mqttPublishers.declare` and `mqttSubscribers.mount`.
+   * and `mqttPublishers.declare`.
    */
   @OnBootstrap({ after: [MqttBrokerHost] })
   async connect(): Promise<void> {
@@ -98,11 +106,34 @@ export class MqttHost {
     if (!tasks.isTask) {
       mqttSubscribers.prepare({ container });
     }
-    await Promise.all(specs.map((s) => connections.start(s)));
+    // A persistent session sends its queue as soon as it opens, to the handlers registered by
+    // `prepare`: such a connection with subscribers opens in `serve`, once the checks passed.
+    this._deferred = tasks.isTask
+      ? []
+      : specs.filter(
+          (s) =>
+            mqtts.get(s.name).$leyyo.isPersistent() &&
+            connections.find('mqtt', s.name)?.hasInbound === true,
+        );
+    await Promise.all(
+      specs.filter((s) => !this._deferred.includes(s)).map((s) => connections.start(s)),
+    );
     this._registerChecks();
     mqttPublishers.declare(container);
-    if (!tasks.isTask) {
-      await mqttSubscribers.mount({ container });
+  }
+
+  /**
+   * Subscribes the subscribers once every check of the start passed (common-1774), so a start that
+   * fails never takes a message. A subscriber that cannot subscribe still fails the start.
+   * @throws {DeveloperError} the checks of `mqttSubscribers.mount`.
+   */
+  @OnServe()
+  async serve(): Promise<void> {
+    if (!mqttRelay.isActive && !tasks.isTask) {
+      const deferred = this._deferred;
+      this._deferred = [];
+      await Promise.all(deferred.map((s) => connections.start(s)));
+      await mqttSubscribers.mount({ container: containerOf(this) });
     }
   }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.38 (2026-12-12)
+
+mqtt: subscribers subscribe in @OnServe, a persistent session opens there (common-1774)
+
 ## 2.0.37 (2026-12-10)
 
 mqtt: no 120 s fallback, ignore a late open of an abandoned connection, MqttTimeoutError

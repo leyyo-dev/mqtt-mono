@@ -254,7 +254,7 @@ export interface MqttSubscriberPool {
    * start, and `mount` subscribes it. The subscribers of a connection whose listeners are off
    * (`listeners: false`, `MQTT_<DRIVER>_LISTENERS=off`, `MQTT_LISTENERS=off`) are held back
    * instead, logged once at `info`, until `start`; such a connection may not keep a persistent
-   * session (`clean: false`). `MqttHost` calls it at bootstrap.
+   * session (`clean: false`). `MqttHost` calls it once the start's checks passed (`@OnServe`).
    * @throws {DeveloperError} `leyyo.mqtt.persistent-held-back` for held-back subscribers on a
    * connection with a persistent session, `leyyo.mqtt.duplicate-filter`, `leyyo.mqtt.not-found`,
    * `leyyo.core.connections.inbound-on-outbound` for a subscriber of an outbound driver, and the

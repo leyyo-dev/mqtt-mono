@@ -30,6 +30,12 @@ import {
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
 import { FlakyMqtt, RefusingMqtt } from './fixtures/flaky.ts';
 
+/** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
+async function startHost(host: MqttHost): Promise<void> {
+  await host.connect();
+  await host.serve();
+}
+
 afterEach(async () => {
   await reset();
 });
@@ -102,6 +108,7 @@ describe('connections opened on their first use', () => {
     const needed = MqttMemory.create('needed').configure({ eager: false }).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(main.isConnected, false);
       assert.equal(connections.find('mqtt', 'main')?.isIdle, true);
@@ -142,7 +149,7 @@ describe('connections opened on their first use', () => {
   test('[mqtt-t200] a wrong config still stops the start of a connection that would open later; a subscriber on a driver that only publishes is a developer error; the embedded broker is inbound', async () => {
     config.load({ sources: [testTool.source({ MQTT_LAZY_MEMORY_MAX_PENDING: 'many' })] });
     const lazy = LazyMemory.createLazy().configure(LazyMemoryConfig).attach();
-    await assert.rejects(new MqttHost().connect(), ConfigLoadError);
+    await assert.rejects(startHost(new MqttHost()), ConfigLoadError);
     assert.equal(lazy.isConnected, false);
     await reset();
     config.load({ sources: [testTool.source()] });
@@ -161,7 +168,7 @@ describe('connections opened on their first use', () => {
     assert.equal(events.direction, 'outbound');
     assert.equal(MqttMemory.create('other').configure({}).attach().direction, 'mixed');
     assert.equal(
-      await testTool.rejectionCodeOf(new MqttHost().connect()),
+      await testTool.rejectionCodeOf(startHost(new MqttHost())),
       'leyyo.core.connections.inbound-on-outbound',
     );
     assert.equal(events.isConnected, false);
@@ -177,6 +184,7 @@ describe('connections opened on their first use', () => {
     const lazy = MqttMemory.create('lazy').configure({ eager: false }).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     testMatch.same([events.isConnected, eager.isConnected, lazy.isConnected], [true, true, false]);
     assert.equal(mqttSubscribers.list().length, 1);
     assert.equal(connections.find('mqtt', 'events')?.hasInbound, true);
@@ -211,6 +219,7 @@ describe('connections opened on their first use', () => {
       .attach();
     const heldHost = new MqttHost();
     await heldHost.connect();
+    await heldHost.serve();
     try {
       assert.equal(held.isConnected, false);
       assert.equal(mqttSubscribers.list().length, 0);
@@ -248,6 +257,7 @@ describe('connections opened on their first use', () => {
       .attach();
     const offHost = new MqttHost();
     await offHost.connect();
+    await offHost.serve();
     try {
       assert.equal(listening.isConnected, false);
       testMatch.same(mqttSubscribers.held('events'), ['AuditSubscriber']);
@@ -274,6 +284,7 @@ describe('connections opened on their first use', () => {
     const open = vi.spyOn(main, 'connect');
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(main.isConnected, false);
       main.failOpen = new Error('connection refused');
@@ -300,6 +311,7 @@ describe('connections opened on their first use', () => {
     const opens = vi.spyOn(audit, 'connect');
     const optionalHost = new MqttHost();
     await optionalHost.connect();
+    await optionalHost.serve();
     try {
       assert.equal(audit.isConnected, false);
       assert.equal(connections.find('mqtt', 'audit')?.isIdle, true);
@@ -331,6 +343,7 @@ describe('connections opened on their first use', () => {
     assert.equal(lazy.$leyyo.isEager(), false);
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(memory.isConnected, true);
       assert.equal(connections.find('mqtt', 'memory')?.isIdle, false);
@@ -353,6 +366,7 @@ describe('connections opened on their first use', () => {
     MqttMemory.create('events').configure({}).attach();
     const host = new MqttHost();
     await host.connect();
+    await host.serve();
     try {
       assert.equal(lazy.isConnected, false);
       assert.equal(
