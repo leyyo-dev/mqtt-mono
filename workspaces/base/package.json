@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt",
-  "version": "2.0.62",
+  "version": "2.0.63",
   "description": "The MQTT base of the Leyyo platform for Node.js: named connections, topics and filters, QoS, retained messages and shared subscriptions, the mqtt-broker area and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -61,12 +61,12 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.147",
+    "@leyyo/core": "^2.0.188",
     "@leyyo/util-retry": "^2.0.0"
   },
   "devDependencies": {
     "@leyyo/common-http": "^2.0.0",
-    "@leyyo/core": "^2.0.147",
+    "@leyyo/core": "^2.0.188",
     "@leyyo/http": "^2.0.0",
     "@leyyo/mqtt-testing": "*",
     "@leyyo/server": "^2.0.0",

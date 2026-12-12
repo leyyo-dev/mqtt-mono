@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.63 (2026-12-12)
+
+mqtt: @leyyo/core from 2.0.188 for OnServe
+
 ## 2.0.62 (2026-12-12)
 
 mqtt: subscribers subscribe in @OnServe, a persistent session opens there (common-1774)
