@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/mqtt-testing",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "description": "The shared tests of the mqtt packages of the Leyyo platform, on Vitest (mqttSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
     "mqtt",
     "testing",
     "stable",
+    "node-only",
     "typescript",
     "x-be-component",
     "x-mr-child"
