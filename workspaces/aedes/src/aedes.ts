@@ -34,6 +34,7 @@ const log = logger.named('leyyo.mqtt.AedesProvider');
  * 3.1 and 3.1.1; clients on MQTT 5 are refused. `native` is the Aedes instance. It listens on
  * `127.0.0.1` by default; another host needs `authenticate` (or `isAnonymousAllowed`). A packet
  * larger than `maxPacketBytes` (1 MiB by default) closes the client's connection before it is read.
+ * @see MQTT 3.1.1 / 5.0
  */
 export class AedesProvider extends MqttBrokerProvider<Aedes> {
   readonly native: Aedes;

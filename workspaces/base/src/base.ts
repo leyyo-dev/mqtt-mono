@@ -429,6 +429,7 @@ const LATE = Symbol('late');
  * subscribers whose filters match it, each in a context of its own, and tells the driver when to
  * acknowledge it. `N` is the type of `native`, `O` the options, `C` the config (`O` unless the
  * driver says otherwise).
+ * @see MQTT 3.1.1 / 5.0
  */
 export abstract class MqttBase<
   N = unknown,

@@ -102,6 +102,7 @@ function headersOf(packet: IPublishPacket): Record<string, string> {
  * or 2 publish once it is in the client's outgoing store (MQTT.js sends it again after a reconnect
  * until the server acknowledges it), a subscribe or unsubscribe once it is sent. A refusal that
  * comes later is logged as an error. Calls from anywhere else wait for the server as usual.
+ * @see MQTT 3.1.1 / 5.0
  */
 export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   private readonly _library: MqttJsNative;

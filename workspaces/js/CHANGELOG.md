@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.39 (2026-12-14)
+
+Name the external standards the code follows with @see tags (common-155)
+
 ## 2.0.38 (2026-12-12)
 
 mqtt: subscribers subscribe in @OnServe, a persistent session opens there (common-1774)

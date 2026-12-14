@@ -109,6 +109,7 @@ function bufferOf(payload: mqtt5.Payload | undefined): Buffer {
  * with any MQTT 5 server, too. The client reconnects on its own; after a reconnect into a new
  * session (clean, the default) the subscribers are subscribed again. A QoS 1 message is
  * acknowledged once its handlers ran. AWS IoT has no QoS 2.
+ * @see MQTT 3.1.1 / 5.0
  */
 export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAwsConf> {
   private readonly _library: MqttAwsNative;
