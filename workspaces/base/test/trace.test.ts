@@ -123,4 +123,31 @@ describe('trace of a message', () => {
     assert.ok(line !== undefined);
     testMatch.like(JSON.parse(line), { context: { kind: 'mqtt', traceId: TRACE_ID } });
   });
+
+  test("[mqtt-t275] the base's line of a failed message carries the trace of the message too", async () => {
+    const tracer = new FakeTracer();
+    tracing.use(tracer);
+    const printed: string[] = [];
+    const spies = (['log', 'warn', 'error'] as const).map((k) =>
+      vi.spyOn(console, k).mockImplementation((text: unknown) => {
+        printed.push(String(text));
+      }),
+    );
+    onTestFinished(() => {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+    });
+    const mqtt = MqttMemory.create().configure({}).attach();
+    await mqtt.connect();
+    await mqttSubscribers.mount({ subscribers: [MeterSubscriber] });
+    await mqtt.publish('meters/m7/reading', {
+      data: {},
+      headers: { traceparent: `00-${TRACE_ID}-${PARENT_ID}-01` },
+    });
+    const line = await testTool.until(() =>
+      printed.find((p) => p.includes('an MQTT message could not be handled')),
+    );
+    testMatch.like(JSON.parse(line), { context: { kind: 'event', traceId: TRACE_ID } });
+  });
 });

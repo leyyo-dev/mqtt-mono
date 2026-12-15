@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.65 (2026-12-15)
+
+The lines written after a handler carry the trace of the message (broker-347)
+
 ## 2.0.64 (2026-12-14)
 
 Name the external standards the code follows with @see tags (common-155)

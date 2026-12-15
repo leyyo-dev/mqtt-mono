@@ -2113,43 +2113,47 @@ export abstract class MqttBase<
     const { group } = running;
     const turn: Turn = { running };
     running.turn = turn;
+    // The message's context and a span under the trace it carries: `process` for the handler,
+    // `settle` for the line of its failure, so it carries the trace too (broker-347).
+    const inMessage = (name: string, work: () => Promise<void>): Promise<void> =>
+      asl.run(
+        'event',
+        () => {
+          messaging.setAll({
+            system: 'mqtt',
+            destination: filter,
+            ...(group === undefined ? {} : { group }),
+          });
+          callHandler.set('source', filter);
+          mqttCall.setAll({
+            topic,
+            qos: wire.qos,
+            isRetained: wire.isRetained,
+            isDuplicate: wire.isDuplicate,
+          });
+          // The publisher's trace context always; the fields it propagated (W3C baggage),
+          // through their rules, only when the publishers are trusted: devices could set any
+          // field. The connection's own setting wins, else the core decides for the `mqtt` kind
+          // of the handler's context (the fork below), never for `event`.
+          propagation.fromInbound(wire.headers, {
+            trusted: isBaggageTrusted ?? asl.fork('mqtt', () => propagation.isTrusted()),
+          });
+          // The handler runs in a context of kind `mqtt`, with the fields above: a message comes
+          // from outside the service (a device), so the core treats it as a caller and its writes
+          // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`
+          // contexts, so they are set in the `event` context around it.
+          // The span of the message continues the trace it carries (`traceparent`, an MQTT 5
+          // user property; an MQTT 3.1.1 message has none and starts a trace of its own): the
+          // handler's span is its child, and the lines written after the handler (its failure,
+          // `complete()` of its call-scoped instances) carry the trace (broker-329).
+          return this._traced(name, work);
+        },
+        correlationId === undefined ? {} : { correlationId },
+      );
     try {
       const handled = this._turns.run(turn, () =>
-        asl.run(
-          'event',
-          () => {
-            messaging.setAll({
-              system: 'mqtt',
-              destination: filter,
-              ...(group === undefined ? {} : { group }),
-            });
-            callHandler.set('source', filter);
-            mqttCall.setAll({
-              topic,
-              qos: wire.qos,
-              isRetained: wire.isRetained,
-              isDuplicate: wire.isDuplicate,
-            });
-            // The publisher's trace context always; the fields it propagated (W3C baggage),
-            // through their rules, only when the publishers are trusted: devices could set any
-            // field. The connection's own setting wins, else the core decides for the `mqtt` kind
-            // of the handler's context (the fork below), never for `event`.
-            propagation.fromInbound(wire.headers, {
-              trusted: isBaggageTrusted ?? asl.fork('mqtt', () => propagation.isTrusted()),
-            });
-            // The handler runs in a context of kind `mqtt`, with the fields above: a message comes
-            // from outside the service (a device), so the core treats it as a caller and its writes
-            // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`
-            // contexts, so they are set in the `event` context around it.
-            // The span of the message continues the trace it carries (`traceparent`, an MQTT 5
-            // user property; an MQTT 3.1.1 message has none and starts a trace of its own): the
-            // handler's span is its child, and the lines written after the handler (its failure,
-            // `complete()` of its call-scoped instances) carry the trace (broker-329).
-            return this._traced(`process ${filter}`, () =>
-              asl.fork('mqtt', () => running.handler(message, controller.signal)),
-            );
-          },
-          correlationId === undefined ? {} : { correlationId },
+        inMessage(`process ${filter}`, () =>
+          asl.fork('mqtt', () => running.handler(message, controller.signal)),
         ),
       );
       await this._timed(handled, timeoutMs, graceMs, controller, filter);
@@ -2160,7 +2164,10 @@ export abstract class MqttBase<
         return this._isClosing;
       }
       result = 'failed';
-      log.error('an MQTT message could not be handled', e, { driver: this.tech, filter });
+      await inMessage(`settle ${filter}`, () => {
+        log.error('an MQTT message could not be handled', e, { driver: this.tech, filter });
+        return Promise.resolve();
+      });
     } finally {
       stopping.signal.removeEventListener('abort', onStop);
       if (running.turn === turn) {

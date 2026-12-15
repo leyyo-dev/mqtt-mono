@@ -112,9 +112,11 @@ describe('a subscriber of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
         { timeoutMs: 20_000 },
       );
       const failed = lines.find((l) => l.message === 'an MQTT message could not be handled');
+      // Written in the message's context (broker-347), where the topic is masked: a value of it in
+      // the error's params is masked too.
       testMatch.like(failed?.error, {
         name: 'leyyo.core.NotFoundError',
-        params: { entity: 'device', id: 'isolated/d-2/telemetry' },
+        params: { entity: 'device', id: '[Redacted]' },
       });
       assert.ok(failed?.error?.stack?.includes('<isolated worker>'));
     } finally {
