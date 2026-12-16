@@ -6,6 +6,12 @@ import { testMatch } from '@leyyo/core/testing';
 import { logger, provider, stereotypes, testResets } from '@leyyo/core';
 import { MqttBrokerProvider } from '@leyyo/mqtt';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
+import { WebSocket } from 'ws';
+
+/** An MQTT 3.1.1 CONNECT with a clean session and the client id `ws`. */
+const CONNECT = Buffer.from([
+  0x10, 14, 0, 4, 0x4d, 0x51, 0x54, 0x54, 4, 2, 0, 60, 0, 2, 0x77, 0x73,
+]);
 
 afterEach(async () => {
   await testResets.$testRun();
@@ -32,6 +38,53 @@ describe('the Aedes broker', () => {
     assert.equal(broker.address, undefined);
     assert.equal(broker.native.closed, true);
     await assert.doesNotReject(broker.close());
+  });
+
+  test('[mqtt-t284] with wsPort it takes MQTT over WebSocket on a second port, and only the mqtt subprotocol', async () => {
+    const broker = AedesProvider.create().broker({ port: 0, wsPort: 0 }).attach();
+    assert.equal(broker.wsPort, 0);
+    const address = await broker.listen();
+    onTestFinished(() => broker.close());
+    assert.ok(address.wsPort !== undefined && address.wsPort > 0);
+    assert.notEqual(address.wsPort, address.port);
+    const url = `ws://${address.host}:${String(address.wsPort)}`;
+    const socket = new WebSocket(url, ['mqtt']);
+    await once(socket, 'open');
+    assert.equal(socket.protocol, 'mqtt');
+    // The broker writes a packet in parts, each a message of its own.
+    const answer: number[] = [];
+    const answered = new Promise<void>((resolve) => {
+      socket.on('message', (data: Buffer) => {
+        answer.push(...data);
+        if (answer.length >= 4) {
+          resolve();
+        }
+      });
+    });
+    socket.send(CONNECT);
+    await answered;
+    // CONNACK, accepted.
+    testMatch.same(answer, [0x20, 2, 0, 0]);
+    assert.equal(broker.native.connectedClients, 1);
+    // A client that names no MQTT subprotocol is closed.
+    const plain = new WebSocket(url);
+    const [code] = (await once(plain, 'close')) as [number];
+    assert.equal(code, 1002);
+    // Anything but an upgrade is answered 426.
+    assert.equal((await fetch(`http://${address.host}:${String(address.wsPort)}/`)).status, 426);
+    const closed = once(socket, 'close');
+    await broker.close();
+    await closed;
+    assert.equal(broker.address, undefined);
+  });
+
+  test('[mqtt-t285] a wsPort that is no port, or the port of the broker itself, is a developer error', () => {
+    for (const wsPort of [-1, 1.5, 70_000, 1883]) {
+      assert.throws(
+        () => AedesProvider.create().broker({ port: 1883, wsPort }).attach(),
+        testMatch.error({ code: 'leyyo.mqtt.invalid-options' }),
+      );
+    }
   });
 
   test('[mqtt-t264] a failed port bind closes Aedes and permits a retry', async () => {

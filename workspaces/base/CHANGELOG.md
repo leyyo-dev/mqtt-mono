@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.71 (2026-12-16)
+
+The Aedes broker takes MQTT over WebSocket on a port of its own: wsPort (mqtt-3)
+
 ## 2.0.70 (2026-12-16)
 
 Errors about a connection carry connection, driver and op (dsr.10.4)

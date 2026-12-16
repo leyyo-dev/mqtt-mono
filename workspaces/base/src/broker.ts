@@ -17,6 +17,8 @@ const DEFAULT_MAX_PACKET_BYTES = 1_048_576;
 export interface MqttBrokerAddress {
   readonly host: string;
   readonly port: number;
+  /** The port of MQTT over WebSocket, when the broker has one (`wsPort`). */
+  readonly wsPort?: number;
 }
 
 /** Leyyo options of every MQTT broker (`.broker(...)`). */
@@ -39,6 +41,13 @@ export interface MqttBrokerOptions {
    * the connection before it is buffered, also before the client is authenticated.
    */
   readonly maxPacketBytes?: number;
+  /**
+   * A second port for MQTT over WebSocket (`ws://host:wsPort`, the subprotocol `mqtt`), for
+   * browsers and devices behind proxies that pass only HTTP; no such port when left out, 0 picks a
+   * free one. It listens on the same `host`, with the same authentication and packet limit. TLS
+   * (`wss`) ends at the ingress in front of it.
+   */
+  readonly wsPort?: number;
 }
 
 /** Options an MQTT broker setup collects, by setup method. */
@@ -71,6 +80,8 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
 
   readonly area = 'mqtt-broker';
   readonly port: number;
+  /** The port of MQTT over WebSocket; none when the broker has no such listener. */
+  readonly wsPort: number | undefined;
   readonly host: string;
   /** Whether it may listen beyond loopback without authenticating its clients. */
   readonly isAnonymousAllowed: boolean;
@@ -97,6 +108,26 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
       );
     }
     this.port = port;
+    const wsPort = options.wsPort;
+    if (
+      wsPort !== undefined &&
+      (!Number.isInteger(wsPort) ||
+        wsPort < 0 ||
+        wsPort > 65535 ||
+        (wsPort !== 0 && wsPort === port))
+    ) {
+      throw new DeveloperError(
+        'leyyo.mqtt.invalid-options',
+        `The wsPort ${String(wsPort)} of the MQTT broker must be a whole number from 0 to 65535, other than its port`,
+        {
+          option: 'wsPort',
+          value: wsPort,
+          hint: 'MQTT over WebSocket listens on a port of its own, next to the TCP port; 0 lets the system pick a free one.',
+          fix: 'Pass another port: .broker({ port: 1883, wsPort: 8083 }), or { wsPort: 0 } for a free one in tests.',
+        },
+      );
+    }
+    this.wsPort = wsPort;
     this.host = options.host ?? '127.0.0.1';
     this.isAnonymousAllowed = options.isAnonymousAllowed ?? false;
     const maxPacketBytes = options.maxPacketBytes ?? DEFAULT_MAX_PACKET_BYTES;

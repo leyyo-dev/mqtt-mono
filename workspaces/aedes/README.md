@@ -41,7 +41,7 @@ Runtime: Node.js only (aedes).
 # @leyyo/mqtt-aedes
 
 The broker inside the process for the Leyyo MQTT: the provider of the `mqtt-broker` area, on Aedes,
-over TCP. Devices and other MQTT clients connect to it; Aedes speaks MQTT 3.1 and 3.1.1.
+over TCP and, on a second port, over WebSocket. Devices and other MQTT clients connect to it; Aedes speaks MQTT 3.1 and 3.1.1.
 
 ```bash
 npm install @leyyo/core @leyyo/util-retry @leyyo/mqtt @leyyo/mqtt-aedes
@@ -60,6 +60,12 @@ AedesProvider.create()
   (`leyyo.mqtt.unauthenticated-broker`): anyone who reaches the port could publish and subscribe.
   Only for local development, `.broker({ host: '0.0.0.0', isAnonymousAllowed: true })` lets
   anonymous clients in.
+- `.broker({ wsPort: 8083 })` adds MQTT over WebSocket on a port of its own
+  (`ws://host:8083`, the subprotocol `mqtt`), for browsers and for devices behind proxies that pass
+  only HTTP (mqtt-t284). It listens on the same host, with the same `authenticate` and the same
+  packet limit; a client that names no MQTT subprotocol is closed (1002), and a request that is no
+  upgrade is answered 426. `broker.address.wsPort` is the port once it listens (0 picks a free
+  one). It ends no TLS: `wss` is the ingress's, in front of it.
 - An error of the TCP server after the start (`EMFILE`, ...) is logged and the broker keeps
   running; client errors are logged without the client id, which names a device.
 - `MqttBrokerHost` of `@leyyo/mqtt` starts it at bootstrap and closes it at shutdown.

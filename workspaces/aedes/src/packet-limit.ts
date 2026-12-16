@@ -1,4 +1,3 @@
-import type { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
 
 /** Where the scan of the MQTT stream stands. */
@@ -13,7 +12,7 @@ type ScanState = 'header' | 'length' | 'body' | 'off';
  * socket as they are.
  */
 export class PacketLimitStream extends Duplex {
-  private readonly _socket: Socket;
+  private readonly _socket: Duplex;
   private readonly _maxBytes: number;
   private readonly _onTooLarge: (length: number) => void;
   private _state: ScanState = 'header';
@@ -28,11 +27,11 @@ export class PacketLimitStream extends Duplex {
 
   /**
    * Wraps `socket`.
-   * @param socket the client's socket.
+   * @param socket the client's socket, or the stream of its WebSocket.
    * @param maxBytes the largest remaining length taken.
    * @param onTooLarge called once with the remaining length of a packet over the limit.
    */
-  constructor(socket: Socket, maxBytes: number, onTooLarge: (length: number) => void) {
+  constructor(socket: Duplex, maxBytes: number, onTooLarge: (length: number) => void) {
     super();
     this._socket = socket;
     this._maxBytes = maxBytes;
