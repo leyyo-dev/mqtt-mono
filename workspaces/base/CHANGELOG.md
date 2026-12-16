@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.67 (2026-12-16)
+
+MqttHost starts its connections with connections.startAll (llm-12)
+
 ## 2.0.66 (2026-12-16)
 
 Test the relay's order, raw data and trace in a worker (broker-356)

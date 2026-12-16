@@ -115,9 +115,7 @@ export class MqttHost {
             mqtts.get(s.name).$leyyo.isPersistent() &&
             connections.find('mqtt', s.name)?.hasInbound === true,
         );
-    await Promise.all(
-      specs.filter((s) => !this._deferred.includes(s)).map((s) => connections.start(s)),
-    );
+    await connections.startAll(specs.filter((s) => !this._deferred.includes(s)));
     this._registerChecks();
     mqttPublishers.declare(container);
   }
@@ -132,7 +130,7 @@ export class MqttHost {
     if (!mqttRelay.isActive && !tasks.isTask) {
       const deferred = this._deferred;
       this._deferred = [];
-      await Promise.all(deferred.map((s) => connections.start(s)));
+      await connections.startAll(deferred);
       await mqttSubscribers.mount({ container: containerOf(this) });
     }
   }
