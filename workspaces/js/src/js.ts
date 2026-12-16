@@ -267,6 +267,9 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
             isRetained: packet.retain,
             isDuplicate: packet.dup,
             headers: headersOf(packet),
+            ...(packet.properties?.contentType === undefined
+              ? {}
+              : { contentType: packet.properties.contentType }),
             ...this._idsOf(packet),
           }),
         )

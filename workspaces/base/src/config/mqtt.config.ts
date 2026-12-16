@@ -1,4 +1,5 @@
 import { Config, Field } from '@leyyo/core';
+import type { CloudEventsMode } from '../cloud-events-mode.ts';
 
 /** The FQN of `MqttConfig`. */
 export const MQTT_CONFIG = 'leyyo.mqtt.MqttConfig';
@@ -24,4 +25,10 @@ export class MqttConfig {
    */
   @Field('boolean | undefined')
   listeners: boolean | undefined;
+  /**
+   * `MQTT_CLOUD_EVENTS`: how every connection writes its messages as CloudEvents (`off`, `binary`,
+   * `structured`); wins over a connection's own `cloudEvents`. A subscriber reads every mode.
+   */
+  @Field('leyyo.mqtt.CloudEventsMode | undefined')
+  cloudEvents: CloudEventsMode | undefined;
 }

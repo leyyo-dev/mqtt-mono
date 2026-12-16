@@ -161,6 +161,8 @@ export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
       isRetained,
       isDuplicate: false,
       headers: message.headers,
+      // MQTT 3.1.1 carries no content type.
+      ...(this.hasProperties ? { contentType: message.contentType } : {}),
       // As MQTT 5: one copy naming every subscription it matched.
       ...(this.hasProperties ? { subscriptionIds: ids } : {}),
     };

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.40 (2026-12-16)
+
+CloudEvents 1.0 on MQTT: binary (user properties) and structured, read in both (mqtt-281)
+
 ## 2.0.39 (2026-12-14)
 
 Name the external standards the code follows with @see tags (common-155)

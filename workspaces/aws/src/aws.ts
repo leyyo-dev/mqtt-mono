@@ -223,6 +223,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         headers: Object.fromEntries(
           (message.userProperties ?? []).map((p) => [p.name.toLowerCase(), p.value]),
         ),
+        ...(message.contentType === undefined ? {} : { contentType: message.contentType }),
         ...(message.subscriptionIdentifiers === undefined
           ? {}
           : { subscriptionIds: message.subscriptionIdentifiers }),

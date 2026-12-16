@@ -1,6 +1,11 @@
 {
+  "leyyo.mqtt.CloudEventsMode": "2.0.0",
+  "leyyo.mqtt.CloudEventsMode#binary": "2.0.0",
+  "leyyo.mqtt.CloudEventsMode#off": "2.0.0",
+  "leyyo.mqtt.CloudEventsMode#structured": "2.0.0",
   "leyyo.mqtt.MqttAuthenticationError": "2.0.0",
   "leyyo.mqtt.MqttConfig": "2.0.0",
+  "leyyo.mqtt.MqttConfig.cloudEvents": "2.0.0",
   "leyyo.mqtt.MqttConfig.eager": "2.0.0",
   "leyyo.mqtt.MqttConfig.listeners": "2.0.0",
   "leyyo.mqtt.MqttConnectionScope": "2.0.0",

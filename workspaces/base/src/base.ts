@@ -21,11 +21,13 @@ import {
   type MessagingTarget,
   propagation,
   sourceHookTool,
+  systemInfo,
   sourceSettings,
   type SourceSettings,
   timeLimits,
   tracing,
 } from '@leyyo/core';
+import { randomUUID } from 'node:crypto';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import type { MqttAuthenticationError } from './errors/mqtt-authentication.error.ts';
 import type { MqttQuotaError } from './errors/mqtt-quota.error.ts';
@@ -37,6 +39,7 @@ import { mqttHooks, type MqttHook } from './hooks.ts';
 import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
+import type { CloudEventsMode } from './cloud-events-mode.ts';
 import { mqttRelay } from './relay.ts';
 import { mqttTopic } from './topic.ts';
 
@@ -68,6 +71,14 @@ export interface MqttOptions {
    * (none by default). The trace context is read either way.
    */
   readonly isBaggageTrusted?: boolean | undefined;
+  /**
+   * How the connection writes its messages as CloudEvents 1.0 (MQTT binding): `off` (the default),
+   * `binary` (the attributes as MQTT 5 user properties, without a prefix) or `structured` (the
+   * event as the payload, `application/cloudevents+json`). `MQTT_CLOUD_EVENTS` wins over it. A
+   * subscriber reads every mode; on MQTT 3.1.1, which carries no content type, it takes a payload
+   * as a structured event only while the connection writes `structured`.
+   */
+  readonly cloudEvents?: CloudEventsMode | undefined;
   /**
    * How long a handler may take with one message, in milliseconds: 1 to 3 600 000, 60 000 by
    * default; a subscriber may give its own. A handler that takes longer is logged as failed with
@@ -215,6 +226,11 @@ export interface MqttPublishInput<D = unknown> {
    * the policy's target when the topic was given by its policy).
    */
   readonly template?: MessagingTarget;
+  /**
+   * The `type` of the message as a CloudEvent, when the connection writes CloudEvents
+   * (`cloudEvents`): the FQN of the event; the template (else the topic) when missing.
+   */
+  readonly type?: string;
 }
 
 /** A received message. */
@@ -309,6 +325,8 @@ export interface MqttWireIncoming {
   readonly isDuplicate: boolean;
   /** User properties, names in lower case; empty without MQTT 5. */
   readonly headers: Readonly<Record<string, string>>;
+  /** The content type of the payload (MQTT 5), when the sender gave one. */
+  readonly contentType?: string;
   /**
    * The subscription identifiers the server gave the message (MQTT 5); it goes to those
    * subscriptions only. Without them, or when one names no subscription whose filter matches (an
@@ -332,6 +350,20 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
 ]);
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+
+/** The content type of a CloudEvent in structured mode. */
+const STRUCTURED_TYPE = 'application/cloudevents+json';
+
+/** The attributes of a CloudEvent a connection writes, as user properties in binary mode. */
+const CE_ATTRIBUTES: readonly string[] = Object.freeze([
+  'specversion',
+  'id',
+  'source',
+  'type',
+  'time',
+  'datacontenttype',
+  'dataversion',
+]);
 
 const CONTENT_TYPES: Readonly<Record<MqttFormat, string>> = {
   json: 'application/json',
@@ -1118,7 +1150,7 @@ export abstract class MqttBase<
     if (typeof reported === 'object') {
       messagingPolicyTool.warnUsed('mqtt', reported, 'writer');
     }
-    const message = this._wire(input);
+    const message = this._wire(input, target === DIRECT_TOPIC ? name : target);
     await this._run('publish', () => this.send(this._wirePrefix() + name, message));
     mqttMetrics.published(this.name, target);
     this._writerOf(target, reported)();
@@ -1932,10 +1964,15 @@ export abstract class MqttBase<
     return id;
   }
 
-  private _wire<D>(input: MqttPublishInput<D>): MqttWireOutgoing {
+  private _wire<D>(input: MqttPublishInput<D>, type: string): MqttWireOutgoing {
     const own = input.headers ?? {};
+    const mode = this._cloudEventsMode();
     for (const name of Object.keys(own)) {
-      if (RESERVED_HEADERS.includes(name.toLowerCase())) {
+      const lower = name.toLowerCase();
+      if (
+        RESERVED_HEADERS.includes(lower) ||
+        (mode === 'binary' && CE_ATTRIBUTES.includes(lower))
+      ) {
         throw new DeveloperError(
           'leyyo.mqtt.reserved-header',
           `MQTT ${this.name} writes the header ${name} itself`,
@@ -1981,11 +2018,100 @@ export abstract class MqttBase<
       // The context fields marked `propagate`, in the W3C `baggage` property, after own entries.
       propagation.toHeaders(headers);
     }
+    const base = { qos: input.qos ?? 1, retain: input.retain ?? false };
+    if (mode === 'off') {
+      return {
+        ...base,
+        payload: this._payload(input.data, format),
+        contentType: CONTENT_TYPES[format],
+        headers,
+      };
+    }
+    const attributes: Record<string, string> = {
+      specversion: '1.0',
+      id: randomUUID(),
+      source: `/${systemInfo.serviceName ?? 'service'}`,
+      type: input.type ?? type,
+      time: new Date().toISOString(),
+      datacontenttype: CONTENT_TYPES[format],
+      dataversion: String(dataVersion),
+    };
+    if (mode === 'binary') {
+      if (!this.hasProperties) {
+        throw new DeveloperError(
+          'leyyo.mqtt.no-properties',
+          `MQTT ${this.name} has no user properties (MQTT 5) for binary CloudEvents`,
+          {
+            mqtt: this.name,
+            hint: 'Binary CloudEvents carry their attributes as MQTT 5 user properties; MQTT 3.1.1 has only the structured mode.',
+            fix: "Write structured events on MQTT 3.1.1 (cloudEvents: 'structured', MQTT_CLOUD_EVENTS=structured), or connect with MQTT 5.",
+          },
+        );
+      }
+      Object.assign(headers, attributes);
+      delete headers['datacontenttype'];
+      return {
+        ...base,
+        payload: this._payload(input.data, format),
+        contentType: CONTENT_TYPES[format],
+        headers,
+      };
+    }
+    const data =
+      format === 'binary'
+        ? { data_base64: this._payload(input.data, format).toString('base64') }
+        : { data: format === 'text' ? String(input.data) : input.data };
     return {
-      payload: this._payload(input.data, format),
-      qos: input.qos ?? 1,
-      retain: input.retain ?? false,
-      contentType: CONTENT_TYPES[format],
+      ...base,
+      payload: Buffer.from(JSON.stringify({ ...attributes, ...data })),
+      contentType: STRUCTURED_TYPE,
+      headers,
+    };
+  }
+
+  /** The CloudEvents mode: `MQTT_CLOUD_EVENTS`, the connection's own, else `off`. */
+  private _cloudEventsMode(): CloudEventsMode {
+    return this._areaSettings()?.cloudEvents ?? this.resolved().cloudEvents ?? 'off';
+  }
+
+  /**
+   * The data, the version and the headers of a received message: Leyyo's own, a binary CloudEvent
+   * (its `dataversion` when `data-version` is missing), or a structured one, whose attributes are
+   * added to the headers.
+   * @throws {SyntaxError} for a payload that is not what its format says.
+   */
+  private _decode(
+    wire: MqttWireIncoming,
+    format: MqttFormat,
+  ): { data: unknown; version: string | undefined; headers: Readonly<Record<string, string>> } {
+    const isStructured =
+      wire.contentType === undefined
+        ? !this.hasProperties && this._cloudEventsMode() === 'structured'
+        : wire.contentType.toLowerCase().startsWith(STRUCTURED_TYPE);
+    if (!isStructured) {
+      return {
+        data: this._read(wire.payload, format),
+        version: wire.headers['data-version'] ?? wire.headers['dataversion'],
+        headers: wire.headers,
+      };
+    }
+    const event: unknown = JSON.parse(Buffer.from(wire.payload).toString('utf8'));
+    const fields =
+      typeof event === 'object' && event !== null ? (event as Record<string, unknown>) : {};
+    const headers: Record<string, string> = { ...wire.headers };
+    for (const [name, value] of Object.entries(fields)) {
+      if (name !== 'data' && name !== 'data_base64' && typeof value === 'string') {
+        headers[name] = value;
+      }
+    }
+    const encoded = fields['data_base64'];
+    const version = fields['dataversion'];
+    return {
+      data:
+        typeof encoded === 'string'
+          ? this._read(Buffer.from(encoded, 'base64'), format)
+          : fields['data'],
+      version: wire.headers['data-version'] ?? (typeof version === 'string' ? version : undefined),
       headers,
     };
   }
@@ -2055,7 +2181,19 @@ export abstract class MqttBase<
       });
       return false;
     }
-    const version = wire.headers['data-version'];
+    let decoded: ReturnType<MqttBase['_decode']>;
+    try {
+      decoded = this._decode(wire, running.format);
+    } catch (e) {
+      log.error('an MQTT payload could not be read', e, {
+        driver: this.tech,
+        filter,
+        format: running.format,
+      });
+      mqttMetrics.received(this.name, filter, 'invalid');
+      return false;
+    }
+    const version = decoded.version;
     const dataVersion = version === undefined ? 1 : Number(version);
     if (
       version !== undefined &&
@@ -2071,27 +2209,16 @@ export abstract class MqttBase<
       mqttMetrics.received(this.name, filter, 'invalid');
       return false;
     }
-    let message: MqttMessage;
-    try {
-      message = {
-        topic,
-        filter,
-        data: this._read(wire.payload, running.format),
-        dataVersion,
-        headers: wire.headers,
-        qos: wire.qos,
-        isRetained: wire.isRetained,
-        isDuplicate: wire.isDuplicate,
-      };
-    } catch (e) {
-      log.error('an MQTT payload could not be read', e, {
-        driver: this.tech,
-        filter,
-        format: running.format,
-      });
-      mqttMetrics.received(this.name, filter, 'invalid');
-      return false;
-    }
+    const message: MqttMessage = {
+      topic,
+      filter,
+      data: decoded.data,
+      dataVersion,
+      headers: decoded.headers,
+      qos: wire.qos,
+      isRetained: wire.isRetained,
+      isDuplicate: wire.isDuplicate,
+    };
     const startedAt = performance.now();
     let result: MqttReceiveResult = 'ok';
     const correlationId = correlation.fromEvent(wire.headers);

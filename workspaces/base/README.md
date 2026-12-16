@@ -252,6 +252,24 @@ export class DeviceReport {
   only what the worker attached. A connection attached in the worker opens nothing either: its
   `publish` and `clearRetained` are relayed the same way.
 
+## CloudEvents
+
+A connection writes its messages as CloudEvents 1.0 (CNCF, MQTT binding) with `cloudEvents` in
+`.configure(...)` or `MQTT_CLOUD_EVENTS` for every connection (it wins): `off` (the default),
+`binary` or `structured`.
+
+- `binary` (MQTT 5 only, `leyyo.mqtt.no-properties` on 3.1.1): the payload stays as its format
+  writes it; the attributes are user properties without a prefix: `specversion` `1.0`, `id` (a
+  UUID), `source` `/{service}`, `type` (the `type` of the publish, else the template, else the
+  topic), `time`, and the extension `dataversion`. Own headers of these names are refused.
+- `structured`: the payload is the event, `application/cloudevents+json`: the attributes,
+  `datacontenttype` of the format, and the data in `data` (`data_base64` for the `binary`
+  format). The only mode of MQTT 3.1.1.
+- A subscriber reads every mode, also events of devices and other producers: a structured event by
+  its content type (on MQTT 3.1.1, which carries none, while the connection writes `structured`),
+  its attributes added to the headers; the version is `data-version`, else `dataversion`, else 1.
+- The AsyncAPI document of `@leyyo/doc-asyncapi` writes the same with its `cloudEvents` option.
+
 ## When a connection opens
 
 A connection opens at bootstrap only when it is needed there: a subscriber uses it

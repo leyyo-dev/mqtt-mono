@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.69 (2026-12-16)
+
+CloudEvents 1.0 on MQTT: binary (user properties) and structured, read in both (mqtt-281)
+
 ## 2.0.68 (2026-12-16)
 
 MQTT connections named by a DI token or given as they are: mqtts.of, MqttRef (mqtt-8)
