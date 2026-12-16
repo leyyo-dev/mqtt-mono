@@ -40,7 +40,7 @@ export {
 export { DIRECT_TOPIC, mqttMetrics, type MqttMetrics, type MqttReceiveResult } from './metrics.ts';
 export { mqttCall, type MqttCallFields } from './mqtt-call.ctx.ts';
 export { MqttFormatItems, type MqttFormat } from './mqtt-format.ts';
-export { mqtts, type MqttPool } from './pool.ts';
+export { mqtts, type MqttPool, type MqttRef } from './pool.ts';
 export {
   MqttPublisher,
   mqttPublishers,

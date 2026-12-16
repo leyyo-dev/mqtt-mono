@@ -1,12 +1,15 @@
 import {
+  container as globalContainer,
   DeveloperError,
+  Token,
+  type Container,
   stereotypes,
   type HookTransport,
   type HookAddOptions,
   testResets,
   messagingCommandTool,
 } from '@leyyo/core';
-import { MQTT_DEFAULT_NAME, type MqttBase } from './base.ts';
+import { MQTT_DEFAULT_NAME, MqttBase } from './base.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
 import { mqttRelay } from './relay.ts';
 
@@ -23,6 +26,12 @@ if (!stereotypes.has('mqtt')) {
   });
 }
 
+/**
+ * An MQTT connection as code of other packages names it (`prv.6.3`): its name in the pool, a DI
+ * token whose value is the connection, or the connection itself (what `.attach()` returned).
+ */
+export type MqttRef = string | Token<MqttBase> | MqttBase;
+
 /** The MQTT connections of the process, by name. */
 export interface MqttPool {
   /**
@@ -34,6 +43,13 @@ export interface MqttPool {
   get(name?: string): MqttBase;
   /** The connection of the name, or `undefined`. */
   find(name?: string): MqttBase | undefined;
+  /**
+   * The connection `ref` names: by its name (`main` when left out, as `get`), by a DI token read
+   * from `container` (the global one by default), or the connection itself.
+   * @throws {DeveloperError} `leyyo.mqtt.not-found` for a name, `leyyo.mqtt.not-a-connection`
+   * for a token or an object that is no MQTT connection, and the errors of `container.get`.
+   */
+  of(ref?: MqttRef, container?: Container): MqttBase;
   /** Every connection, in the order they were attached. */
   list(): MqttBase[];
   /**
@@ -131,6 +147,26 @@ class MqttPoolImpl implements MqttPool {
 
   find(name = MQTT_DEFAULT_NAME): MqttBase | undefined {
     return this._connections.get(name);
+  }
+
+  of(ref?: MqttRef, container: Container = globalContainer): MqttBase {
+    if (ref === undefined || typeof ref === 'string') {
+      return this.get(ref);
+    }
+    const value: unknown = ref instanceof Token ? container.get(ref) : ref;
+    if (!(value instanceof MqttBase)) {
+      throw new DeveloperError(
+        'leyyo.mqtt.not-a-connection',
+        'The mqtt option names no MQTT connection of @leyyo/mqtt',
+        {
+          ...(ref instanceof Token ? { token: ref.toString() } : {}),
+          hint: 'The mqtt option takes the name of an attached connection, a DI token whose value is one, or the connection itself.',
+          fix: "Pass a connection: { mqtt: 'devices' } by its name, leave it out for main, or a token whose value is an MQTT connection (e.g. MqttJs.named('devices').configure(...).attach()).",
+        },
+      );
+    }
+    // `instanceof` gives the class's type parameters as `any`; callers need none of them.
+    return value as MqttBase;
   }
 
   list(): MqttBase[] {

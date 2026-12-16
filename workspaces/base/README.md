@@ -196,7 +196,12 @@ export class CommandPublisher {
 }
 ```
 
-Without `mqtt`, a subscriber or publisher uses the connection `main`.
+Without `mqtt`, a subscriber or publisher uses the connection `main`. `mqtt` takes the name of an
+attached connection, a DI token whose value is one (`token<MqttBase>('devices')`, read from the
+container of the application), or the connection itself (what `.attach()` returned); every form
+is resolved at start, and one that names no MQTT connection stops it (`leyyo.mqtt.not-found`,
+`leyyo.mqtt.not-a-connection`). Code of other packages resolves the same forms with
+`mqtts.of(ref, container)` (`MqttRef`).
 
 ### Publishers in an isolated worker
 

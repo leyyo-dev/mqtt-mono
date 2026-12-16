@@ -38,7 +38,7 @@ import type {
 } from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import type { MqttFormat } from './mqtt-format.ts';
-import { mqtts } from './pool.ts';
+import { mqtts, type MqttRef } from './pool.ts';
 import { mqttTopic } from './topic.ts';
 import { FQN } from './namespace.ts';
 
@@ -110,7 +110,7 @@ const MESSAGE_INVOKER = 'leyyo.mqtt.message';
 /** Options of `@MqttSubscriber`; they hold for every topic of the class. */
 export interface MqttSubscriberOptions {
   /** The MQTT connection it listens on; `main` when left out. */
-  readonly mqtt?: string;
+  readonly mqtt?: MqttRef;
 }
 
 /** Options of `@OnTopic`. */
@@ -606,7 +606,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
    */
   private _compile(cls: AnyClass, compile: CompileOptions): PreparedSubscriber {
     const options = this._classOptions(cls) ?? {};
-    const mqtt = mqtts.get(options.mqtt);
+    const mqtt = mqtts.of(options.mqtt, compile.container);
     const methods = this._compileMethods(cls, compile);
     return {
       name: cls.name,
@@ -630,8 +630,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   private _prepareLazy(fqn: string, declared: LazySubscriber): PreparedSubscriber {
     const { host } = declared;
     const { mqtt: name, filters, ...rest } = declared.options;
-    const mqtt = mqtts.get(name);
     const container = declared.compile.container;
+    const mqtt = mqtts.of(name, container);
     const handler = async (message: MqttMessage, signal: AbortSignal): Promise<void> => {
       if (declared.isolated !== undefined) {
         await this._runIsolated(declared.isolated, message, signal);

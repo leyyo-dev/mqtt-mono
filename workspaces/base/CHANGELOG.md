@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.68 (2026-12-16)
+
+MQTT connections named by a DI token or given as they are: mqtts.of, MqttRef (mqtt-8)
+
 ## 2.0.67 (2026-12-16)
 
 MqttHost starts its connections with connections.startAll (llm-12)

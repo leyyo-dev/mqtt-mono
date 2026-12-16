@@ -18,15 +18,18 @@ import {
 } from '@leyyo/core';
 import type { MqttPublishInput, MqttQos } from './base.ts';
 import type { MqttFormat } from './mqtt-format.ts';
-import { mqtts } from './pool.ts';
+import { mqtts, type MqttRef } from './pool.ts';
 import { mqttRelay } from './relay.ts';
 import { mqttTopic } from './topic.ts';
 import { FQN } from './namespace.ts';
 
 /** Options of `@MqttPublisher`. */
 export interface MqttPublisherOptions {
-  /** The MQTT connection it publishes to; `main` when left out. */
-  readonly mqtt?: string;
+  /**
+   * The MQTT connection it publishes to: its name, a DI token or the connection (`prv.6.3`);
+   * `main` when left out.
+   */
+  readonly mqtt?: MqttRef;
 }
 
 /** Options of `@PublishTopic`. */
@@ -152,7 +155,7 @@ class MqttPublisherPoolImpl implements MqttPublisherPool {
   declare(container: Container = globalContainer): void {
     for (const cls of container.classesBy(publisherDef)) {
       const [host] = registry.decoratorsOf(cls, { def: publisherDef });
-      const mqtt = mqtts.get((host?.options as MqttPublisherOptions | undefined)?.mqtt);
+      const mqtt = mqtts.of((host?.options as MqttPublisherOptions | undefined)?.mqtt, container);
       // The class publishes to the connection (`usedBy` of /infra/ready).
       connections.find('mqtt', mqtt.name)?.use(cls.name);
       for (const entry of registry.decoratorsOf(cls, { def: publishTopicDef })) {
@@ -230,10 +233,16 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
         };
         // An isolated worker has no connection of its own: the main thread publishes (common-1463).
         if (mqttRelay.isActive) {
-          await mqttRelay.publish(options.mqtt, filled, input);
+          // The worker names the connection; a token or an object of it is read there.
+          const ref = options.mqtt;
+          await mqttRelay.publish(
+            ref === undefined || typeof ref === 'string' ? ref : mqtts.of(ref).name,
+            filled,
+            input,
+          );
           return;
         }
-        await mqtts.get(options.mqtt).publish(filled, input);
+        await mqtts.of(options.mqtt).publish(filled, input);
       },
       writable: true,
       configurable: true,
