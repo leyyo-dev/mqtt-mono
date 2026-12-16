@@ -222,10 +222,13 @@ export class DeviceReport {
   thread makes them on the connection the publisher or the connection names (`main` without one);
   `MqttHost` registers both sides at bootstrap and removes them at shutdown.
 - It publishes in the context of the worker's call: the message carries the worker's correlation
-  id and propagated fields as user properties. The properties, the metrics and the topic policy
+  id and propagated fields as user properties, and with a tracer its trace: the relayed publish
+  runs in a span `relay leyyo.mqtt.publish` of the worker's trace, so its `traceparent` continues
+  it (mqtt-t278; `@leyyo/core` 2.0.248 or later). The properties, the metrics and the topic policy
   are the main thread's, as for its own publishes.
-- `json` data crosses as the JSON the connection would send; `text` and `binary` data as it is.
-  The publishes of one worker leave in the order it made them.
+- `json` data crosses as the JSON the connection would send; `text` and `binary` data as it is
+  (mqtt-t277). The publishes of one worker leave in the order it made them, also when it starts
+  them at once without awaiting each (mqtt-t276).
 - The worker's call waits for the main thread and fails with its error, revived as its class
   (a reserved header is `leyyo.mqtt.reserved-header`, a filter given to `clearRetained`
   `leyyo.mqtt.invalid-topic`, as on the main thread). Its stack ends with

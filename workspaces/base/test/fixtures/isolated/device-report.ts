@@ -1,4 +1,5 @@
-import { asl, Fqn, Isolated } from '@leyyo/core';
+import { asl, Fqn, Isolated, tracing } from '@leyyo/core';
+import { FakeTracer } from '../fake-tracer.ts';
 import {
   MqttPublisher,
   mqtts,
@@ -55,6 +56,36 @@ export class DeviceReport {
     await main.publish(`devices/${deviceId}/commands`, { data: { command: 'reboot' } });
     await main.clearRetained(retained);
     return mqtts.find() !== undefined;
+  }
+
+  /** Starts `count` publishes at once, without awaiting one before the next. */
+  async publishAtOnce(count: number): Promise<void> {
+    const publisher = new CommandPublisher();
+    await Promise.all(
+      Array.from({ length: count }, (_, index) =>
+        publisher.send({ command: 'reboot' }, { params: { deviceId: `d-${String(index)}` } }),
+      ),
+    );
+  }
+
+  /** Publishes a `text` and a `binary` payload through `mqtts.get()`. */
+  async publishRaw(text: string, bytes: number[]): Promise<void> {
+    const main = mqtts.get();
+    await main.publish('devices/d-text/commands', { data: text, format: 'text' });
+    await main.publish('devices/d-bin/commands', {
+      data: Uint8Array.from(bytes),
+      format: 'binary',
+    });
+  }
+
+  /** Publishes in a span of a trace of its own, as `@leyyo/app-otel` would in the worker. */
+  async publishTraced(traceId: string): Promise<void> {
+    const tracer = new FakeTracer(traceId);
+    tracing.use(tracer);
+    const span = tracer.start('report', 'internal', undefined);
+    await span.within(() =>
+      new CommandPublisher().send({ command: 'reboot' }, { params: { deviceId: 'd-t' } }),
+    );
   }
 
   /** Calls a member of `mqtts.get()` that is not relayed. */

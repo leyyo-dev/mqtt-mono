@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.66 (2026-12-16)
+
+Test the relay's order, raw data and trace in a worker (broker-356)
+
 ## 2.0.65 (2026-12-15)
 
 The lines written after a handler carry the trace of the message (broker-347)
