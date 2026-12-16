@@ -18,6 +18,7 @@ export { MqttQuotaError } from './errors/mqtt-quota.error.ts';
 export { MqttTimeoutError } from './errors/mqtt-timeout.error.ts';
 export { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 export { MqttBrokerHost, MqttHost } from './host.ts';
+export { SubscriberStatusItems, type SubscriberStatus } from './subscriber-status.ts';
 export type { MqttHook } from './hooks.ts';
 export {
   MQTT_DEFAULT_NAME,
@@ -32,6 +33,7 @@ export {
   type MqttQos,
   type MqttRegistration,
   type MqttSubscribeOptions,
+  type MqttSubscriberState,
   type MqttSubscription,
   type MqttWireFilter,
   type MqttWireIncoming,

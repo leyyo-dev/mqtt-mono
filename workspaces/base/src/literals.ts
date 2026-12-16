@@ -5,7 +5,9 @@ import { CloudEventsModeItems } from './cloud-events-mode.ts';
 import { MqttConnectionScopeItems } from './mqtt-connection-scope.ts';
 import { FQN } from './namespace.ts';
 import { MqttFormatItems } from './mqtt-format.ts';
+import { SubscriberStatusItems } from './subscriber-status.ts';
 
 defineLiteral(CloudEventsModeItems, FQN.of('CloudEventsMode'));
 defineLiteral(MqttConnectionScopeItems, FQN.of('MqttConnectionScope'));
 defineLiteral(MqttFormatItems, FQN.of('MqttFormat'));
+defineLiteral(SubscriberStatusItems, FQN.of('SubscriberStatus'));

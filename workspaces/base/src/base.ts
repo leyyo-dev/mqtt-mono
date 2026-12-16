@@ -41,6 +41,7 @@ import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import type { CloudEventsMode } from './cloud-events-mode.ts';
 import { mqttRelay } from './relay.ts';
+import type { SubscriberStatus } from './subscriber-status.ts';
 import { mqttTopic } from './topic.ts';
 
 /** A `data-version` header: a positive integer without leading zeros. */
@@ -373,6 +374,17 @@ const CONTENT_TYPES: Readonly<Record<MqttFormat, string>> = {
 
 const log = logger.named('leyyo.mqtt.MqttBase');
 
+/** How a subscriber of the pod is doing: an entry of `MqttBase.subscribers()`. */
+export interface MqttSubscriberState {
+  /** Its filters, as given (without the shared group and the prefix). */
+  readonly filters: readonly string[];
+  /** Its shared group, when it has one. */
+  readonly group?: string;
+  readonly status: SubscriberStatus;
+  /** The messages its handler runs now: 0 or 1, as it handles them one after the other. */
+  readonly handling: number;
+}
+
 interface Running {
   /**
    * The subscription identifier of MQTT 5, unique on the connection: derived from its wire filters
@@ -403,6 +415,13 @@ interface Running {
   turn: Turn | undefined;
   /** Ends the tries in the background after a resume that failed (`_retryResume`). */
   resuming?: AbortController | undefined;
+  /** Whether its subscribe is under way (at subscribe or on a resume). */
+  isStarting: boolean;
+  /**
+   * Whether the server refused it when a new session subscribed every subscriber again
+   * (`resubscribe`): it takes nothing until a try in the background gets it subscribed.
+   */
+  isLost: boolean;
   /**
    * Aborted when it stops or its connection closes (not from its own handler): the signals of its
    * handlers abort with `MqttUnavailableError` (`op: 'stop'`), the one running and those after.
@@ -1065,6 +1084,29 @@ export abstract class MqttBase<
   }
 
   /**
+   * The subscribers of this pod on the connection and how they are doing, for its health check. A
+   * subscriber is alive while it takes messages, whether or not its handler runs; one paused by
+   * the hub is not down. MQTT keeps no backlog a client can read, so nothing waiting is read.
+   */
+  subscribers(): readonly MqttSubscriberState[] {
+    const stateOf = (running: Running, status: SubscriberStatus): MqttSubscriberState => ({
+      filters: running.filters,
+      ...(running.group === undefined ? {} : { group: running.group }),
+      status,
+      handling: running.turn === undefined ? 0 : 1,
+    });
+    return [
+      ...[...this._running].map((r) =>
+        stateOf(r, r.isStarting ? 'starting' : r.isLost ? 'down' : 'running'),
+      ),
+      // Paused with no pause holding it: its resume failed and is tried again in the background.
+      ...[...this._paused].map((r) =>
+        stateOf(r, this._pauseOf(r) === undefined ? 'down' : 'paused'),
+      ),
+    ];
+  }
+
+  /**
    * Runs one call of the driver within `callTimeoutMs` (`dsr.10.3`). Past it the call's `signal`
    * is aborted (for a library that takes one) and the call fails with `MqttTimeoutError`; what it
    * still answers later goes to `onLate`, and a late failure is dropped.
@@ -1334,6 +1376,8 @@ export abstract class MqttBase<
       isFullTold: false,
       held: [],
       turn: undefined,
+      isStarting: false,
+      isLost: false,
       stopping: new AbortController(),
     };
     // A pause of the hub that holds one of its filters: it starts paused, unknown to the server.
@@ -1380,11 +1424,16 @@ export abstract class MqttBase<
           // Paused (it subscribes on its resume), stopped or forgotten by a close.
           return;
         }
-        await this._run(
-          'subscribe',
-          () => this.subscribeWire(running.wire, running.id),
-          () => this._unsubscribeLate(running),
-        );
+        running.isStarting = true;
+        try {
+          await this._run(
+            'subscribe',
+            () => this.subscribeWire(running.wire, running.id),
+            () => this._unsubscribeLate(running),
+          );
+        } finally {
+          running.isStarting = false;
+        }
       },
       cancel: () => {
         this._running.delete(running);
@@ -1616,6 +1665,7 @@ export abstract class MqttBase<
     this._paused.delete(running);
     // Added before the server knows it: a retained message may come before the call returns.
     this._running.add(running);
+    running.isStarting = true;
     try {
       await this._run(
         'subscribe',
@@ -1630,7 +1680,10 @@ export abstract class MqttBase<
       return (
         e ?? new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'subscribe' })
       );
+    } finally {
+      running.isStarting = false;
     }
+    running.isLost = false;
     // What came while it paused goes first, in the order it came.
     for (const { topic, filter, wire } of running.held.splice(0)) {
       running.readers.get(filter)?.();
@@ -1714,12 +1767,14 @@ export abstract class MqttBase<
     for (const running of [...this._running]) {
       try {
         await this.bounded('subscribe', () => this.subscribeWire(running.wire, running.id));
+        running.isLost = false;
       } catch (e) {
         log.error('an MQTT subscriber could not be subscribed again', e, {
           mqtt: this.name,
           driver: this.tech,
           filters: running.filters,
         });
+        running.isLost = true;
         refused.push(running);
       }
     }
@@ -1751,6 +1806,7 @@ export abstract class MqttBase<
             () => this.subscribeWire(running.wire, running.id),
             () => this._unsubscribeLate(running),
           );
+          running.isLost = false;
         },
         {
           ...RESUBSCRIBE_RETRY,

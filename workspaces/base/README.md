@@ -231,6 +231,9 @@ export class DeviceReport {
   runs in a span `relay leyyo.mqtt.publish` of the worker's trace, so its `traceparent` continues
   it (mqtt-t278; `@leyyo/core` 2.0.248 or later). The properties, the metrics and the topic policy
   are the main thread's, as for its own publishes.
+- A relayed publish takes about 27 µs awaited one by one and about 25 µs each when many go at
+  once, against about 1.3 µs on the main thread (memory MQTT connection, 5000 a round; `bench/relay.bench.ts`, `npm run bench`; Apple M3 Max, Node.js 26.12.1, 2026-12-16;
+  the worker's start taken off).
 - `json` data crosses as the JSON the connection would send; `text` and `binary` data as it is
   (mqtt-t277). The publishes of one worker leave in the order it made them, also when it starts
   them at once without awaiting each (mqtt-t276).
@@ -730,6 +733,17 @@ reads the UNSUBACK only after the handler. Aedes (`@leyyo/mqtt-aedes`) is a brok
 process, not a connection: it has no check of its own, and the connections to it check it as
 above. A host probes a connection known to be down with `ping` while its client is connected,
 else with `connect`.
+
+Past the ping the check looks at the subscribers of the pod (`mqtt.subscribers()`) and lists them
+in its details: `filters`, `group` (when shared), `status` and `handling` (1 while its handler
+runs a message). A subscriber is alive while it takes messages, whether or not its handler runs.
+`status` is `running`, `starting` (its SUBSCRIBE is under way), `paused` (held by a pause of the
+hub, not a failure) or `down`: the server refused it when a new session subscribed every
+subscriber again and it is tried again in the background, or a resume was refused and is tried
+again in the background. A `down` subscriber makes the check `DOWN`; the check is not critical,
+so the service turns `DEGRADED` and keeps its traffic. MQTT keeps no backlog a client can read, so
+nothing waiting is read. A pod without subscribers reports the ping alone (mqtt-t286, mqtt-t287,
+mqtt-t288, mqtt-t289).
 
 | Metric                          | Labels                           |
 | ------------------------------- | -------------------------------- |

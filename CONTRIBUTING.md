@@ -169,7 +169,15 @@ to one of them is made in all four:
 - Health check (`inf.8.2`, `inf.3.4`): `ping` asks the server one cheap question (`sendPing`, here
   an UNSUBSCRIBE of a filter nobody has) that changes no state; a driver whose server has none only
   checks the connection, and the README says so. The host probes a connection known to be down
-  with `isConnected ? ping() : connect()`.
+  with `isConnected ? ping() : connect()`. Past the ping the check looks at the readers of the pod
+  (2026-11-26, broker and queue; 2026-12-16, pubsub and mqtt): a reader that should take messages
+  and does not (its loop ended by itself, a resume failed, its subscription was lost and not
+  restored) makes the check `DOWN` with the readers in its details, so the service turns
+  `DEGRADED`; a paused one is not down. What waits for a reader (the lag) is read only where the
+  driver asks it in one cheap call, at the check, and set on a gauge; never a failure of the
+  check. pubsub and mqtt check their readers without a lag: they have no backlog to read. Here
+  `MqttBase.subscribers()` lists them; a subscriber the server refused when a new session
+  subscribed every one again (`resubscribe`) is down until a try in the background subscribes it.
 - Pause and resume of readers: a reader is registered before it starts, so a pause or a close
   that comes while it starts reaches it; a resume that fails is logged, the reader stays paused
   and is tried again in the background with the waits of `@leyyo/util-retry` (1 s doubled up to
@@ -209,9 +217,11 @@ to one of them is made in all four:
   main thread publishes on its connection of the same name and answers the result or the error,
   revived by FQN. JSON data crosses as the JSON that would be sent. The host registers the main
   thread's side at bootstrap and removes it at shutdown; in a worker the host does nothing (no
-  connection, no listener, worker, subscriber or embedded broker). Measured 2026-11-28 (memory
-  broker, Node 26, Apple silicon): a relayed publish takes about 30 µs awaited one by one and about
-  13 µs when many go at once, against about 4 µs on the main thread.
+  connection, no listener, worker, subscriber or embedded broker). The cost is measured by
+  `workspaces/base/bench/relay.bench.ts` of each area (`npm run bench`, tst.3; Apple M3 Max, Node.js 26.12.1, 2026-12-16; the
+  worker's start taken off): a relayed call takes about 27 to 43 µs awaited one by one and about
+  22 to 30 µs when many go at once, against about 1.3 to 3.6 µs on the main thread; each base
+  README gives its area's numbers.
 - Connection scope (sql-22, 2026-11-28): `connectionScope` of the options (`{Area}ConnectionScope`,
   `process` or `request`), given in code only; `connectionScopes` of the driver says which it runs,
   and the base refuses another at attach (options in code) or at the config read

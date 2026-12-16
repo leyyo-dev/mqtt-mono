@@ -49,6 +49,11 @@ export class FlakyMqtt extends MqttMemory {
     return this.isDropped ? this._dropped('subscribe') : super.subscribeWire(filters, id);
   }
 
+  /** What a driver does after a reconnect into a new session: subscribes every subscriber again. */
+  newSession(): Promise<void> {
+    return this.resubscribe();
+  }
+
   private _dropped(op: string): Promise<never> {
     return Promise.reject(
       new MqttUnavailableError({ connection: this.name, driver: this.tech, op }),

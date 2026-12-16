@@ -20,5 +20,10 @@
   "leyyo.mqtt.MqttQuotaError": "2.0.0",
   "leyyo.mqtt.MqttSubscriptionRefusedError": "2.0.0",
   "leyyo.mqtt.MqttTimeoutError": "2.0.0",
-  "leyyo.mqtt.MqttUnavailableError": "2.0.0"
+  "leyyo.mqtt.MqttUnavailableError": "2.0.0",
+  "leyyo.mqtt.SubscriberStatus": "2.0.0",
+  "leyyo.mqtt.SubscriberStatus#down": "2.0.0",
+  "leyyo.mqtt.SubscriberStatus#paused": "2.0.0",
+  "leyyo.mqtt.SubscriberStatus#running": "2.0.0",
+  "leyyo.mqtt.SubscriberStatus#starting": "2.0.0"
 }

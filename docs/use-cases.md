@@ -340,6 +340,8 @@ get the messages; when every member is paused, they are lost.
 
 **mqtt-e188** mqtt-t138, mqtt-t141
 
+**mqtt-e290** mqtt-t286, mqtt-t287, mqtt-t288, mqtt-t289 — the check also tells whether the subscribers of the pod still take messages; one the server refused after a new session, or whose resume was refused, turns the service DEGRADED until a try in the background subscribes it; a paused one does not
+
 ## Topic policies and endpoint reports
 
 **Situation.** Many services and devices share one broker. Nobody knows who writes to
@@ -715,7 +717,7 @@ the worker.
 
 - A class moves into a worker without changing how it publishes.
 - One connection per pod, whatever runs in its workers.
-- About 30 µs a call, against the tens of milliseconds a worker costs anyway.
+- About 25 to 27 µs a call (`bench/relay.bench.ts` of the base), against the tens of milliseconds a worker costs anyway.
 
 **mqtt-u220** mqtt-t219
 

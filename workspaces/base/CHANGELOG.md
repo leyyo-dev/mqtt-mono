@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.72 (2026-12-16)
+
+Report subscribers at the health check and add the relay bench
+
 ## 2.0.71 (2026-12-16)
 
 The Aedes broker takes MQTT over WebSocket on a port of its own: wsPort (mqtt-3)

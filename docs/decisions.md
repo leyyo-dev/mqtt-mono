@@ -136,7 +136,7 @@ thread's connection of the same name through `isolated.relay` (`leyyo.mqtt.publi
 `MqttHost` opens nothing there, and `MqttBrokerHost` starts no broker inside the process, so two
 threads never bind one port; the worker publishes as it would on the main thread. A connection of
 its own in the worker would cost its start on every run, add a client to the server per worker
-alive, and make a second copy of the headers, metrics and policies; the relay costs about 30 µs a
+alive, and make a second copy of the headers, metrics and policies; the relay costs about 25 to 27 µs (`bench/relay.bench.ts` of the base, 2026-12-16) a
 publish against the tens of milliseconds a worker costs anyway. The data crosses as the JSON the
 connection would send, not as a structured clone, which would drop the methods of a class (a
 `toJSON`). The calls are made on the main thread in the order of the worker, in the context of its

@@ -1,7 +1,7 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
-import { logger, type HookSet } from '@leyyo/core';
+import { logger, messagingCommandTool, type HookSet } from '@leyyo/core';
 import {
   MqttHost,
   mqtts,
@@ -66,6 +66,8 @@ class RefusingMemory extends MqttMemory {
 
   /** How many of the next subscribes the server refuses. */
   refusals = 0;
+  /** When set, a subscribe waits for it. */
+  subscribeGate: Promise<void> | undefined;
   /** How many subscribes reached the server. */
   subscribes = 0;
 
@@ -77,13 +79,17 @@ class RefusingMemory extends MqttMemory {
     super(name, settings, hooks);
   }
 
-  protected override subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
+  protected override async subscribeWire(
+    filters: readonly MqttWireFilter[],
+    id: number,
+  ): Promise<void> {
+    await this.subscribeGate;
     this.subscribes++;
     if (this.refusals > 0) {
       this.refusals--;
-      return Promise.reject(new Error('not authorized'));
+      throw new Error('not authorized');
     }
-    return super.subscribeWire(filters, id);
+    await super.subscribeWire(filters, id);
   }
 
   /** What a driver does after a reconnect into a new session. */
@@ -235,6 +241,76 @@ describe('sessions', () => {
     await mqtt.publish('alerts/fire', { data: { id: 1 } });
     await mqtt.drain();
     testMatch.same(got, [{ id: 1 }]);
+    await subscription.stop();
+    await mqtt.close();
+  });
+
+  test('[mqtt-t286] a subscriber the server refused after a new session is down until a try in the background subscribes it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mqtt = RefusingMemory.createRefusing('lost').configure({}).attach();
+      await mqtt.connect();
+      const subscription = await mqtt.subscribe({
+        filters: 'alerts/fire',
+        handler: () => Promise.resolve(),
+      });
+      const status = (): string[] => mqtt.subscribers().map((s) => s.status);
+      testMatch.same(status(), ['running']);
+      const lines = logger.$testCapture();
+      mqtt.refusals = 2;
+      await mqtt.newSession();
+      testMatch.same(status(), ['down']);
+      await vi.advanceTimersByTimeAsync(10_000);
+      assert.equal(mqtt.refusals, 0);
+      testMatch.same(status(), ['running']);
+      assert.ok(lines.length > 0);
+      logger.$testReset();
+      await subscription.stop();
+      testMatch.same(status(), []);
+      await mqtt.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('[mqtt-t287] a subscriber is starting, then running; paused by the hub it is not down; a refused resume is down until it runs', async () => {
+    const mqtt = RefusingMemory.createRefusing('states').configure({}).attach();
+    await mqtt.connect();
+    const status = (): string[] => mqtt.subscribers().map((s) => s.status);
+    let open: () => void = () => undefined;
+    mqtt.subscribeGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const subscribing = mqtt.subscribe({
+      filters: 'alerts/smoke',
+      handler: () => Promise.resolve(),
+    });
+    await Promise.resolve();
+    testMatch.same(mqtt.subscribers(), [
+      { filters: ['alerts/smoke'], status: 'starting', handling: 0 },
+    ]);
+    open();
+    const subscription = await subscribing;
+    mqtt.subscribeGate = undefined;
+    testMatch.same(status(), ['running']);
+    // Through the hub's tool, which keeps the pause: a pause holds it.
+    await messagingCommandTool.$leyyo.pause('mqtt', { target: 'alerts/smoke' });
+    testMatch.same(status(), ['paused']);
+    // The resume and the first try in the background are refused.
+    mqtt.refusals = 2;
+    logger.$testCapture();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await messagingCommandTool.$leyyo.resume('mqtt', { target: 'alerts/smoke' });
+      // Paused with no pause holding it: it should take messages and does not.
+      testMatch.same(status(), ['down']);
+      await vi.advanceTimersByTimeAsync(5_000);
+      testMatch.same(status(), ['running']);
+    } finally {
+      vi.useRealTimers();
+      logger.$testReset();
+      messagingCommandTool.$testReset();
+    }
     await subscription.stop();
     await mqtt.close();
   });

@@ -312,6 +312,39 @@ export function mqttSuite(_file: number, create: MqttSuiteFactory, waitMs = 5000
     });
   });
 
+  describe(`subscribers of the pod`, () => {
+    test(`[mqtt-t289] a subscriber is listed running, with the message in hand, and is gone after its stop`, async () => {
+      const name = topic('reports/report-held');
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let begun = 0;
+      const sub = await mqtt.subscribe<number>({
+        filters: name,
+        handler: async () => {
+          begun++;
+          await held;
+        },
+      });
+      const mine = (): readonly { filters: readonly string[] }[] =>
+        mqtt.subscribers().filter((s) => s.filters.includes(name));
+      // Not awaited before the release: MQTT.js reads the PUBACK only after the handler ends.
+      let publishing: Promise<void> = Promise.resolve();
+      try {
+        testMatch.same(mine(), [{ filters: [name], status: 'running', handling: 0 }]);
+        publishing = mqtt.publish(name, { data: 1 });
+        await testTool.until(() => begun === 1, { timeoutMs: waitMs, intervalMs: 20 });
+        testMatch.same(mine(), [{ filters: [name], status: 'running', handling: 1 }]);
+      } finally {
+        release();
+        await publishing;
+        await sub.stop();
+      }
+      assert.equal(mine().length, 0);
+    });
+  });
+
   describe(`retained messages`, () => {
     test(`[mqtt-t65] a retained message reaches a later subscriber, until it is cleared`, async () => {
       const name = topic('settings/level');

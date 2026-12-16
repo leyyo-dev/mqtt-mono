@@ -341,3 +341,57 @@ describe('the time limit of a call, the health check and refused grants', () => 
     assert.ok(mqtt.closeSignals.at(-1) instanceof AbortSignal);
   });
 });
+
+describe('the subscribers in the health check', () => {
+  test('[mqtt-t288] the check lists the subscribers; one the server refused after a new session makes it DOWN', async () => {
+    mqttTesting.loadConfig();
+    const infra = testTool.infra();
+    // `devices`: the subscriber of an earlier test stays bound to it.
+    const devices = FlakyMqtt.flaky('devices').configure({}).attach();
+    const host = new MqttHost();
+    await host.connect();
+    await host.serve();
+    try {
+      const sub = await devices.subscribe({
+        filters: 'stocks/+/counted',
+        group: 'counters',
+        handler: () => Promise.resolve(),
+      });
+      const check = infra.checks.get('mqtt-devices');
+      assert.equal(check?.critical, false);
+      // The subscribers of the tests before run on this connection too; this one is looked at.
+      const read = async (): Promise<{ status: string; mine: unknown[] }> => {
+        const result = (await check.check(new AbortController().signal)) as {
+          status: string;
+          details: { subscribers: { filters: string[] }[] };
+        };
+        return {
+          status: result.status,
+          mine: result.details.subscribers.filter((s) => s.filters.includes('stocks/+/counted')),
+        };
+      };
+      testMatch.same(await read(), {
+        status: 'UP',
+        mine: [
+          { filters: ['stocks/+/counted'], group: 'counters', status: 'running', handling: 0 },
+        ],
+      });
+      devices.failSubscribe = new Error('not authorized');
+      logger.$testCapture();
+      await devices.newSession();
+      logger.$testReset();
+      testMatch.same(await read(), {
+        status: 'DOWN',
+        mine: [{ filters: ['stocks/+/counted'], group: 'counters', status: 'down', handling: 0 }],
+      });
+      // The next new session subscribes every subscriber, the others of the connection too.
+      devices.failSubscribe = undefined;
+      await devices.newSession();
+      testMatch.like(await read(), { status: 'UP', mine: [{ status: 'running' }] });
+      await sub.stop();
+      testMatch.like(await read(), { status: 'UP', mine: [] });
+    } finally {
+      await host.close();
+    }
+  });
+});
