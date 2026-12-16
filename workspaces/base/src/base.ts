@@ -640,8 +640,8 @@ export abstract class MqttBase<
       'leyyo.mqtt.unsupported-scope',
       `${driver} (${this.name}) does not run with the connection scope ${scope}`,
       {
-        mqtt: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         scope,
         scopes: [...this.connectionScopes],
         hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
@@ -664,8 +664,8 @@ export abstract class MqttBase<
       'leyyo.mqtt.request-inbound',
       `${driver} (${this.name}) opens a client per request, so subscribe cannot listen on it`,
       {
-        mqtt: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         call: 'subscribe',
         hint: 'A subscription holds its consumer open until it stops; a connection of the request scope closes its client with each request, so the consumer would close with it.',
         fix: `Subscribe on a connection of the process scope (leave connectionScope out of ${this.name}).`,
@@ -683,8 +683,8 @@ export abstract class MqttBase<
       'leyyo.mqtt.eager-request',
       `${driver} (${this.name}) opens a client per request, so it cannot open at start`,
       {
-        mqtt: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         source,
         hint: 'A connection of the request scope opens a client for each request and closes it with the request; at start there is no request, so eager has nothing to open.',
         fix:
@@ -816,7 +816,7 @@ export abstract class MqttBase<
    */
   async connect(): Promise<void> {
     if (this._isClosing || this._mqttOpenAbort?.signal.aborted) {
-      throw new MqttUnavailableError({ mqtt: this.name, op: 'connect' });
+      throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
     }
     if (this.isConnected) {
       return;
@@ -826,7 +826,7 @@ export abstract class MqttBase<
     const epoch = this._mqttEpoch;
     await this.bounded('connect', () => {
       if (epoch !== this._mqttEpoch || this._isClosing) {
-        throw new MqttUnavailableError({ mqtt: this.name, op: 'connect' });
+        throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
       }
       if (this._mqttOpening === undefined) {
         const controller = new AbortController();
@@ -858,7 +858,11 @@ export abstract class MqttBase<
       if (e instanceof BaseError) {
         throw e;
       }
-      throw MqttUnavailableError.from(e, { mqtt: this.name, op: 'connect' });
+      throw MqttUnavailableError.from(e, {
+        connection: this.name,
+        driver: this.tech,
+        op: 'connect',
+      });
     }
     if (epoch !== this._mqttEpoch) {
       if (this._isOwnLateOpen(generation)) {
@@ -869,7 +873,7 @@ export abstract class MqttBase<
           driver: this.tech,
         });
       }
-      throw new MqttUnavailableError({ mqtt: this.name, op: 'connect' });
+      throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
     }
     this._mqttOpenedAt = Date.now();
     sourceHookTool.opened(mqttHooks, {
@@ -905,7 +909,9 @@ export abstract class MqttBase<
     const deadline = timeoutMs === undefined ? undefined : Date.now() + Math.max(1, timeoutMs);
     this._mqttEpoch++;
     this._isClosing = true;
-    this._mqttOpenAbort?.abort(new MqttUnavailableError({ mqtt: this.name, op: 'connect' }));
+    this._mqttOpenAbort?.abort(
+      new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+    );
     this._abandonOpen();
     this._resubscribing?.abort();
     this._resubscribing = undefined;
@@ -1027,7 +1033,14 @@ export abstract class MqttBase<
     }
     const limitMs = Math.min(...limits);
     if (await timeLimits.outlasts(disconnecting, limitMs)) {
-      controller.abort(new MqttTimeoutError({ mqtt: this.name, op: 'close', timeoutMs: limitMs }));
+      controller.abort(
+        new MqttTimeoutError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'close',
+          timeoutMs: limitMs,
+        }),
+      );
       void disconnecting.catch(() => undefined);
       log.warn(
         'an MQTT connection did not close within callTimeoutMs or the shutdown budget; the close is given up',
@@ -1085,7 +1098,7 @@ export abstract class MqttBase<
     } finally {
       clearTimeout(timer);
     }
-    const error = new MqttTimeoutError({ mqtt: this.name, op, timeoutMs });
+    const error = new MqttTimeoutError({ connection: this.name, driver: this.tech, op, timeoutMs });
     controller.abort(error);
     running
       .then(
@@ -1233,7 +1246,8 @@ export abstract class MqttBase<
         'leyyo.mqtt.no-filters',
         `A subscriber of MQTT ${this.name} takes at least a filter`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'A subscription without a filter would receive nothing; the server refuses an empty SUBSCRIBE.',
           fix: "Pass one filter or more: mqtt.subscribe({ filters: 'devices/+/telemetry', handler }).",
         },
@@ -1251,7 +1265,8 @@ export abstract class MqttBase<
         'leyyo.mqtt.invalid-group',
         `The shared group "${group}" of MQTT ${this.name} must be kebab-case`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           group,
           hint: 'The group becomes a topic level ($share/<group>/...); kebab-case keeps it free of /, + and #.',
           fix: "Name the group in kebab-case: { group: 'telemetry-writer' }, or leave group out for a plain subscription.",
@@ -1265,7 +1280,8 @@ export abstract class MqttBase<
           'leyyo.mqtt.duplicate-filter',
           `A filter is subscribed twice on MQTT ${this.name}`,
           {
-            mqtt: this.name,
+            connection: this.name,
+            driver: this.tech,
             filter,
             hint: 'One filter has one subscriber per connection, or the server would deliver each message once for both.',
             fix: 'Subscribe the filter once and handle it in one place, or use another connection; several pods share it with { group }.',
@@ -1611,7 +1627,9 @@ export abstract class MqttBase<
       if (this._running.delete(running)) {
         this._paused.add(running);
       }
-      return e ?? new MqttUnavailableError({ mqtt: this.name, op: 'subscribe' });
+      return (
+        e ?? new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'subscribe' })
+      );
     }
     // What came while it paused goes first, in the order it came.
     for (const { topic, filter, wire } of running.held.splice(0)) {
@@ -1722,7 +1740,11 @@ export abstract class MqttBase<
             return;
           }
           if (!this.isConnected) {
-            throw new MqttUnavailableError({ mqtt: this.name, op: 'subscribe' });
+            throw new MqttUnavailableError({
+              connection: this.name,
+              driver: this.tech,
+              op: 'subscribe',
+            });
           }
           await this.bounded(
             'subscribe',
@@ -1760,7 +1782,9 @@ export abstract class MqttBase<
    * connection: that handler asked for it and ends by itself.
    */
   private _stopTurns(running: Running): void {
-    running.stopping.abort(new MqttUnavailableError({ mqtt: this.name, op: 'stop' }));
+    running.stopping.abort(
+      new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'stop' }),
+    );
   }
 
   /** Forgets the messages a paused subscriber kept, logged once when there were any. */
@@ -1811,7 +1835,7 @@ export abstract class MqttBase<
       return e;
     }
     const cls = (op === 'ping' ? undefined : this.errorClassOf?.(e)) ?? MqttUnavailableError;
-    return cls.from(e, { mqtt: this.name, op });
+    return cls.from(e, { connection: this.name, driver: this.tech, op });
   }
 
   /**
@@ -1890,7 +1914,8 @@ export abstract class MqttBase<
           'leyyo.mqtt.invalid-options',
           `${option} of MQTT ${this.name} is an integer from ${String(least)} to ${String(most)}`,
           {
-            mqtt: this.name,
+            connection: this.name,
+            driver: this.tech,
             option,
             value,
             hint: 'handlerGraceMs and callTimeoutMs are whole milliseconds, maxPending a count; the limits keep a call or a backlog from growing without end.',
@@ -1905,7 +1930,8 @@ export abstract class MqttBase<
         'leyyo.mqtt.invalid-prefix',
         `The topic prefix "${prefix}" of MQTT ${this.name} must be kebab-case`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           prefix,
           hint: 'The prefix becomes the first topic level of every topic and filter; kebab-case keeps it one segment without + or #.',
           fix: "Set a kebab-case prefix: configure({ ..., prefix: 'prod' }) or MQTT_JS_PREFIX=prod, or leave it out.",
@@ -1930,7 +1956,8 @@ export abstract class MqttBase<
         'leyyo.mqtt.invalid-handler-timeout',
         `handlerTimeoutMs of MQTT ${this.name} is an integer from 1 to ${String(MAX_HANDLER_TIMEOUT_MS)}`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           value,
           hint: 'A handler holds the acknowledgement of its message, and MQTT.js reads the next packet only after it; the limit keeps a hung handler from stalling the connection.',
           fix: 'Give handlerTimeoutMs as whole milliseconds from 1 to 3600000, e.g. configure({ ..., handlerTimeoutMs: 30000 }) (MQTT_JS_HANDLER_TIMEOUT_MS=30000) or subscribe({ ..., handlerTimeoutMs: 30000 }); leave it out for 60000.',
@@ -1977,7 +2004,8 @@ export abstract class MqttBase<
           'leyyo.mqtt.reserved-header',
           `MQTT ${this.name} writes the header ${name} itself`,
           {
-            mqtt: this.name,
+            connection: this.name,
+            driver: this.tech,
             header: name,
             hint: 'correlation-id, data-version and content-type are written by the connection, so an own value would be lost or clash.',
             fix: 'Remove the header from headers; set the version with { dataVersion } and the format with { format }.',
@@ -1990,7 +2018,8 @@ export abstract class MqttBase<
         'leyyo.mqtt.no-properties',
         `MQTT ${this.name} has no user properties (MQTT 5) for headers`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           headers: Object.keys(own),
           hint: 'Headers travel as MQTT 5 user properties; MQTT 3.1.1 has no place for them.',
           fix: 'Leave headers out, or connect with MQTT 5: protocolVersion: 5 (MQTT_JS_PROTOCOL_VERSION=5, the default).',
@@ -2003,7 +2032,8 @@ export abstract class MqttBase<
         'leyyo.mqtt.invalid-data-version',
         `The data version ${String(dataVersion)} on MQTT ${this.name} must be a positive integer`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           dataVersion,
           hint: 'Subscribers pick the shape of a payload by its data version; it starts at 1 and grows with each breaking change.',
           fix: 'Pass a whole number from 1: publish(topic, { data, dataVersion: 2 }), or leave it out for 1.',
@@ -2042,7 +2072,8 @@ export abstract class MqttBase<
           'leyyo.mqtt.no-properties',
           `MQTT ${this.name} has no user properties (MQTT 5) for binary CloudEvents`,
           {
-            mqtt: this.name,
+            connection: this.name,
+            driver: this.tech,
             hint: 'Binary CloudEvents carry their attributes as MQTT 5 user properties; MQTT 3.1.1 has only the structured mode.',
             fix: "Write structured events on MQTT 3.1.1 (cloudEvents: 'structured', MQTT_CLOUD_EVENTS=structured), or connect with MQTT 5.",
           },
@@ -2135,7 +2166,8 @@ export abstract class MqttBase<
       'leyyo.mqtt.invalid-data',
       `The ${format} data published on MQTT ${this.name} is a ${typeof data}`,
       {
-        mqtt: this.name,
+        connection: this.name,
+        driver: this.tech,
         format,
         type: typeof data,
         hint: 'The format says how the payload is written: text takes a string, binary a Uint8Array (Buffer), json any value.',
@@ -2396,7 +2428,7 @@ export abstract class MqttBase<
         await connection.ensureOpen();
       }
       if (!this.isConnected) {
-        throw new MqttUnavailableError({ mqtt: this.name, op });
+        throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op });
       }
       const result = await this.bounded(op, call, onLate);
       connection?.report();
@@ -2405,7 +2437,7 @@ export abstract class MqttBase<
       const mapped = this.mapError(e, op);
       const error =
         op === 'ping' && !(mapped instanceof MqttUnavailableError)
-          ? MqttUnavailableError.from(mapped, { mqtt: this.name, op })
+          ? MqttUnavailableError.from(mapped, { connection: this.name, driver: this.tech, op })
           : mapped;
       connection?.report(error);
       throw error;

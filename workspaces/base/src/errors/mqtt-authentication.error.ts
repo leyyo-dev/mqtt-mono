@@ -7,7 +7,7 @@ import { FQN } from '../namespace.ts';
  * connection, so it never marks the connection down.
  */
 @ErrorDef({
-  message: 'MQTT {{mqtt}} refused the credentials or a grant ({{op}})',
+  message: 'MQTT {{connection}} refused the credentials or a grant ({{op}})',
   fqn: FQN.of('MqttAuthenticationError'),
 })
 export class MqttAuthenticationError extends BaseError {}

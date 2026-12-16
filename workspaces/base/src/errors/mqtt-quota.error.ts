@@ -7,7 +7,7 @@ import { FQN } from '../namespace.ts';
  * stays up.
  */
 @ErrorDef({
-  message: 'MQTT {{mqtt}} refused the call: a limit was reached ({{op}})',
+  message: 'MQTT {{connection}} refused the call: a limit was reached ({{op}})',
   fqn: FQN.of('MqttQuotaError'),
 })
 export class MqttQuotaError extends TooManyRequestsError {}

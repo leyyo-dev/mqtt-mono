@@ -159,7 +159,7 @@ describe('a persistent session', () => {
       .configure({ hasProperties: false })
       .optional()
       .attach();
-    mqtt.failOpen = new MqttUnavailableError({ mqtt: 'session', op: 'connect' });
+    mqtt.failOpen = new MqttUnavailableError({ connection: 'session', op: 'connect' });
     const host = new MqttHost();
     await host.connect();
     await host.serve();

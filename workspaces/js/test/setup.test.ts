@@ -345,7 +345,7 @@ describe('refusals for a quota', () => {
       _subscribeError(
         e: Error | undefined,
         grants: readonly { readonly qos: number }[] | undefined,
-        params: { readonly mqtt: string; readonly filter: string },
+        params: { readonly connection: string; readonly driver: string; readonly filter: string },
       ): Error | undefined;
     };
     const busy = inner._publishError(new ErrorWithReasonCode('Quota exceeded', 0x97), 'a/b');
@@ -355,7 +355,7 @@ describe('refusals for a quota', () => {
       inner._publishError(new ErrorWithReasonCode('Not authorized', 0x87), 'a/b') instanceof
         MqttPublishRefusedError,
     );
-    const params = { mqtt: 'quota', filter: 'a/#' };
+    const params = { connection: 'quota', driver: 'js', filter: 'a/#' };
     const suback = (granted: number[]): Error =>
       new ErrorWithSubackPacket('refused', { cmd: 'suback', messageId: 1, granted });
     assert.ok(inner._subscribeError(suback([0x97]), undefined, params) instanceof MqttQuotaError);

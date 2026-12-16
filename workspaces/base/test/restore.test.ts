@@ -41,7 +41,7 @@ describe('subscribers of an optional connection that comes back', () => {
       }
     }
     const devices = FlakyMqtt.flaky('devices').configure({}).optional().attach();
-    devices.failOpen = new MqttUnavailableError({ mqtt: 'devices', op: 'connect' });
+    devices.failOpen = new MqttUnavailableError({ connection: 'devices', op: 'connect' });
     const infra = testTool.infra();
     const host = new MqttHost();
     try {
@@ -52,7 +52,10 @@ describe('subscribers of an optional connection that comes back', () => {
       assert.ok(check !== undefined);
       // Back, but the first subscribe is refused with an error that is not a 503.
       devices.failOpen = undefined;
-      devices.failSubscribe = new MqttAuthenticationError({ mqtt: 'devices', op: 'subscribe' });
+      devices.failSubscribe = new MqttAuthenticationError({
+        connection: 'devices',
+        op: 'subscribe',
+      });
       await vi.advanceTimersByTimeAsync(1000);
       const connection = connections.find('mqtt', 'devices');
       assert.equal(connection?.isUp, true);

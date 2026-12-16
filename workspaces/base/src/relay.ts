@@ -149,7 +149,7 @@ class MqttRelayImpl implements MqttRelay {
           'leyyo.mqtt.isolated-not-relayed',
           `${key} of MQTT ${name} is not relayed from an isolated worker`,
           {
-            mqtt: name,
+            connection: name,
             member: key,
             hint: 'An isolated worker opens no MQTT connection: a connection it does not attach is a stand-in whose publish and clearRetained go to the main thread; nothing else of a connection crosses.',
             fix: `Keep publish and clearRetained in the worker (or an @MqttPublisher), and make the other calls of ${name} on the main thread.`,

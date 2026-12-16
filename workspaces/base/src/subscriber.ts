@@ -578,7 +578,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
    * @throws {DeveloperError} `leyyo.mqtt.request-inbound`.
    */
   private _checkScope(name: string, connection: string): void {
-    if (mqtts.get(connection).connectionScope !== 'request') {
+    const found = mqtts.get(connection);
+    if (found.connectionScope !== 'request') {
       return;
     }
     throw new DeveloperError(
@@ -586,6 +587,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       `The subscriber ${name} takes its messages on ${connection}, which opens a client per request`,
       {
         connection,
+        driver: found.tech,
         subscriber: name,
         hint: 'A subscriber holds its consumer open for the life of the process; a connection of the request scope closes its client with each request, so the consumer would close with it.',
         fix: `Mount the subscriber on a connection of the process scope (leave connectionScope out of ${connection}).`,
@@ -937,14 +939,16 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
    * @throws {DeveloperError} `leyyo.mqtt.persistent-held-back`.
    */
   private _checkHeldBack(entry: PreparedSubscriber): void {
-    if (!mqtts.get(entry.connection).$leyyo.isPersistent()) {
+    const found = mqtts.get(entry.connection);
+    if (!found.$leyyo.isPersistent()) {
       return;
     }
     throw new DeveloperError(
       'leyyo.mqtt.persistent-held-back',
       `The subscriber ${entry.name} is held back on MQTT ${entry.connection}, which keeps a persistent session`,
       {
-        mqtt: entry.connection,
+        connection: entry.connection,
+        driver: found.tech,
         subscriber: entry.name,
         hint: 'The server sends the queue of a persistent session as soon as the connection opens; a held-back subscriber is not there to take it, so its messages would be acknowledged without a handler.',
         fix: 'Use a clean session (MQTT.js: clean: true, MQTT_JS_CLEAN=true, the default; aws-crt: no rejoining sessionBehavior in .native(...)), or start the listeners at start: listeners: true (MQTT_<DRIVER>_LISTENERS=on, MQTT_LISTENERS=on).',

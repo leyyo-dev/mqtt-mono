@@ -256,7 +256,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       log.warn('an AWS IoT connection was lost', event.error, { mqtt: this.name });
     });
     const { promise, resolve, reject } = Promise.withResolvers<undefined>();
-    const params = { mqtt: this.name, op: 'connect' };
+    const params = { connection: this.name, driver: this.tech, op: 'connect' };
     const onConnect = (): void => {
       resolve(undefined);
     };
@@ -348,7 +348,12 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     const limitBytes = this._limitBytes;
     const bytes = message.payload.byteLength;
     if (limitBytes !== undefined && bytes > limitBytes) {
-      throw new MqttMessageTooLargeError({ mqtt: this.name, bytes, limitBytes });
+      throw new MqttMessageTooLargeError({
+        connection: this.name,
+        driver: this.tech,
+        bytes,
+        limitBytes,
+      });
     }
     const headers = Object.entries(message.headers);
     const client = this.native;
@@ -365,11 +370,17 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         : { userProperties: headers.map(([name, value]) => ({ name, value })) }),
     });
     if (result?.reasonCode === crt.mqtt5.PubackReasonCode.QuotaExceeded) {
-      throw new MqttQuotaError({ mqtt: this.name, op: 'publish', reasonCode: result.reasonCode });
+      throw new MqttQuotaError({
+        connection: this.name,
+        driver: this.tech,
+        op: 'publish',
+        reasonCode: result.reasonCode,
+      });
     }
     if (result !== undefined && isRefused(result.reasonCode)) {
       throw new MqttPublishRefusedError({
-        mqtt: this.name,
+        connection: this.name,
+        driver: this.tech,
         reasonCode: result.reasonCode,
         $sensitive: { topic },
       });
@@ -387,7 +398,8 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     const index = suback.reasonCodes.findIndex((code) => isRefused(code));
     if (index >= 0 && suback.reasonCodes[index] === quotaExceeded) {
       throw new MqttQuotaError({
-        mqtt: this.name,
+        connection: this.name,
+        driver: this.tech,
         op: 'subscribe',
         filter: filters[index]?.filter ?? '',
         reasonCode: quotaExceeded,
@@ -395,7 +407,8 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     }
     if (index >= 0) {
       throw new MqttSubscriptionRefusedError({
-        mqtt: this.name,
+        connection: this.name,
+        driver: this.tech,
         filter: filters[index]?.filter ?? '',
         reasonCode: suback.reasonCodes[index],
       });
@@ -424,7 +437,8 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
         'leyyo.mqtt.aws.missing-key',
         `X.509 of MQTT ${this.name} needs both the certificate and the key (MQTT_AWS_CERT_PATH, MQTT_AWS_KEY_PATH)`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'Mutual TLS signs in with a certificate and its private key together; one without the other cannot connect.',
           fix: "Set both certPath and keyPath (MQTT_AWS_CERT_PATH, MQTT_AWS_KEY_PATH), or neither for auth: 'sigv4';\nfor a certificate from memory use auth: 'none' with the transport in .native(...).",
         },
@@ -525,7 +539,8 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       'leyyo.mqtt.not-open',
       `The aws-crt client of MQTT ${this.name} exists once it is connected`,
       {
-        mqtt: this.name,
+        connection: this.name,
+        driver: this.tech,
         hint: 'The client is created when the connection opens: at bootstrap for a connection with subscribers or an eager one, else on its first publish.',
         fix: `Await mqtts.get('${this.name}').connect() before reading .native, read it after a publish, or open the connection at start with .configure({ eager: true }) (MQTT_EAGER=true).`,
       },

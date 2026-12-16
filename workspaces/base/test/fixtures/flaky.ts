@@ -50,7 +50,9 @@ export class FlakyMqtt extends MqttMemory {
   }
 
   private _dropped(op: string): Promise<never> {
-    return Promise.reject(new MqttUnavailableError({ mqtt: this.name, op }));
+    return Promise.reject(
+      new MqttUnavailableError({ connection: this.name, driver: this.tech, op }),
+    );
   }
 }
 

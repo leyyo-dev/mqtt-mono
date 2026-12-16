@@ -216,7 +216,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
         'leyyo.mqtt.js.invalid-protocol-version',
         `The MQTT protocol version ${String(version)} of MQTT ${this.name} must be 3, 4 or 5`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           protocolVersion: version,
           hint: 'MQTT.js speaks 3 (MQTT 3.1), 4 (MQTT 3.1.1) and 5 (MQTT 5, with headers).',
           fix: 'Set protocolVersion: 5 (MQTT_JS_PROTOCOL_VERSION=5), or 4 for a server without MQTT 5; leave it out for 5.',
@@ -307,7 +308,9 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       const onAbort = (): void => {
         cleanup();
         client.end(true);
-        reject(new MqttUnavailableError({ mqtt: this.name, op: 'connect' }));
+        reject(
+          new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+        );
       };
       const onConnect = (): void => {
         cleanup();
@@ -316,7 +319,7 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       const onClose = (): void => {
         cleanup();
         client.end(true);
-        const params = { mqtt: this.name, op: 'connect' };
+        const params = { connection: this.name, driver: this.tech, op: 'connect' };
         reject(
           failure === undefined
             ? new MqttUnavailableError(params)
@@ -450,7 +453,12 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     const limitBytes = this._limitBytes;
     const bytes = message.payload.byteLength;
     if (limitBytes !== undefined && bytes > limitBytes) {
-      throw new MqttMessageTooLargeError({ mqtt: this.name, bytes, limitBytes });
+      throw new MqttMessageTooLargeError({
+        connection: this.name,
+        driver: this.tech,
+        bytes,
+        limitBytes,
+      });
     }
     const options: IClientPublishOptions = {
       qos: message.qos,
@@ -481,7 +489,11 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   }
 
   protected async subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
-    const params = { mqtt: this.name, filter: filters.map((f) => f.filter).join(', ') };
+    const params = {
+      connection: this.name,
+      driver: this.tech,
+      filter: filters.map((f) => f.filter).join(', '),
+    };
     const client = this._ready();
     const map = Object.fromEntries(filters.map((f) => [f.filter, { qos: f.qos }]));
     const options: Partial<IClientSubscribeOptions> = this.hasProperties
@@ -618,11 +630,17 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   private _publishError(e: Error, topic: string): Error {
     // MQTT.js fails the call with the reason code of a refused PUBACK (MQTT 5).
     if (isReasonCodeError(e) && e.code === QUOTA_EXCEEDED) {
-      return MqttQuotaError.from(e, { mqtt: this.name, op: 'publish', reasonCode: e.code });
+      return MqttQuotaError.from(e, {
+        connection: this.name,
+        driver: this.tech,
+        op: 'publish',
+        reasonCode: e.code,
+      });
     }
     if (isReasonCodeError(e) && e.code >= REFUSED) {
       return MqttPublishRefusedError.from(e, {
-        mqtt: this.name,
+        connection: this.name,
+        driver: this.tech,
         reasonCode: e.code,
         $sensitive: { topic },
       });
@@ -637,7 +655,7 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   private _subscribeError(
     e: Error | undefined,
     grants: readonly { readonly qos: number }[] | undefined,
-    params: { readonly mqtt: string; readonly filter: string },
+    params: { readonly connection: string; readonly driver: string; readonly filter: string },
   ): Error | undefined {
     // MQTT.js fails the call with the SUBACK when the server refused a filter.
     const library = mqttJsLibrary.loaded;
@@ -680,7 +698,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
         'leyyo.mqtt.not-open',
         `The MQTT.js client of MQTT ${this.name} exists once it is connected`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The client is created when the connection opens: at bootstrap for a connection with subscribers or an eager one, else on its first publish.',
           fix: `Await mqtts.get('${this.name}').connect() before reading .native, read it after a publish, or open the connection at start with .configure({ eager: true }) (MQTT_EAGER=true).`,
         },

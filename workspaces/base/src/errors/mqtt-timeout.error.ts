@@ -6,7 +6,7 @@ import { FQN } from '../namespace.ts';
  * later may help (504, `dsr.10.2`); the connection stays up.
  */
 @ErrorDef({
-  message: 'MQTT {{mqtt}} did not finish the call in time ({{op}})',
+  message: 'MQTT {{connection}} did not finish the call in time ({{op}})',
   fqn: FQN.of('MqttTimeoutError'),
 })
 export class MqttTimeoutError extends GatewayTimeoutError {}

@@ -62,7 +62,7 @@ describe('health checks', () => {
       }
     }
     const devices = FlakyMqtt.flaky('devices').configure({}).optional().attach();
-    devices.failOpen = new MqttUnavailableError({ mqtt: 'devices', op: 'connect' });
+    devices.failOpen = new MqttUnavailableError({ connection: 'devices', op: 'connect' });
     const infra = testTool.infra();
     const host = new MqttHost();
     await host.connect();
@@ -174,7 +174,13 @@ describe('the time limit of a call, the health check and refused grants', () => 
         .publish('devices/d-1/telemetry', { data: 1 })
         .catch((e: unknown) => e);
       assert.ok(late instanceof MqttTimeoutError);
-      testMatch.like(late.params, { mqtt: 'devices', op: 'publish', timeoutMs: 20, $status: 504 });
+      testMatch.like(late.params, {
+        connection: 'devices',
+        driver: 'memory',
+        op: 'publish',
+        timeoutMs: 20,
+        $status: 504,
+      });
       assert.equal(connections.find('mqtt', 'devices')?.isUp, true);
     } finally {
       devices.sendGate = undefined;

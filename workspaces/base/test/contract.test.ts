@@ -28,7 +28,7 @@ dataSourceContractSuite(15, {
   failOpen: (connection, isFailing) => {
     const mqtt = connection as FlakyMqtt;
     mqtt.failOpen = isFailing
-      ? new MqttUnavailableError({ mqtt: mqtt.name, op: 'connect' })
+      ? new MqttUnavailableError({ connection: mqtt.name, driver: mqtt.tech, op: 'connect' })
       : undefined;
   },
   drop: (connection, isDropped) => {

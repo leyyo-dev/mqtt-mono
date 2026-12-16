@@ -185,7 +185,8 @@ export class MqttHost {
       open: () => mqtt.connect(),
       probe: () => connections.probe(mqtt),
       restore: () => this._restore(mqtt.name),
-      unavailable: () => new MqttUnavailableError({ mqtt: mqtt.name, op: 'down' }),
+      unavailable: () =>
+        new MqttUnavailableError({ connection: mqtt.name, driver: mqtt.tech, op: 'down' }),
       direction: mqtt.direction,
       isEager: mqtt.$leyyo.isEager(),
     };

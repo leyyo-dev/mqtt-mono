@@ -4,13 +4,13 @@
     "request": "One client per request"
   },
   "leyyo.mqtt.error": {
-    "MqttMessageTooLargeError": "A message of {{bytes}} bytes is over the limit of {{limitBytes}} bytes of {{mqtt}}",
-    "MqttPublishRefusedError": "MQTT {{mqtt}} refused a message",
-    "MqttSubscriptionRefusedError": "MQTT {{mqtt}} refused the subscription to {{filter}}",
-    "MqttQuotaError": "MQTT {{mqtt}} refused the call: a limit was reached ({{op}})",
-    "MqttTimeoutError": "MQTT {{mqtt}} did not finish the call in time ({{op}})",
-    "MqttUnavailableError": "MQTT {{mqtt}} is unavailable ({{op}})",
-    "MqttAuthenticationError": "MQTT {{mqtt}} refused the credentials or a grant ({{op}})"
+    "MqttMessageTooLargeError": "A message of {{bytes}} bytes is over the limit of {{limitBytes}} bytes of {{connection}}",
+    "MqttPublishRefusedError": "MQTT {{connection}} refused a message",
+    "MqttSubscriptionRefusedError": "MQTT {{connection}} refused the subscription to {{filter}}",
+    "MqttQuotaError": "MQTT {{connection}} refused the call: a limit was reached ({{op}})",
+    "MqttTimeoutError": "MQTT {{connection}} did not finish the call in time ({{op}})",
+    "MqttUnavailableError": "MQTT {{connection}} is unavailable ({{op}})",
+    "MqttAuthenticationError": "MQTT {{connection}} refused the credentials or a grant ({{op}})"
   },
   "leyyo.mqtt.MqttFormat": {
     "json": "JSON",

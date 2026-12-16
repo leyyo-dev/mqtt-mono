@@ -70,7 +70,8 @@ export class MqttMemory extends MqttBase<MqttMemoryState, MqttMemoryOptions> {
         'leyyo.mqtt.not-open',
         `The memory state of MQTT ${this.name} exists once it is connected`,
         {
-          mqtt: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'A memory connection opens at bootstrap unless it says eager: false (or MQTT_EAGER=false), else on its first publish; it closes at shutdown.',
           fix: `Await mqtts.get('${this.name}').connect() before reading .native, read it after a publish, or leave the memory connection eager.`,
         },
