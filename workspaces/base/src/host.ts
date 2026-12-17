@@ -151,9 +151,10 @@ export class MqttHost {
     connections.stop('mqtt');
     const budget = call === undefined ? undefined : Math.max(1, Math.floor(call.timeoutMs / 2));
     // One failed close never stops the others, and it is logged, never swallowed.
+    // A close builds nothing: a setup left without .attach() was never started.
     await Promise.all(
-      mqtts
-        .list()
+      mqtts.$leyyo
+        .attached()
         .map((c) => closing.quietly(() => c.close(budget), { area: 'mqtt', connection: c.name })),
     );
     await mqttSubscribers.stop();
