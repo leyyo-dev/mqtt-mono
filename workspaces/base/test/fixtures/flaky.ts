@@ -20,6 +20,8 @@ export class FlakyMqtt extends MqttMemory {
   isDropped = false;
   /** The error its subscribes fail with while set (another than `isDropped`'s). */
   failSubscribe: Error | undefined;
+  /** Holds the next open until it settles, so first operations surely meet while it opens. */
+  openGate: Promise<void> | undefined;
 
   /** The setup of a flaky connection. */
   static flaky(name?: string): MqttSetup<FlakyMqtt, MqttMemoryOptions> {
@@ -30,8 +32,14 @@ export class FlakyMqtt extends MqttMemory {
     );
   }
 
-  protected override open(): Promise<void> {
-    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  protected override async open(): Promise<void> {
+    if (this.failOpen !== undefined) {
+      throw this.failOpen;
+    }
+    const gate = this.openGate;
+    this.openGate = undefined;
+    await gate;
+    return super.open();
   }
 
   protected override sendPing(): Promise<void> {

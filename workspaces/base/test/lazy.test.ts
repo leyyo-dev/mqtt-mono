@@ -28,7 +28,7 @@ import {
   OnTopic,
 } from '@leyyo/mqtt';
 import { MqttMemory, type MqttMemoryOptions } from '@leyyo/mqtt/testing';
-import { FlakyMqtt, RefusingMqtt } from './fixtures/flaky.ts';
+import { FlakyMqtt } from './fixtures/flaky.ts';
 
 /** Runs both start hooks of the host, as the lifecycle does (`@OnBootstrap`, then `@OnServe`). */
 async function startHost(host: MqttHost): Promise<void> {
@@ -101,51 +101,6 @@ class SendOnlyMemory extends MqttMemory {
 }
 
 describe('connections opened on their first use', () => {
-  test('[mqtt-t199] a connection without subscribers stays closed at start, healthy while optional, and opens on its first publish, once for concurrent ones; a required one is opened by its check', async () => {
-    config.load({ sources: [testTool.source()] });
-    const infra = testTool.infra();
-    const main = RefusingMqtt.refusing().configure({ eager: false }).optional().attach();
-    const needed = MqttMemory.create('needed').configure({ eager: false }).attach();
-    const host = new MqttHost();
-    await host.connect();
-    await host.serve();
-    try {
-      assert.equal(main.isConnected, false);
-      assert.equal(connections.find('mqtt', 'main')?.isIdle, true);
-      const check = infra.checks.get('mqtt-main');
-      assert.ok(check !== undefined);
-      testMatch.same(await check.check(new AbortController().signal), {
-        status: 'UP',
-        details: { connection: 'idle' },
-      });
-      let release = (): void => undefined;
-      main.openGate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const open = vi.spyOn(main, 'connect');
-      const sends = [1, 2, 3].map((i) => main.publish('orders/o-1/created', { data: i }));
-      release();
-      await Promise.all(sends);
-      assert.equal(main.isConnected, true);
-      // One open of the connection: `connect` is called by its first use only.
-      assert.equal(open.mock.calls.length, 1);
-      assert.equal(main.native.published.get('orders/o-1/created')?.length, 3);
-      assert.equal(connections.find('mqtt', 'main')?.isIdle, false);
-      await check.check(new AbortController().signal);
-      // A required connection left idle is opened by its check, so a broker that is down reads
-      // DOWN before the first call.
-      assert.equal(needed.isConnected, false);
-      // A ping resolves with nothing: the check holds.
-      assert.equal(
-        await infra.checks.get('mqtt-needed')?.check(new AbortController().signal),
-        undefined,
-      );
-      assert.equal(needed.isConnected, true);
-    } finally {
-      await host.close();
-    }
-  });
-
   test('[mqtt-t200] a wrong config still stops the start of a connection that would open later; a subscriber on a driver that only publishes is a developer error; the embedded broker is inbound', async () => {
     config.load({ sources: [testTool.source({ MQTT_LAZY_MEMORY_MAX_PENDING: 'many' })] });
     const lazy = LazyMemory.createLazy().configure(LazyMemoryConfig).attach();
@@ -277,33 +232,7 @@ describe('connections opened on their first use', () => {
   });
 
   // After mqtt-t201: the subscriber of mqtt-t200 is still bound to the connection `events`.
-  test('[mqtt-t207] a first open that fails: a required connection fails the call as unavailable and opens again on its next use; an optional one is marked down, fails at once and is opened again in the background', async () => {
-    config.load({ sources: [testTool.source()] });
-    const main = FlakyMqtt.flaky().configure({ eager: false }).attach();
-    MqttMemory.create('events').configure({}).attach();
-    const open = vi.spyOn(main, 'connect');
-    const host = new MqttHost();
-    await host.connect();
-    await host.serve();
-    try {
-      assert.equal(main.isConnected, false);
-      main.failOpen = new Error('connection refused');
-      await assert.rejects(main.publish('orders/o-1/created', { data: 1 }), MqttUnavailableError);
-      assert.equal(main.isConnected, false);
-      // A required connection is not failed at once: its next use reaches the broker again.
-      await assert.rejects(main.publish('orders/o-1/created', { data: 2 }), MqttUnavailableError);
-      assert.equal(open.mock.calls.length, 2);
-      main.failOpen = undefined;
-      await main.publish('orders/o-1/created', { data: 3 });
-      assert.equal(main.isConnected, true);
-      assert.equal(open.mock.calls.length, 3);
-      assert.equal(connections.find('mqtt', 'main')?.isUp, true);
-      // Only the last publish reached the broker.
-      assert.equal(main.native.published.get('orders/o-1/created')?.length, 1);
-    } finally {
-      await host.close();
-    }
-    await reset();
+  test('[mqtt-t207] an optional connection whose first open fails is marked down, fails at once and is opened again in the background', async () => {
     config.load({ sources: [testTool.source()] });
     vi.useFakeTimers();
     const audit = FlakyMqtt.flaky('audit').configure({ eager: false }).optional().attach();
@@ -360,7 +289,7 @@ describe('connections opened on their first use', () => {
     assert.equal(held.$leyyo.isEager(), false);
   });
 
-  test('[mqtt-t209] the native state of a memory connection is a developer error while it is not open, before the first open and after the close', async () => {
+  test('[mqtt-t209] the native state of a memory connection opened on its first use is a developer error again after the close', async () => {
     config.load({ sources: [testTool.source()] });
     const lazy = MqttMemory.create('lazy').configure({ eager: false }).attach();
     MqttMemory.create('events').configure({}).attach();
@@ -368,11 +297,6 @@ describe('connections opened on their first use', () => {
     await host.connect();
     await host.serve();
     try {
-      assert.equal(lazy.isConnected, false);
-      assert.equal(
-        testTool.codeOf(() => lazy.native),
-        'leyyo.mqtt.not-open',
-      );
       await lazy.publish('orders/o-1/created', { data: 1 });
       assert.equal(lazy.native.published.size, 1);
     } finally {

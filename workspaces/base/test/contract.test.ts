@@ -11,6 +11,9 @@ dataSourceContractSuite(15, {
   area: 'mqtt',
   tech: 'memory',
   pool: mqtts,
+  // The contract opens every connection at bootstrap: the memory connection is eager by default;
+  // `lazy` tests the open on the first use (dsr.3.8), the tests of lazy.test.ts what is the area's
+  // own.
   setup: (name) => FlakyMqtt.flaky(name).configure({}),
   bare: (name) => MqttMemory.create(name),
   host: () => new MqttHost(),
@@ -35,6 +38,19 @@ dataSourceContractSuite(15, {
     (connection as FlakyMqtt).isDropped = isDropped;
   },
   infra: true,
+  lazy: {
+    setup: (name) => FlakyMqtt.flaky(name).configure({ eager: false }),
+    native: (connection) => (connection as FlakyMqtt).native,
+    hold: (connection) => {
+      let release = (): void => undefined;
+      (connection as FlakyMqtt).openGate = new Promise((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        release();
+      };
+    },
+  },
   reset: () => {
     connections.$testReset();
     mqttMetrics.$testReset(); // forgets its metrics; they are created again at their first use

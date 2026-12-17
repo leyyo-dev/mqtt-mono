@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.73 (2026-12-17)
+
+Lazy part of the data-source contract suite (test-153)
+
 ## 2.0.72 (2026-12-16)
 
 Report subscribers at the health check and add the relay bench
