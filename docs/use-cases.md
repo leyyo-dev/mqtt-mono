@@ -462,7 +462,7 @@ mounted on it: a subscriber must take messages from the first second, a publishe
 connection when it publishes. A subscriber on a driver that only publishes is a mistake of the
 setup, so it stops the start (`leyyo.core.connections.inbound-on-outbound`).
 
-**mqtt-u204** mqtt-t199, mqtt-t200, mqtt-t207, mqtt-t208, mqtt-t209
+**mqtt-u204** test-t150, test-t158, test-t151, mqtt-t200, mqtt-t207, mqtt-t208, mqtt-t209
 
 **mqtt-d223** mqtt-t221 — `connectionScope: 'request'` on a driver that runs `process` only:
 refused at attach, or at start when the options come from a config, never ignored.
