@@ -1,10 +1,11 @@
 import { metricFactory, testResets, type MetricCounter, type MetricHistogram } from '@leyyo/core';
 
 /**
- * How a received message ended: handled, failed in its handler, a payload it could not read, or
- * dropped because its subscriber held `maxPending` messages already.
+ * How a received message ended: handled, failed in its handler, a payload it could not read,
+ * dropped because its subscriber held `maxPending` messages already, or expired: received after
+ * its deadline (`deadline` of `publish`) and not handled.
  */
-export type MqttReceiveResult = 'ok' | 'failed' | 'invalid' | 'dropped';
+export type MqttReceiveResult = 'ok' | 'failed' | 'invalid' | 'dropped' | 'expired';
 
 /** The `topic` label of a message published without a template. */
 export const DIRECT_TOPIC = '(direct)';

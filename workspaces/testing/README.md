@@ -60,7 +60,7 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/mqtt/testing`.
 
 ## Exports
 
-- `mqttSuite`: the behaviour every MQTT driver must have; it closes the connection at the end, before `dispose`; on MQTT 3.1.1 it checks that no header travels.
+- `mqttSuite`: the behaviour every MQTT driver must have; it closes the connection at the end, before `dispose`; on MQTT 3.1.1 it checks that no header travels and that a `deadline` is refused; on MQTT 5 that a message past its `deadline` is not handled and one in time gives its handler the time left.
 
 Types:
 

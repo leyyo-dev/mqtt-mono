@@ -184,3 +184,44 @@ user decided (2026-12-02) to refuse the combination at start: `prepare` throws
 listeners on). The driver tells whether it keeps a persistent session (`hasPersistentSession()`):
 MQTT.js by `clean: false` (the option or `.native(...)`), aws-crt by a `sessionBehavior` of
 `RejoinPostSuccess` or `RejoinAlways` in `.native(...)`.
+
+## 2026-12-19: the deadline of a message (server-441)
+
+A publish may give its message a deadline (`deadline` of `MqttPublishInput` and of a
+`@PublishTopic` call, a `Date` or epoch milliseconds). `@leyyo/core` 2.0.266 writes and reads it
+(`callDeadline.toMessage` / `fromMessage`, the `Deadline` header in ISO 8601 UTC); queue-mono
+decided the same on the same day (its decision 23).
+
+1. **A time, per message.** The header holds a time, not a time left: a message waits in a broker
+   or a session for a time nobody knows when it is written. It is given per publish and never
+   taken from the publishing call's deadline (`Request-Timeout`), which would end every message
+   with the request that published it.
+2. **In the base, as a user property.** `_wire` writes it where the correlation id and the data
+   version are written, in lower case (`deadline`) like them, and the name is reserved; every
+   driver, the memory one included, gets it without code of its own. MQTT 3.1.1 has no user
+   properties, so a publish with a deadline is refused there (`leyyo.mqtt.no-properties`): sent
+   without it, no subscriber would learn of it.
+3. **A late message is acknowledged without its handler.** MQTT has no dead letters, no failed
+   list and no negative acknowledgement a client could use to give a message back, so the only way
+   the repository gives up on a message is the one of an unreadable payload, an invalid
+   `data-version` and a full subscriber: acknowledged, logged and counted. A late message takes
+   it: a warning in the message's context (with its trace) and the result `expired` of
+   `mqtt_messages_received_total`, without a duration. queue-mono keeps such a job in `failed`,
+   because a queue has that place. **To confirm by the user:** acknowledged and dropped as the end
+   of a late message.
+4. **In time, the handler's call has the deadline.** `callDeadline.remainingMs` and `signal` hold
+   the time left and outgoing calls send it on. The handler's `signal` is not aborted at the
+   deadline: `handlerTimeoutMs` ends a handler, and one that wants to stop at the deadline passes
+   `callDeadline.signal` on. A value that is no ISO 8601 UTC time is ignored and the message
+   handled: devices write anything, and a malformed header should not lose a message.
+5. **The Message Expiry Interval is left alone.** MQTT 5 has its own expiry (a PUBLISH property,
+   whole seconds): the broker discards a message it still holds for a session after the interval
+   and forwards the rest of it. The two differ: the deadline is checked by the subscriber, on its
+   clock, to the millisecond, also for a message that sat in its own backlog (`maxPending`); the
+   interval is enforced by the broker only, for the messages it still holds, and it also removes a
+   retained message, which a deadline does not. Setting the interval from the deadline would save
+   the broker from keeping dead messages for sessions that are away, but it needs a new field of
+   `MqttWireOutgoing` written by every driver (MQTT.js, aws-crt, the memory server) and it makes
+   a retained message vanish at its deadline, which nobody asked for. **Open question for the
+   user:** set `messageExpiryInterval` from the deadline (rounded up to the second) as well, for
+   all messages or only for those not retained, or keep it a separate option to come.

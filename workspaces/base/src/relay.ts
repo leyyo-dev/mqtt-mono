@@ -74,7 +74,9 @@ class MqttRelayImpl implements MqttRelay {
     input: MqttPublishInput,
   ): Promise<void> {
     const data = (input.format ?? 'json') === 'json' ? this._json(input.data) : input.data;
-    const call: RelayedPublish = { mqtt, topic, input: { ...input, data } };
+    // A deadline crosses as epoch milliseconds, read on the main thread as it was given.
+    const deadline = input.deadline instanceof Date ? { deadline: input.deadline.getTime() } : {};
+    const call: RelayedPublish = { mqtt, topic, input: { ...input, data, ...deadline } };
     await isolated.relay.call(PUBLISH_RELAY, call);
   }
 

@@ -101,6 +101,12 @@ standard TC39 decorators, `@leyyo/core` imported first.
   Metrics use the filter.
 - Headers (the correlation id, the data version, own ones) travel as MQTT 5 user properties. A
   connection on MQTT 3.1.1 (`hasProperties` false) sends none; own headers are refused there.
+- The deadline of a message (server-441) is the base's: `_wire` writes the `deadline` option of a
+  publish as the `deadline` user property (`callDeadline.toMessage` of `@leyyo/core`, a reserved
+  header) and `_handle` reads it before the handler (`_expire`, `callDeadline.fromMessage`); a
+  message past it is acknowledged without its handler, warned about and counted `expired`. A
+  driver does nothing for it, and none sets the Message Expiry Interval from it
+  (`docs/decisions.md`, 2026-12-19).
 - A received QoS 1 or 2 message is acknowledged once every subscriber of it handled it, also when
   one failed (the failure is logged); the broker sends it again only when the process stopped
   before.

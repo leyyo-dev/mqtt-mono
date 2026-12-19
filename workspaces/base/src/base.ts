@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   asl,
+  callDeadline,
   callHandler,
   BaseError,
   config,
@@ -9,6 +10,7 @@ import {
   correlation,
   DeveloperError,
   HandlerTimeoutError,
+  headerAliases,
   type HookSet,
   logger,
   messaging,
@@ -221,6 +223,17 @@ export interface MqttPublishInput<D = unknown> {
    */
   readonly headers?: Readonly<Record<string, string>>;
   /**
+   * The time after which the message is not handled anymore: a `Date` or epoch milliseconds; none
+   * by default. It travels as the `deadline` user property (`callDeadline.toMessage` of
+   * `@leyyo/core`, ISO 8601 in UTC), so it needs MQTT 5. A subscriber that gets the message after
+   * it does not run its handler: the message is acknowledged, logged as a warning and counted as
+   * `expired`; one in time gives its handler the time left as the deadline of its call
+   * (`callDeadline.remainingMs`, `callDeadline.signal`), so the calls it makes send it on. Given
+   * per message, never taken from the deadline of the call that publishes: a message published by
+   * a request is meant to outlive it. The broker's own Message Expiry Interval is not set from it.
+   */
+  readonly deadline?: Date | number;
+  /**
    * The template the topic was filled from (`devices/{deviceId}/commands`), by itself or by its
    * policy (`MessagingPolicy` of `@leyyo/core`); the metrics and the endpoints label the message
    * with it, never with the filled topic. `@PublishTopic` gives it; `(direct)` when left out (or
@@ -348,6 +361,7 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   'correlation-id',
   'data-version',
   'content-type',
+  callDeadline.messageHeader.toLowerCase(),
 ]);
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -2063,8 +2077,8 @@ export abstract class MqttBase<
             connection: this.name,
             driver: this.tech,
             header: name,
-            hint: 'correlation-id, data-version and content-type are written by the connection, so an own value would be lost or clash.',
-            fix: 'Remove the header from headers; set the version with { dataVersion } and the format with { format }.',
+            hint: 'correlation-id, data-version, content-type and deadline are written by the connection, so an own value would be lost or clash.',
+            fix: 'Remove the header from headers; set the version with { dataVersion }, the format with { format } and the deadline with { deadline }.',
           },
         );
       }
@@ -2079,6 +2093,19 @@ export abstract class MqttBase<
           headers: Object.keys(own),
           hint: 'Headers travel as MQTT 5 user properties; MQTT 3.1.1 has no place for them.',
           fix: 'Leave headers out, or connect with MQTT 5: protocolVersion: 5 (MQTT_JS_PROTOCOL_VERSION=5, the default).',
+        },
+      );
+    }
+    if (!this.hasProperties && input.deadline !== undefined) {
+      throw new DeveloperError(
+        'leyyo.mqtt.no-properties',
+        `MQTT ${this.name} has no user properties (MQTT 5) for the deadline of a message`,
+        {
+          connection: this.name,
+          driver: this.tech,
+          headers: [callDeadline.messageHeader.toLowerCase()],
+          hint: 'The deadline of a message travels as an MQTT 5 user property; MQTT 3.1.1 has no place for it, so no subscriber would learn of it.',
+          fix: 'Leave deadline out, or connect with MQTT 5: protocolVersion: 5 (MQTT_JS_PROTOCOL_VERSION=5, the default).',
         },
       );
     }
@@ -2101,6 +2128,15 @@ export abstract class MqttBase<
     if (this.hasProperties) {
       Object.assign(headers, own, { 'data-version': String(dataVersion) });
       correlation.toEvent(headers);
+      if (input.deadline !== undefined) {
+        // The time given for this message, never the deadline of the call that publishes it
+        // (server-441); in lower case, as every user property the connection writes.
+        const written: Record<string, string> = {};
+        callDeadline.toMessage(written, input.deadline);
+        for (const [name, value] of Object.entries(written)) {
+          headers[name.toLowerCase()] = value;
+        }
+      }
       // The context fields marked `propagate`, in the W3C `baggage` property, after own entries.
       propagation.toHeaders(headers);
     }
@@ -2250,7 +2286,7 @@ export abstract class MqttBase<
   /**
    * Runs the handler in an `mqtt` context, within its time limit; a failure (or a handler that took
    * too long) is logged and the message dropped. A `data-version` that is not a positive integer
-   * drops the message before the handler. A stop or a close of its subscriber aborts the handler's
+   * drops the message before the handler, and so does a deadline that passed (`_expire`). A stop or a close of its subscriber aborts the handler's
    * signal (`stopping`); a failure after that is the stop's, not the handler's: counted `dropped`,
    * not logged as an error. Answers whether the message is abandoned: its handler failed after a
    * close aborted it, so it is never acknowledged and the server sends it again.
@@ -2315,19 +2351,7 @@ export abstract class MqttBase<
     const timeoutMs =
       running.handlerTimeoutMs ?? options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
     const graceMs = options.handlerGraceMs ?? timeLimits.graceOf(timeoutMs);
-    const controller = new AbortController();
-    const { stopping } = running;
-    const onStop = (): void => {
-      controller.abort(stopping.signal.reason);
-    };
-    if (stopping.signal.aborted) {
-      onStop();
-    } else {
-      stopping.signal.addEventListener('abort', onStop, { once: true });
-    }
     const { group } = running;
-    const turn: Turn = { running };
-    running.turn = turn;
     // The message's context and a span under the trace it carries: `process` for the handler,
     // `settle` for the line of its failure, so it carries the trace too (broker-347).
     const inMessage = (name: string, work: () => Promise<void>): Promise<void> =>
@@ -2353,6 +2377,8 @@ export abstract class MqttBase<
           propagation.fromInbound(wire.headers, {
             trusted: isBaggageTrusted ?? asl.fork('mqtt', () => propagation.isTrusted()),
           });
+          // The deadline of the message, when it has one, is the deadline of the call.
+          callDeadline.fromMessage(wire.headers);
           // The handler runs in a context of kind `mqtt`, with the fields above: a message comes
           // from outside the service (a device), so the core treats it as a caller and its writes
           // follow the field rules. The fields of `messaging` and `mqttCall` belong to `event`
@@ -2365,6 +2391,21 @@ export abstract class MqttBase<
         },
         correlationId === undefined ? {} : { correlationId },
       );
+    if (await this._expire(filter, wire, inMessage)) {
+      return false;
+    }
+    const controller = new AbortController();
+    const { stopping } = running;
+    const onStop = (): void => {
+      controller.abort(stopping.signal.reason);
+    };
+    if (stopping.signal.aborted) {
+      onStop();
+    } else {
+      stopping.signal.addEventListener('abort', onStop, { once: true });
+    }
+    const turn: Turn = { running };
+    running.turn = turn;
     try {
       const handled = this._turns.run(turn, () =>
         inMessage(`process ${filter}`, () =>
@@ -2391,6 +2432,41 @@ export abstract class MqttBase<
     }
     mqttMetrics.received(this.name, filter, result, (performance.now() - startedAt) / 1000);
     return false;
+  }
+
+  /**
+   * Gives up a message received after its deadline (the `deadline` user property `publish` wrote
+   * from `deadline`) without running its handler: a warning in the message's context and the
+   * result `expired`; the message is acknowledged as every message a subscriber gives up on.
+   * Answers `false` for a message without a deadline, with one that cannot be read, or in time.
+   * The header is read in a context of its own, so the context of whoever delivers the message (a
+   * publish of the memory server) gets no deadline from it.
+   */
+  private async _expire(
+    filter: string,
+    wire: MqttWireIncoming,
+    inMessage: (name: string, work: () => Promise<void>) => Promise<void>,
+  ): Promise<boolean> {
+    const deadline = headerAliases.find(wire.headers, callDeadline.messageHeader);
+    if (deadline === undefined) {
+      return false;
+    }
+    const leftMs = asl.run('event', () => callDeadline.fromMessage(wire.headers));
+    if (leftMs !== 0) {
+      return false;
+    }
+    await inMessage(`settle ${filter}`, () => {
+      // A device may send anything; the value is cut, it may be long.
+      log.warn('an MQTT message past its deadline is not handled', {
+        mqtt: this.name,
+        driver: this.tech,
+        filter,
+        deadline: deadline.slice(0, 32),
+      });
+      return Promise.resolve();
+    });
+    mqttMetrics.received(this.name, filter, 'expired');
+    return true;
   }
 
   /**

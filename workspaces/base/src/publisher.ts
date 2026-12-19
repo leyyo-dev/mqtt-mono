@@ -56,6 +56,11 @@ export interface PublishTopicOptions {
   readonly params?: Readonly<Record<string, string | number>>;
   /** Own headers, as MQTT 5 user properties; the names of `RESERVED_HEADERS` are written by the connection. */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The time after which the message is not handled anymore (`deadline` of `MqttPublishInput`): a
+   * `Date` or epoch milliseconds, for this message only.
+   */
+  readonly deadline?: Date | number;
 }
 
 declare module '@leyyo/core' {
@@ -230,6 +235,7 @@ function install(cls: AnyClass, options: MqttPublisherOptions): void {
           template: topic,
           data: checked(data),
           ...(call.headers === undefined ? {} : { headers: call.headers }),
+          ...(call.deadline === undefined ? {} : { deadline: call.deadline }),
         };
         // An isolated worker has no connection of its own: the main thread publishes (common-1463).
         if (mqttRelay.isActive) {

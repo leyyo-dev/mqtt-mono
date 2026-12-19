@@ -88,6 +88,17 @@ export class DeviceReport {
     );
   }
 
+  /** Publishes with a deadline given as a `Date`, by a publisher and by hand. */
+  async publishWithDeadline(at: number): Promise<void> {
+    await new CommandPublisher().send(
+      { command: 'reboot' },
+      { params: { deviceId: 'd-dl' }, deadline: new Date(at) },
+    );
+    await mqtts
+      .get()
+      .publish('devices/d-dl/commands', { data: { command: 'stop' }, deadline: new Date(at) });
+  }
+
   /** Calls a member of `mqtts.get()` that is not relayed. */
   async pingByHand(): Promise<void> {
     await mqtts.get('devices').ping();

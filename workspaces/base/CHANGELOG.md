@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.76 (2026-12-19)
+
+mqtt: a deadline per message, a late message is not handled (server-441)
+
 ## 2.0.75 (2026-12-18)
 
 Move the pool onto core's dataSourcePools (common-1980)

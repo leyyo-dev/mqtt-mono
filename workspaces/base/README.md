@@ -170,6 +170,33 @@ await devices.subscribe({
   default). MQTT messages often come from devices, which could set any context field (a tenant, a
   user). The trace context is read either way. On MQTT 3.1.1
   (`hasProperties` false) nothing travels and own headers are refused.
+- `deadline` of a publish (`MqttPublishInput`, `PublishTopicOptions` of a `@PublishTopic` method)
+  is the time after which the message is not handled anymore, a `Date` or epoch milliseconds:
+
+  ```ts
+  await devices.publish('devices/AB12/commands', {
+    data: { action: 'unlock' },
+    deadline: Date.now() + 30_000,
+  });
+  ```
+
+  It travels as the `deadline` user property (`callDeadline.toMessage` of `@leyyo/core`, ISO 8601
+  in UTC: `2026-12-19T10:15:00.250Z`), so it needs MQTT 5; on MQTT 3.1.1 a publish with one is
+  refused (`leyyo.mqtt.no-properties`), and `deadline` among own headers is
+  `leyyo.mqtt.reserved-header`. A subscriber that gets the message after it does not run its
+  handler: the message is acknowledged like every message a subscriber gives up on, logged as a
+  warning and counted with the result `expired`. A message in time gives its handler the time
+  left as the deadline of its call (`callDeadline.remainingMs`, `callDeadline.signal`), so the
+  HTTP and gRPC calls it makes send it on; the handler's own `signal` is not aborted at the
+  deadline (`handlerTimeoutMs` ends a handler). A deadline is given per message and never taken
+  from the deadline of the call that publishes (`Request-Timeout`): a message published by a
+  request is meant to outlive it. A value that is no ISO 8601 UTC time (a device may write
+  anything) is ignored and the message handled. The check is the subscriber's, by its own clock:
+  the broker's Message Expiry Interval is not set from it, so a broker still keeps and forwards
+  the message (a retained one goes to every new subscriber, which does not handle it; clear it
+  with `clearRetained`). (mqtt-t291, mqtt-t292, mqtt-t293, mqtt-t294, mqtt-t295, mqtt-t296,
+  mqtt-t297, mqtt-t298)
+
 - Every message runs in an `event` context: `messaging.system` is `mqtt`, `messaging.destination`
   the filter that matched, `messaging.group` the shared group; `mqttCall` holds the topic (marked
   personal data), the QoS and the retained and duplicate flags.
@@ -756,8 +783,9 @@ Labels never carry a filled topic, which may hold ids without bound (mqtt-t105).
 `publish(topic, ...)` without one is labelled `(direct)` (`DIRECT_TOPIC`). `clearRetained` is not
 counted. `filter` is the filter of the subscription that matched (`devices/+/telemetry`). `result`
 is `ok`, `failed` (the handler threw, `@Input` included), `invalid` (a payload the format cannot
-read, e.g. not JSON; it has no duration) or `dropped` (its subscriber held `maxPending` messages, or a stop or a close aborted its
-handler). Without a metrics package plugged into the core (the
+read, e.g. not JSON; it has no duration), `dropped` (its subscriber held `maxPending` messages, or a stop or a close aborted its
+handler) or `expired` (received after the `deadline` it was published with and not handled; no
+duration, mqtt-t294). Without a metrics package plugged into the core (the
 application imports no `@leyyo/app-infra`) nothing is measured.
 
 ## Tracing

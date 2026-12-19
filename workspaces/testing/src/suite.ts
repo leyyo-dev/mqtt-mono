@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { asl, callHandler, DeveloperError, messaging } from '@leyyo/core';
+import { asl, callDeadline, callHandler, DeveloperError, messaging } from '@leyyo/core';
 import { mqttCall, MqttUnavailableError, type MqttBase, type MqttMessage } from '@leyyo/mqtt';
 
 /** A connected MQTT connection for the suite, with how to clean up afterwards. */
@@ -309,6 +309,77 @@ export function mqttSuite(_file: number, create: MqttSuiteFactory, waitMs = 5000
       // A second stop, from outside, is a no-op.
       await sub.stop();
       await otherSub.stop();
+    });
+  });
+
+  describe(`deadline of a message`, () => {
+    test(`[mqtt-t291] a message in time gives its handler the time left; the publishing call's deadline is not taken`, async () => {
+      const name = topic('jobs/report-asked');
+      if (!mqtt.hasProperties) {
+        // MQTT 3.1.1 has no place for it: refused, never sent without it.
+        await assert.rejects(
+          mqtt.publish(name, { data: 1, deadline: Date.now() + 60_000 }),
+          testMatch.error({ code: 'leyyo.mqtt.no-properties' }),
+        );
+        return;
+      }
+      const got: MqttMessage<number>[] = [];
+      const lefts: (number | undefined)[] = [];
+      const sub = await mqtt.subscribe<number>({
+        filters: name,
+        handler: (m) => {
+          got.push(m);
+          lefts.push(callDeadline.remainingMs);
+          return Promise.resolve();
+        },
+      });
+      const at = new Date(Date.now() + 60_000);
+      await mqtt.publish(name, { data: 1, deadline: at });
+      // A call with a short deadline of its own publishes without one: the message has none.
+      await asl.run('test', async () => {
+        callDeadline.set(30_000);
+        await mqtt.publish(name, { data: 2 });
+      });
+      await testTool.until(() => got.length === 2, { timeoutMs: waitMs, intervalMs: 20 });
+      assert.equal(got[0]?.headers['deadline'], at.toISOString());
+      assert.ok(lefts[0] !== undefined && lefts[0] > 0 && lefts[0] <= 60_000);
+      assert.equal(got[1]?.headers['deadline'], undefined);
+      assert.equal(lefts[1], undefined);
+      await sub.stop();
+    });
+
+    test(`[mqtt-t292] a message past its deadline is not handled, and the next one comes`, async () => {
+      if (!mqtt.hasProperties) {
+        return;
+      }
+      const name = topic('jobs/report-late');
+      const got: number[] = [];
+      const sub = await mqtt.subscribe<number>({
+        filters: name,
+        handler: (m) => {
+          got.push(m.data);
+          return Promise.resolve();
+        },
+      });
+      await mqtt.publish(name, { data: 1, deadline: Date.now() - 1000 });
+      await mqtt.publish(name, { data: 2, deadline: new Date(Date.now() + 60_000) });
+      await mqtt.publish(name, { data: 3 });
+      await testTool.until(() => got.length === 2, { timeoutMs: waitMs, intervalMs: 20 });
+      testMatch.same(got, [2, 3]);
+      await sub.stop();
+    });
+
+    test(`[mqtt-t293] refuses a deadline header written by hand and a deadline that is no time`, async () => {
+      await assert.rejects(
+        mqtt.publish(topic('x'), { data: 1, headers: { Deadline: '2026-12-19T10:15:00Z' } }),
+        testMatch.error({ code: 'leyyo.mqtt.reserved-header' }),
+      );
+      if (mqtt.hasProperties) {
+        await assert.rejects(
+          mqtt.publish(topic('x'), { data: 1, deadline: Number.NaN }),
+          testMatch.error({ code: 'leyyo.core.call-deadline.invalid-time' }),
+        );
+      }
     });
   });
 

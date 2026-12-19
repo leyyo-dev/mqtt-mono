@@ -286,6 +286,50 @@ holds, so it does not wait out the time limit; their messages are acknowledged a
 
 **mqtt-d186** mqtt-t121, mqtt-t97
 
+## A message with a deadline
+
+**Situation.** A service sends an `unlock` command to a door when a visitor is let in. The device
+is behind a persistent session; when it was away for ten minutes, the command still arrives and the
+door opens for nobody. The same holds between services: a subscriber busy with a backlog handles a
+"recompute this quote" message long after the quote stopped mattering.
+
+**In NestJS.** The MQTT transport has no deadline for a message. A team can set the MQTT 5 message
+expiry through `MqttRecordBuilder`, which the broker enforces only for messages it still holds, or
+writes a time into the payload and checks it in every handler.
+
+**What Leyyo offers.** `deadline` of a publish, a `Date` or epoch milliseconds, written as the
+`deadline` user property (ISO 8601 in UTC). A subscriber that receives the message after it does
+not run the handler: the message is acknowledged, logged as a warning and counted as `expired`. A
+message in time gives its handler the time left as the deadline of its call, so the calls it makes
+send it on.
+
+```ts
+await doors.publish('doors/D7/commands', {
+  data: { action: 'unlock' },
+  deadline: Date.now() + 30_000,
+});
+
+// in the subscriber
+const leftMs = callDeadline.remainingMs; // at most 30 000
+```
+
+**What it brings.**
+
+- A stale command or job is never run, without a check in every handler.
+- The deadline is the message's own: it is never taken from the request that published it, so a
+  message outlives its publisher's call unless the publisher says otherwise.
+- The work a handler starts (HTTP, gRPC) ends with the message's deadline.
+- On MQTT 3.1.1 a deadline is refused at the publish, so nobody relies on one that cannot travel.
+- The same option and the same `Deadline` header as in queue (`@leyyo/queue`), read by
+  `callDeadline` of `@leyyo/core`. The broker's own Message Expiry Interval is not set from it
+  (`decisions.md`, 2026-12-19).
+
+**mqtt-u299** mqtt-t291, mqtt-t296
+
+**mqtt-e300** mqtt-t292, mqtt-t294, mqtt-t295, mqtt-t297, mqtt-t298
+
+**mqtt-d301** mqtt-t293
+
 ## Optional connections
 
 **Situation.** A service reports to an MQTT dashboard on the side. When that broker is down at

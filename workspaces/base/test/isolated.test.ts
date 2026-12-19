@@ -93,6 +93,18 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     await close();
   });
 
+  test('[mqtt-t297] the deadline of a message a worker publishes crosses to the main thread connection', async () => {
+    const { received, close } = await served();
+    const at = Date.now() + 60_000;
+    await report.run('publishWithDeadline', [at], OPTIONS);
+    await testTool.until(() => received.length === 2);
+    assert.deepEqual(
+      received.map((m) => m.headers['deadline']),
+      [new Date(at).toISOString(), new Date(at).toISOString()],
+    );
+    await close();
+  });
+
   test('[mqtt-t278] the trace of the worker reaches the publish of the main thread (traceparent)', async () => {
     tracing.use(new FakeTracer());
     const { received, close } = await served();
