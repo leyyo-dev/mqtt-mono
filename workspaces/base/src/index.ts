@@ -5,6 +5,7 @@ export {
   MqttBrokerProvider,
   MqttBrokerSetup,
   type MqttBrokerAddress,
+  type MqttBrokerHealth,
   type MqttBrokerOptions,
   type MqttBrokerSetupOptions,
 } from './broker.ts';

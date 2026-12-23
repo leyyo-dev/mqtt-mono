@@ -2,7 +2,7 @@ import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import type { Redis } from '@leyyo/cache-ioredis/sdk';
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
-import { MqttUnavailableError } from '@leyyo/mqtt';
+import { type MqttBrokerHealth, MqttUnavailableError } from '@leyyo/mqtt';
 import type { AedesCluster, AedesClusterParts } from '@leyyo/mqtt-aedes';
 import { ChannelPrefix } from './channel-prefix.ts';
 
@@ -43,7 +43,9 @@ const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
  * other pods over Redis pub/sub. The Redis is the one of an attached `CacheIoredis`: its URL, TLS,
  * password and transport policy, with three connections of the broker's own made from it (the
  * store, the publishes and the subscriptions; a subscribing connection takes no other command).
- * One server or Sentinel; a Redis Cluster and a proxy are refused.
+ * One server (or a primary behind Sentinel, which was not run here); a Redis Cluster and a proxy
+ * are refused. The broker's health check asks the three connections (`check` of what `open`
+ * gives): a pod whose broker lost Redis is `DEGRADED`.
  */
 export class AedesRedis implements AedesCluster {
   private readonly _cache: string;
@@ -122,14 +124,23 @@ export class AedesRedis implements AedesCluster {
       import('aedes-persistence-redis'),
       import('mqemitter-redis'),
     ]);
-    // The libraries send commands while a connection is coming back and end it with a command, so
-    // these connections queue (the cache connection does not); a queued command still ends at the
-    // command timeout of the cache connection.
-    const own = { lazyConnect: true, enableOfflineQueue: true };
+    // A command of the store or a publish sent while Redis is away fails at once and is never
+    // sent later (no offline queue, nothing sent again after a reconnect): a write that reached
+    // Redis after its caller was told of the failure would be found by the next try, and a QoS 2
+    // message sent again would be answered as a duplicate without ever being published
+    // (mqtt-t326). The subscribing connection queues: Aedes has told the client its SUBACK by
+    // the time a (P)SUBSCRIBE fails, so the command must still reach Redis when it is back
+    // (mqtt-t327); a queued command ends for its caller at the command timeout of the cache
+    // connection.
+    const strict = {
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      autoResendUnfulfilledCommands: false,
+    };
     const clients = {
-      store: root.duplicate({ ...own, keyPrefix: prefix }),
-      publish: root.duplicate(own),
-      subscribe: root.duplicate(own),
+      store: root.duplicate({ ...strict, keyPrefix: prefix }),
+      publish: root.duplicate(strict),
+      subscribe: root.duplicate({ lazyConnect: true, enableOfflineQueue: true }),
     };
     const all = Object.entries(clients);
     all.forEach(([role, client]) => {
@@ -166,6 +177,7 @@ export class AedesRedis implements AedesCluster {
     return {
       persistence,
       mq,
+      check: () => this._check(all),
       close: (): Promise<void> => {
         // Aedes ended the two connections of the queue when it closed; the store is left to its
         // owner, and all three are cut when Aedes did not close in time.
@@ -174,6 +186,32 @@ export class AedesRedis implements AedesCluster {
         });
         return Promise.resolve();
       },
+    };
+  }
+
+  /**
+   * The three connections for the health check of the broker: one that is not ready (ioredis is
+   * reconnecting it) is told by its state without a command, which would only wait in its queue;
+   * a ready one answers a `PING` (a subscribing connection takes it too) or is `unanswered`.
+   * `DOWN` unless all three answered.
+   */
+  private async _check(clients: readonly (readonly [string, Redis])[]): Promise<MqttBrokerHealth> {
+    const states = await Promise.all(
+      clients.map(async ([role, client]): Promise<readonly [string, string]> => {
+        if (client.status !== 'ready') {
+          return [role, client.status];
+        }
+        try {
+          await client.ping();
+          return [role, 'ready'];
+        } catch {
+          return [role, 'unanswered'];
+        }
+      }),
+    );
+    return {
+      status: states.every(([, state]) => state === 'ready') ? 'UP' : 'DOWN',
+      details: { cache: this._cache, redis: Object.fromEntries(states) },
     };
   }
 
@@ -202,8 +240,8 @@ export class AedesRedis implements AedesCluster {
         {
           cache: this._cache,
           topology: connection.topology,
-          hint: 'A proxy such as Twemproxy has no pub/sub, which carries the messages between the pods. A Redis Cluster would work in the libraries, but it is not verified here, so it is refused instead of half supported.',
-          fix: 'Point the broker at a single Redis or Sentinel: a CacheIoredis set up without .cluster() and .proxy().',
+          hint: 'A proxy such as Twemproxy has no pub/sub, which carries the messages between the pods. On a Redis Cluster the persistence looks for the retained messages of a filter with a wildcard by scanning every node itself, and the prefix of the keys does not reach that scan: a new subscriber of such a filter would get no retained message (tried on six nodes, 2026-12-23).',
+          fix: 'Point the broker at a single Redis: a CacheIoredis set up without .cluster() and .proxy().',
         },
       );
     }

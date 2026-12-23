@@ -26,7 +26,9 @@ import { mqttRelay } from './relay.ts';
 
 /**
  * Puts the broker of the process, when one is attached, into the lifecycle: it listens at
- * bootstrap, before the connections open, and closes at shutdown, after them. Joins the
+ * bootstrap, before the connections open, and closes at shutdown, after them. The broker gets a
+ * non-critical health check, `mqtt-broker-<name>`, through `healthChecks` of `@leyyo/core`: it
+ * listens, and what it depends on answers (`checkHealth` of the provider). Joins the
  * application when the package is imported; never call it yourself.
  */
 @Injectable()
@@ -37,7 +39,17 @@ export class MqttBrokerHost {
     if (mqttRelay.isActive) {
       return;
     }
-    await provider.find(MqttBrokerProvider)?.listen();
+    const broker = provider.find(MqttBrokerProvider);
+    if (broker === undefined) {
+      return;
+    }
+    const name = `mqtt-broker-${broker.name}`;
+    if (!healthChecks.has(name)) {
+      // Non-critical, as the connections are: a broker that does not listen, or whose shared
+      // store is away, makes the service `DEGRADED`.
+      healthChecks.register({ name, critical: false, check: () => broker.checkHealth() });
+    }
+    await broker.listen();
   }
 
   /** Disconnects the clients and stops listening. */

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.78 (2026-12-23)
+
+mqtt: embedded brokers report health; the clustered broker no longer loses a QoS 2 message or the process while Redis is away (mqtt-324)
+
 ## 2.0.77 (2026-12-23)
 
 mqtt: a publish with a deadline sets the Message Expiry Interval on MQTT 5 (server-441)

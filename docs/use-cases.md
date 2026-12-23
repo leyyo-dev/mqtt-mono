@@ -786,6 +786,36 @@ cross again; a shutdown while it is away ends within seconds.
 
 **mqtt-u322** mqtt-t311, mqtt-t313, mqtt-t314, mqtt-t321
 
+## A pod whose broker lost Redis is seen, and its clients are told the truth
+
+**Situation.** The embedded broker runs on several pods and Redis goes away for a minute. The
+pods keep listening, so the load balancer and the dashboard see nothing; devices publish into a
+broker that cannot deliver. The team wants the pod marked, and wants to know what a device sees
+meanwhile, before it happens in production.
+
+**In NestJS.** Nothing; Aedes with its Redis libraries logs errors of the connections. A health
+indicator is written by hand for connections the application did not make. With the libraries'
+default connections a command queued during the outage is sent when Redis is back, so a QoS 2
+message whose record arrived late is answered as a duplicate and never published, and a
+subscribe during the outage ends the process (the stream of retained messages has no error
+listener).
+
+**What Leyyo offers.** The broker has a health check, `mqtt-broker-<name>`: it listens, and the
+three Redis connections of `AedesRedis` answer; otherwise the check is `DOWN` with the state of
+each connection and the pod is `DEGRADED`. While Redis is away a publish is refused by closing
+its publisher at once, nothing is written late, a subscribe is answered and works when Redis is
+back, and a connect is closed without a CONNACK. The README says each case, with the one that
+costs a message: Aedes acknowledges QoS 1 before it publishes.
+
+**What it brings.**
+
+- The outage shows on the readiness report, per connection, instead of only in the logs.
+- A QoS 2 message sent again after the outage is delivered once, not lost.
+- No process that ends because a device subscribed at the wrong moment.
+- Devices that reconnect by themselves get back in when Redis is back, with their sessions.
+
+**mqtt-u335** mqtt-t325, mqtt-t326, mqtt-t327, mqtt-t328, mqtt-t329, mqtt-t330, mqtt-t331, mqtt-t332
+
 ## Two brokers on one Redis stay apart
 
 **Situation.** Two services run an embedded broker each and share one Redis, or staging and a

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.26 (2026-12-23)
+
+mqtt: embedded brokers report health; the clustered broker no longer loses a QoS 2 message or the process while Redis is away (mqtt-324)
+
 ## 2.0.25 (2026-12-23)
 
 mqtt: mqtt-aedes-redis lets several pods share the embedded broker's sessions, retained messages and deliveries through Redis (mqtt-5)

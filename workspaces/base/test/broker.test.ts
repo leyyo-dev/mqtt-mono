@@ -1,6 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { isolated, provider, stereotypes, testResets, type ProviderFactory } from '@leyyo/core';
 import {
   MqttBrokerHost,
@@ -8,6 +8,7 @@ import {
   MqttBrokerSetup,
   MqttHost,
   mqtts,
+  MqttUnavailableError,
   type MqttBrokerAddress,
   type MqttBrokerSetupOptions,
 } from '@leyyo/mqtt';
@@ -129,5 +130,30 @@ describe('mqtt-broker area', () => {
     await testResets.$testRun();
     const broker = FakeBrokerProvider.create().broker({ port: 0, maxPacketBytes: 4096 }).attach();
     assert.equal(broker.maxPacketBytes, 4096);
+  });
+
+  test('[mqtt-t331] the broker host registers a non-critical health check of the broker, which fails while the broker does not listen', async () => {
+    await testResets.$testRun();
+    const broker = FakeBrokerProvider.create().broker({ port: 0 }).attach();
+    const infra = testTool.infra();
+    assert.equal(infra.checks.has('mqtt-broker-fake'), false);
+    const host = new MqttBrokerHost();
+    await host.start();
+    const check = infra.checks.get('mqtt-broker-fake');
+    assert.equal(check?.critical, false);
+    const signal = new AbortController().signal;
+    assert.equal(await check.check(signal), undefined);
+    assert.equal(await broker.checkHealth(), undefined);
+    // A second start registers nothing again.
+    await host.start();
+    await host.stop();
+    await assert.rejects(
+      check.check(signal),
+      (e: unknown) =>
+        e instanceof MqttUnavailableError &&
+        e.params['connection'] === 'fake' &&
+        e.params['op'] === 'listen',
+    );
+    await testResets.$testRun();
   });
 });

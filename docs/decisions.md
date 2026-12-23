@@ -310,3 +310,65 @@ doing the todo item, none of them by the user yet.
     Aedes's `aedes-persistence` 11 (11 brings its own 10) and has `cleanIncoming`, which Aedes 1.2
     calls. It depends on ioredis 5, so a second copy of ioredis is installed for it; it is given
     the connection and opens none.
+
+## 2026-12-23: the clustered broker while Redis is away, its health and its topologies (mqtt-324)
+
+What the first round left open, tried through a proxy that cuts Redis off and on `ly-redis-cluster`.
+The decisions below were taken by Claude while doing the todo item, none of them by the user yet.
+Decision 3 of the entry above (all three connections queue) and its decision 7 (Sentinel named as
+supported) are replaced by 2 and 5 here.
+
+1. **The health check is the broker's, non-critical.** `MqttBrokerProvider.checkHealth()` fails
+   with `MqttUnavailableError` while the broker does not listen; `MqttBrokerHost` registers it as
+   `mqtt-broker-<name>` through `healthChecks` of `@leyyo/core`. `AedesProvider` adds what its
+   cluster answers (`check` of `AedesClusterParts`, optional), and `AedesRedis` answers from its
+   three connections: the state of one that is not ready, a `PING` on a ready one (a subscribing
+   connection takes it), `DOWN` unless all three answer. Non-critical like every connection of
+   the area and of the other areas: the service is `DEGRADED`, not `DOWN`. A pod taken out of the
+   load balancer would drop the clients that are connected and idle, and every pod has lost the
+   same Redis, so none would be left. **To confirm by the user:** whether a broker without its
+   Redis should make the pod not ready instead.
+2. **The store and the publishing connection do not queue; the subscribing one does.** With
+   ioredis's offline queue a command sent while Redis was away failed for its caller at the
+   command timeout and was still sent when Redis came back. Seen in a test: the record of a QoS 2
+   message (`incomingStorePacket`) landed after its publisher had been closed; the publisher sent
+   the message again, Aedes found the record, answered PUBREC as for a duplicate and never
+   published it. The message was lost with a completed QoS 2 exchange. So the store and the
+   publishing connection run with `enableOfflineQueue: false` and
+   `autoResendUnfulfilledCommands: false`: a command fails at once and is never sent later
+   (mqtt-t326). The subscribing connection keeps its queue: Aedes has sent the SUBACK by the time
+   a (P)SUBSCRIBE fails and never asks again, so the command must reach Redis when it is back
+   (mqtt-t327). The cost: a client whose command was on its way at the cut is closed, where it
+   waited before.
+3. **Aedes's unguarded retained stream gets a listener.** After the SUBACK Aedes pipes the stream
+   of retained messages to the subscriber without an `error` listener; a store that fails the read
+   ended the process with an uncaught exception (seen with a subscribe while Redis was away).
+   `AedesProvider` gives the streams of every persistence it runs (`.cluster(...)` and
+   `.aedes({ persistence })`) a listener that logs (mqtt-t332). The subscriber gets no retained
+   message for that subscribe and is not told; closing it was the other way, and Aedes has no
+   hook for it.
+4. **A Redis Cluster stays refused.** Tried on six nodes (`ly-redis-cluster`, three primaries)
+   with the store as `conn` with `cluster: true` and two `Cluster` copies for the queue, under
+   the key prefix. Publishes between pods with QoS 0, 1 and 2, a persistent session that moves,
+   wills and the takeover of a client id worked: classic pub/sub reaches every node of a cluster,
+   and the persistence sends one key per command there. What broke: the retained messages of a
+   filter with a wildcard. In cluster mode the persistence stores a key per retained message and
+   finds them by `scanBufferStream({ match: 'retained:<prefix>*' })` on each primary's own
+   client (`cluster.nodes('master')`). ioredis's `keyPrefix` is applied by the `Cluster` to key
+   arguments only: the node clients have none, the `MATCH` pattern gets none, and the keys that
+   come back would carry it. So the scan finds nothing and a new subscriber of `state/#` gets no
+   retained message (mqtt-t316 failed there), while a filter without a wildcard is read by key
+   and works. Without the prefix it would work, and two brokers or a cache on one cluster would
+   share keys (decision 4 of the entry above). Wrapping the node clients of the library was the
+   other way: code of ours inside the library's cluster path, for a broker that is experimental.
+   The hint of `leyyo.mqtt.aedes-redis.topology` says the reason.
+5. **Sentinel is neither refused nor verified.** The catalog has no Sentinel. A `CacheIoredis`
+   with `sentinels` in `.native(...)` is `standalone` for the cache connection and so for the
+   broker; `duplicate()` keeps the sentinels, and `mqemitter-redis` skips the hello channel of
+   Sentinel. It was not run, and the README says so instead of naming it as supported. Refusing
+   it would take the usual way to a Redis that fails over from a broker whose only copy is Redis.
+6. **What the tests show while Redis is away** is in the README of `@leyyo/mqtt-aedes-redis`: a
+   QoS 0 and a QoS 1 publish are dropped and the publisher is closed, the QoS 1 one after its
+   PUBACK (Aedes acknowledges QoS 1 before it publishes; this is Aedes's order, not changed here);
+   a QoS 2 publish gets no PUBREC and is delivered once when sent again; a subscribe is answered
+   at the command timeout and works when Redis is back; a connect is closed without a CONNACK.

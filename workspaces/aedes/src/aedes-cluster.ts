@@ -1,3 +1,5 @@
+import type { MqttBrokerHealth } from '@leyyo/mqtt';
+
 /** What a clustered Aedes runs on, opened for one start of the broker. */
 export interface AedesClusterParts {
   /**
@@ -10,6 +12,12 @@ export interface AedesClusterParts {
    * pods.
    */
   readonly mq: object;
+  /**
+   * Asks the store whether it answers, for the health check of the broker: `DOWN` with the state
+   * of its connections in the details when one is away. It never throws and never logs. A store
+   * without it is not checked.
+   */
+  check?(): Promise<MqttBrokerHealth>;
   /** Releases what `open` made; called once Aedes closed, or when it does not close in time. */
   close(): Promise<void>;
 }

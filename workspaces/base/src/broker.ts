@@ -6,6 +6,7 @@ import {
   Provider,
   ProviderSetup,
 } from '@leyyo/core';
+import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 
 /** The largest remaining length MQTT can encode (four bytes of 7 bits). */
 const MQTT_MAX_REMAINING_LENGTH = 268_435_455;
@@ -19,6 +20,15 @@ export interface MqttBrokerAddress {
   readonly port: number;
   /** The port of MQTT over WebSocket, when the broker has one (`wsPort`). */
   readonly wsPort?: number;
+}
+
+/**
+ * What a broker answers its health check with (`checkHealth`) once it listens: `DOWN` when what it
+ * depends on (the store its pods share) does not answer, with the state of it in the details.
+ */
+export interface MqttBrokerHealth {
+  readonly status: 'UP' | 'DOWN';
+  readonly details: Readonly<Record<string, unknown>>;
 }
 
 /** Leyyo options of every MQTT broker (`.broker(...)`). */
@@ -182,6 +192,20 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
         fix: "Authenticate the clients (.aedes({ authenticate, authorizePublish, authorizeSubscribe })), listen on loopback (.broker({ host: '127.0.0.1' })), or, only for local development, .broker({ isAnonymousAllowed: true }).",
       },
     );
+  }
+
+  /**
+   * The check of the broker (`mqtt-broker-<name>` of `MqttBrokerHost`): it listens. A broker that
+   * depends on more (the store of a clustered one) checks that too and answers its state.
+   * @throws {MqttUnavailableError} When the broker does not listen.
+   */
+  checkHealth(): Promise<MqttBrokerHealth | undefined> {
+    if (this.address === undefined) {
+      return Promise.reject(
+        new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'listen' }),
+      );
+    }
+    return Promise.resolve(undefined);
   }
 
   /** The address once it listens, else `undefined`. */

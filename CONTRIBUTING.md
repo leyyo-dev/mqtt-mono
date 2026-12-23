@@ -32,7 +32,10 @@ own services go through pub/sub, work that must not be lost through a broker.
   `eager` nor `MQTT_EAGER` says otherwise.
 - A broker running inside the process is a provider of the `mqtt-broker` area
   (`MqttBrokerProvider`, defined in the base), not a data source: it runs in the process. `MqttBrokerHost` starts it at bootstrap, before
-  the connections open, and closes it at shutdown, after them.
+  the connections open, and closes it at shutdown, after them, and registers its non-critical
+  health check `mqtt-broker-<name>`, which asks `checkHealth()` of the provider: it listens, and
+  what it depends on answers (the store of `.cluster(...)`, through `check` of
+  `AedesClusterParts`; `AedesRedis` asks its three Redis connections).
 
 ## Dependencies
 
@@ -48,7 +51,9 @@ own services go through pub/sub, work that must not be lost through a broker.
 - `@leyyo/mqtt-aedes-redis` builds on `@leyyo/mqtt-aedes` (its `AedesCluster` contract, a peer) and
   on a `CacheIoredis` of leyyo/cache-mono (`@leyyo/cache`, `@leyyo/cache-ioredis`, peers from the
   registry), as the BullMQ driver of leyyo/queue-mono does: the Redis connection, its TLS policy
-  and its password have one place. It loads its two libraries when the broker starts. The broker
+  and its password have one place. Its store and its publishing connection run without ioredis's
+  offline queue and send nothing again after a reconnect; only the subscribing one queues
+  (`docs/decisions.md`, 2026-12-23, mqtt-324). It loads its two libraries when the broker starts. The broker
   without `.cluster(...)` depends on none of it (`docs/decisions.md`, 2026-12-23).
 - A connection opens at start only when a subscriber uses it or it is eager (`dsr.3.8`): `eager`
   and `listeners` of the options, `MQTT_{DRIVER}_EAGER` / `_LISTENERS`, and the area's

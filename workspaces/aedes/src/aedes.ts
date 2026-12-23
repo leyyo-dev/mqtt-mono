@@ -1,12 +1,13 @@
 import type { EventEmitter } from 'node:events';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer, type AddressInfo, type Server } from 'node:net';
-import type { Duplex } from 'node:stream';
+import { type Duplex, Readable } from 'node:stream';
 import { DeveloperError, logger, type ProviderFactory } from '@leyyo/core';
 import {
   MqttBrokerProvider,
   MqttBrokerSetup,
   type MqttBrokerAddress,
+  type MqttBrokerHealth,
   type MqttBrokerSetupOptions,
 } from '@leyyo/mqtt';
 import { Aedes, type AedesOptions } from 'aedes';
@@ -175,6 +176,7 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
 
   /** Makes Aedes with the listeners that keep its errors from stopping the process. */
   private _create(options: AedesOptions | undefined): Aedes {
+    this._guardRetained(options?.persistence);
     const native = new Aedes(options);
     // The client id names a device (personal data), so it is not logged.
     native.on('clientError', (_client, e) => {
@@ -187,6 +189,34 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
       log.error('the MQTT broker failed', e);
     });
     return native;
+  }
+
+  /**
+   * Gives the streams of retained messages of a persistence an `error` listener. Aedes pipes such
+   * a stream to a new subscriber without one, so a store that fails the read (a Redis that is
+   * away) would end the process with an uncaught exception; the failure is logged, and the
+   * subscriber, whose SUBACK is sent already, gets no retained message.
+   */
+  private _guardRetained(persistence: unknown): void {
+    if (persistence === null || typeof persistence !== 'object') {
+      return;
+    }
+    const store = persistence as Record<string, unknown>;
+    for (const method of ['createRetainedStream', 'createRetainedStreamCombi']) {
+      const create = store[method];
+      if (typeof create !== 'function') {
+        continue;
+      }
+      store[method] = (...args: unknown[]): unknown => {
+        const stream: unknown = Reflect.apply(create, persistence, args);
+        if (stream instanceof Readable) {
+          stream.on('error', (e: unknown) => {
+            log.warn('the MQTT broker could not read the retained messages of a subscription', e);
+          });
+        }
+        return stream;
+      };
+    }
   }
 
   /**
@@ -215,6 +245,16 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
   /** The address once it listens. */
   get address(): MqttBrokerAddress | undefined {
     return this._address;
+  }
+
+  /**
+   * The check of the broker: it listens, and with `.cluster(...)` the store its pods share answers
+   * (`DOWN` with the state of the store's connections otherwise).
+   * @throws {MqttUnavailableError} When the broker does not listen.
+   */
+  override async checkHealth(): Promise<MqttBrokerHealth | undefined> {
+    await super.checkHealth();
+    return this._parts?.check?.();
   }
 
   /** Starts Aedes and listens on the port. Concurrent calls share the start. */

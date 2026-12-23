@@ -601,7 +601,10 @@ The `mqtt-broker` area holds one provider (`AedesProvider` of `@leyyo/mqtt-aedes
 after them. The broker takes the connections and messages of clients (its `direction` is
 `inbound`), so it always listens at bootstrap; `eager` and `listeners` do not apply to it (mqtt-t73). In an
 isolated worker of `@leyyo/core` it never starts, so a worker never binds the broker's port (mqtt-t254;
-"Publishers in an isolated worker").
+"Publishers in an isolated worker"). The broker has a non-critical health check,
+`mqtt-broker-<name>`: `checkHealth()` of the provider fails with `MqttUnavailableError` while it
+does not listen, and a broker that depends on more (the Redis of a clustered one) answers `DOWN`
+with the state of it, so the service is `DEGRADED` (mqtt-t331).
 
 ## Errors
 

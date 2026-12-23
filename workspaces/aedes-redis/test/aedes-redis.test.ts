@@ -21,6 +21,9 @@ const url = testTool.envOf('CACHE_IOREDIS')['url'];
 /** A port nothing listens on. */
 const NOWHERE = 'redis://127.0.0.1:1';
 
+/** The command timeout of the cache connection in the tests of a Redis that is away. */
+const COMMAND_TIMEOUT_MS = 500;
+
 let run = 0;
 
 /** A message a test client got. */
@@ -40,10 +43,17 @@ interface TestClient {
 }
 
 /** The cache connection `store` of a test, on the Redis of the catalog (or `to`), under its own prefix. */
-async function store(to: string | undefined = url): Promise<CacheIoredis> {
+async function store(
+  to: string | undefined = url,
+  commandTimeoutMs?: number,
+): Promise<CacheIoredis> {
   run += 1;
   const connection = CacheIoredis.create('store')
-    .configure({ url: to ?? '', prefix: `mqtt-t-${String(process.pid)}-${String(run)}` })
+    .configure({
+      url: to ?? '',
+      prefix: `mqtt-t-${String(process.pid)}-${String(run)}`,
+      ...(commandTimeoutMs === undefined ? {} : { commandTimeoutMs }),
+    })
     .attach();
   onTestFinished(async () => {
     if (connection.isConnected) {
@@ -91,9 +101,160 @@ async function client(
   return { client: native, got, hasSession: connack.sessionPresent };
 }
 
+/**
+ * A TCP proxy in front of the Redis of the catalog: `drop()` cuts every connection and stops
+ * listening (Redis is away), `serve()` listens again on the same port (it is back).
+ */
+class RedisProxy {
+  private readonly _target = new URL(url ?? NOWHERE);
+  private readonly _sockets = new Set<Socket>();
+  private _server: Server | undefined;
+  private _port = 0;
+
+  /** A listening proxy, dropped when the test ends. */
+  static async open(): Promise<RedisProxy> {
+    const proxy = new RedisProxy();
+    await proxy.serve();
+    onTestFinished(() => proxy.drop());
+    return proxy;
+  }
+
+  /** The URL of the Redis through the proxy. */
+  get url(): string {
+    const through = new URL(this._target.href);
+    through.hostname = '127.0.0.1';
+    through.port = String(this._port);
+    return through.href;
+  }
+
+  async serve(): Promise<void> {
+    const server = createServer((socket) => {
+      const up = connectSocket(Number(this._target.port), this._target.hostname);
+      [socket, up].forEach((s) => {
+        this._sockets.add(s);
+        s.on('error', () => undefined);
+        s.once('close', () => this._sockets.delete(s));
+      });
+      socket.pipe(up).pipe(socket);
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(this._port, '127.0.0.1', resolve);
+    });
+    this._port = (server.address() as { port: number }).port;
+    this._server = server;
+  }
+
+  /**
+   * Cuts Redis off, once what the pods had on their way was answered: a command in flight at the
+   * cut fails, and with it the client it was for, which is not what these tests look at.
+   */
+  async drop(): Promise<void> {
+    const server = this._server;
+    this._server = undefined;
+    if (server === undefined) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const closed = once(server, 'close');
+    server.close();
+    this._sockets.forEach((s) => s.destroy());
+    await closed;
+  }
+}
+
 /** The ioredis client of a cache connection of one server. */
 function redisOf(connection: CacheIoredis): Redis {
   return connection.native as Redis;
+}
+
+/** What a client that tries to connect ends with: its CONNACK, or its connection closed without one. */
+function attempt(
+  broker: AedesProvider,
+  options: mqttjs.IClientOptions,
+): Promise<'connected' | 'closed'> {
+  const native = mqttjs.connect(`mqtt://127.0.0.1:${String(broker.address?.port)}`, {
+    protocolVersion: 4,
+    reconnectPeriod: 0,
+    ...options,
+  });
+  onTestFinished(() => native.endAsync(true));
+  native.on('error', () => undefined);
+  return new Promise((resolve) => {
+    native.once('connect', () => {
+      resolve('connected');
+    });
+    native.once('close', () => {
+      resolve('closed');
+    });
+  });
+}
+
+/**
+ * A client whose connect the broker finished: Aedes reads the queue of a session after its
+ * CONNACK, and a Redis lost in the middle of that read closes the client. The answer to a second
+ * packet (an UNSUBSCRIBE of a filter nobody has) comes after it.
+ */
+async function settled(broker: AedesProvider, options: mqttjs.IClientOptions): Promise<TestClient> {
+  const made = await client(broker, options);
+  await made.client.unsubscribeAsync('settled/none');
+  return made;
+}
+
+/** Resolves when the connection of a client closed. */
+function closed(of: TestClient): Promise<void> {
+  return new Promise((resolve) => {
+    of.client.once('close', resolve);
+  });
+}
+
+/**
+ * The pods of a broker behind a proxy to Redis, with a command timeout of half a second, and the
+ * waits for what the pods tell: `away()` drops the proxy and waits until every connection of the
+ * pods told its loss, `back()` serves again and waits until every one told its return.
+ */
+class Outage {
+  private readonly _lines = logger.$testCapture();
+
+  private constructor(
+    private readonly _proxy: RedisProxy,
+    readonly pods: readonly AedesProvider[],
+  ) {}
+
+  static async open(...names: string[]): Promise<Outage> {
+    const proxy = await RedisProxy.open();
+    await store(proxy.url, COMMAND_TIMEOUT_MS);
+    const pods: AedesProvider[] = [];
+    for (const name of names) {
+      pods.push(await pod(name));
+    }
+    return new Outage(proxy, pods);
+  }
+
+  async away(): Promise<void> {
+    this._lines.length = 0;
+    await this._proxy.drop();
+    await this._told('the MQTT broker lost a Redis connection, reconnecting');
+  }
+
+  async back(): Promise<void> {
+    await this._proxy.serve();
+    await this._told('a Redis connection of the MQTT broker is back');
+  }
+
+  /** How often a message was logged since Redis went away. */
+  told(message: string): number {
+    return this._lines.filter((l) => l.message === message).length;
+  }
+
+  /** Three connections for each pod. */
+  private async _told(message: string): Promise<void> {
+    await vi.waitFor(
+      () => {
+        assert.equal(this.told(message), this.pods.length * 3);
+      },
+      { timeout: 15_000 },
+    );
+  }
 }
 
 /** The texts a client got, in order. */
@@ -324,43 +485,15 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
   });
 
   test('[mqtt-t321] a lost Redis is told once per connection, its return too, and messages cross the pods again; a close while it is away does not hang', async () => {
-    const target = new URL(url ?? NOWHERE);
-    const sockets = new Set<Socket>();
-    const serve = (port: number): Promise<Server> =>
-      new Promise((resolve) => {
-        const server = createServer((socket) => {
-          const up = connectSocket(Number(target.port), target.hostname);
-          [socket, up].forEach((s) => {
-            sockets.add(s);
-            s.on('error', () => undefined);
-            s.once('close', () => sockets.delete(s));
-          });
-          socket.pipe(up).pipe(socket);
-        });
-        server.listen(port, '127.0.0.1', () => {
-          resolve(server);
-        });
-      });
-    const drop = async (server: Server): Promise<void> => {
-      const closed = once(server, 'close');
-      server.close();
-      sockets.forEach((s) => s.destroy());
-      await closed;
-    };
-    let proxy = await serve(0);
-    onTestFinished(() => drop(proxy));
-    const { port } = proxy.address() as { port: number };
-    const through = new URL(target.href);
-    through.hostname = '127.0.0.1';
-    through.port = String(port);
-    await store(through.href);
+    const proxy = await RedisProxy.open();
+    await store(proxy.url);
     const [a, b] = [await pod('a'), await pod('b')];
-    const reader = await client(b, { clientId: 'reader' });
+    const reader = await settled(b, { clientId: 'reader' });
     await reader.client.subscribeAsync('line/#', { qos: 1 });
-    const writer = await client(a, { clientId: 'writer' });
+    const writer = await settled(a, { clientId: 'writer' });
     const lines = logger.$testCapture();
     const told = (message: string): number => lines.filter((l) => l.message === message).length;
-    await drop(proxy);
+    await proxy.drop();
     // Three connections for each of the two pods.
     await vi.waitFor(
       () => {
@@ -368,7 +501,7 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
       },
       { timeout: 5000 },
     );
-    proxy = await serve(port);
+    await proxy.serve();
     await vi.waitFor(
       () => {
         assert.equal(told('a Redis connection of the MQTT broker is back'), 6);
@@ -381,10 +514,135 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
       testMatch.same(texts(reader), ['again']);
     });
     // Away for good: both pods still close.
-    await drop(proxy);
+    await proxy.drop();
     const started = Date.now();
     await Promise.all([a.close(), b.close()]);
     assert.ok(Date.now() - started < 4000);
     assert.equal(a.address, undefined);
+  }, 30_000);
+});
+
+describe.skipIf(url === undefined)('a clustered broker while Redis is away', () => {
+  test('[mqtt-t325] while Redis is away a QoS 0 publish is taken and a QoS 1 publish is acknowledged, neither reaches a subscriber, not even on the same pod, and the publisher is closed', async () => {
+    const outage = await Outage.open('a');
+    const [a] = outage.pods as [AedesProvider];
+    const local = await settled(a, { clientId: 'local' });
+    await local.client.subscribeAsync('line/#', { qos: 1 });
+    const zero = await settled(a, { clientId: 'zero' });
+    const one = await settled(a, { clientId: 'one' });
+    await outage.away();
+    const gone = Promise.all([closed(zero), closed(one)]);
+    await zero.client.publishAsync('line/0', 'q0', { qos: 0 });
+    // Aedes answers PUBACK before it publishes: the acknowledgement says nothing here.
+    const acknowledged = await one.client.publishAsync('line/1', 'q1', { qos: 1 });
+    assert.equal(acknowledged?.cmd, 'publish');
+    assert.equal(one.client.connected, true);
+    await gone;
+    testMatch.same(texts(local), []);
+    // A client that sent nothing stays.
+    assert.equal(local.client.connected, true);
+    assert.equal(a.native.connectedClients, 1);
+  }, 30_000);
+
+  test('[mqtt-t326] while Redis is away a QoS 2 publish gets no PUBREC and its publisher is closed; sent again in its session once Redis is back, it is delivered once', async () => {
+    const outage = await Outage.open('a');
+    const [a] = outage.pods as [AedesProvider];
+    const local = await settled(a, { clientId: 'local' });
+    await local.client.subscribeAsync('line/#', { qos: 2 });
+    const two = await settled(a, { clientId: 'two', clean: false, reconnectPeriod: 200 });
+    const answers: string[] = [];
+    two.client.on('packetreceive', (packet) => answers.push(packet.cmd));
+    await outage.away();
+    const gone = closed(two);
+    const published = two.client.publishAsync('line/2', 'q2', { qos: 2 });
+    await gone;
+    testMatch.same(answers, []);
+    await outage.back();
+    // MQTT.js connects again, keeps the message of its session and sends it again with its id.
+    await published;
+    await vi.waitFor(() => {
+      testMatch.same(
+        local.got.map((g) => [g.topic, g.text, g.qos]),
+        [['line/2', 'q2', 2]],
+      );
+    });
+    assert.ok(answers.includes('pubrec'));
+  }, 30_000);
+
+  test('[mqtt-t327] a subscribe while Redis is away is answered at the command timeout without its retained messages, the client stays, and the subscription takes messages of the other pod once Redis is back', async () => {
+    const outage = await Outage.open('a', 'b');
+    const [a, b] = outage.pods as [AedesProvider, AedesProvider];
+    const late = await settled(a, { clientId: 'late' });
+    await outage.away();
+    const started = Date.now();
+    const granted = await late.client.subscribeAsync('late/#', { qos: 1 });
+    assert.ok(Date.now() - started >= COMMAND_TIMEOUT_MS - 50);
+    testMatch.same(
+      granted.map((g) => [g.topic, g.qos]),
+      [['late/#', 1]],
+    );
+    assert.equal(late.client.connected, true);
+    // The read of the retained messages failed; Aedes had sent the SUBACK by then.
+    await vi.waitFor(() => {
+      assert.equal(
+        outage.told('the MQTT broker could not read the retained messages of a subscription'),
+        1,
+      );
+    });
+    await outage.back();
+    const writer = await client(b, { clientId: 'writer' });
+    await writer.client.publishAsync('late/1', 'after', { qos: 1 });
+    await vi.waitFor(() => {
+      testMatch.same(texts(late), ['after']);
+    });
+  }, 30_000);
+
+  test('[mqtt-t328] a connect while Redis is away is closed without a CONNACK, with a clean and with a persistent session; once Redis is back the session is there with its subscription', async () => {
+    const outage = await Outage.open('a');
+    const [a] = outage.pods as [AedesProvider];
+    const before = await client(a, { clientId: 'device-4', clean: false });
+    await before.client.subscribeAsync('commands/device-4', { qos: 1 });
+    await before.client.endAsync();
+    await outage.away();
+    assert.equal(await attempt(a, { clientId: 'fresh' }), 'closed');
+    assert.equal(await attempt(a, { clientId: 'device-4', clean: false }), 'closed');
+    assert.equal(a.native.connectedClients, 0);
+    await outage.back();
+    const writer = await client(a, { clientId: 'writer' });
+    await writer.client.publishAsync('commands/device-4', 'reboot', { qos: 1 });
+    // Aedes answers PUBACK first; the answer to a second packet says the publish is done.
+    await writer.client.unsubscribeAsync('settled/none');
+    const after = await client(a, { clientId: 'device-4', clean: false });
+    assert.equal(after.hasSession, true);
+    await vi.waitFor(() => {
+      testMatch.same(texts(after), ['reboot']);
+    });
+  }, 30_000);
+
+  test('[mqtt-t329] the health check of a clustered broker is UP while its three Redis connections answer, DOWN with their states while Redis is away, UP again when it is back, and fails once the broker closed', async () => {
+    const outage = await Outage.open('a');
+    const [a] = outage.pods as [AedesProvider];
+    const ready = { store: 'ready', publish: 'ready', subscribe: 'ready' };
+    testMatch.same(await a.checkHealth(), {
+      status: 'UP',
+      details: { cache: 'store', redis: ready },
+    });
+    // A subscribing connection answers the ping too.
+    const reader = await settled(a, { clientId: 'reader' });
+    await reader.client.subscribeAsync('line/#', { qos: 1 });
+    assert.equal((await a.checkHealth())?.status, 'UP');
+    await outage.away();
+    const down = await a.checkHealth();
+    assert.equal(down?.status, 'DOWN');
+    const states = Object.entries(down.details['redis'] as Record<string, string>);
+    testMatch.same(
+      states.map(([role]) => role),
+      ['store', 'publish', 'subscribe'],
+    );
+    assert.ok(states.every(([, state]) => state !== 'ready'));
+    await outage.back();
+    testMatch.same((await a.checkHealth())?.details['redis'], ready);
+    await a.close();
+    await assert.rejects(a.checkHealth(), (e: unknown) => e instanceof MqttUnavailableError);
   }, 30_000);
 });

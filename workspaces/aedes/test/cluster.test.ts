@@ -1,13 +1,24 @@
+import { connect } from 'node:net';
+import { Readable } from 'node:stream';
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
 import { logger, testResets } from '@leyyo/core';
+import { MqttUnavailableError, type MqttBrokerHealth } from '@leyyo/mqtt';
 import { AedesProvider, type AedesCluster, type AedesClusterParts } from '@leyyo/mqtt-aedes';
 import memoryPersistence from 'aedes-persistence';
 import mqemitter from 'mqemitter';
 
 // The types of aedes-persistence name a default export; as CommonJS the module itself is the factory.
 const persistence = memoryPersistence as unknown as () => object;
+
+/** An MQTT 3.1.1 CONNECT with a clean session and the client id `ws`. */
+const CONNECT = Buffer.from([
+  0x10, 14, 0, 4, 0x4d, 0x51, 0x54, 0x54, 4, 2, 0, 60, 0, 2, 0x77, 0x73,
+]);
+
+/** A SUBSCRIBE of `state/#` with QoS 1, message id 1. */
+const SUBSCRIBE = Buffer.from([0x82, 12, 0, 1, 0, 7, ...Buffer.from('state/#'), 1]);
 
 /** The persistence and the message queue an Aedes runs on; its types leave them out. */
 interface Running {
@@ -23,6 +34,10 @@ class MemoryCluster implements AedesCluster {
   /** Leaves the message queue open when Aedes closes it. */
   isStuck = false;
   last: AedesClusterParts | undefined;
+  /** What the store answers its check with; no check without it. */
+  health: MqttBrokerHealth | undefined;
+  /** Fails every read of the retained messages. */
+  isRetainedLost = false;
 
   open(): Promise<AedesClusterParts> {
     if (this.failure !== undefined) {
@@ -33,9 +48,21 @@ class MemoryCluster implements AedesCluster {
     if (this.isStuck) {
       mq.close = () => undefined;
     }
+    const store = persistence() as { createRetainedStreamCombi?: unknown };
+    if (this.isRetainedLost) {
+      store.createRetainedStreamCombi = (): Readable =>
+        new Readable({
+          objectMode: true,
+          read(): void {
+            this.destroy(new Error('store away'));
+          },
+        });
+    }
+    const health = this.health;
     this.last = {
-      persistence: persistence(),
+      persistence: store,
       mq,
+      ...(health === undefined ? {} : { check: () => Promise.resolve(health) }),
       close: (): Promise<void> => {
         this.closed += 1;
         return Promise.resolve();
@@ -137,5 +164,65 @@ describe('a clustered Aedes broker', () => {
       lines.filter((l) => l.level === 'warn').map((l) => l.message),
       ['the MQTT broker released its shared store before Aedes closed'],
     );
+  });
+
+  test('[mqtt-t330] the health of a broker fails while it does not listen, and with a cluster it is what the store answers', async () => {
+    const plain = AedesProvider.create('plain').broker({ port: 0 }).attach();
+    onTestFinished(() => plain.close());
+    await assert.rejects(plain.checkHealth(), (e: unknown) => e instanceof MqttUnavailableError);
+    await plain.listen();
+    assert.equal(await plain.checkHealth(), undefined);
+    await testResets.$testRun();
+    const cluster = new MemoryCluster();
+    const broker = AedesProvider.create().cluster(cluster).broker({ port: 0 }).attach();
+    onTestFinished(() => broker.close());
+    await assert.rejects(broker.checkHealth(), (e: unknown) => e instanceof MqttUnavailableError);
+    // A store without a check is not asked.
+    await broker.listen();
+    assert.equal(await broker.checkHealth(), undefined);
+    await broker.close();
+    cluster.health = { status: 'DOWN', details: { store: 'reconnecting' } };
+    await broker.listen();
+    testMatch.same(await broker.checkHealth(), {
+      status: 'DOWN',
+      details: { store: 'reconnecting' },
+    });
+    await broker.close();
+    await assert.rejects(broker.checkHealth(), (e: unknown) => e instanceof MqttUnavailableError);
+  });
+
+  test('[mqtt-t332] a store that fails the read of the retained messages does not end the process: the subscriber gets its SUBACK and the failure is logged', async () => {
+    const cluster = new MemoryCluster();
+    cluster.isRetainedLost = true;
+    const broker = AedesProvider.create().cluster(cluster).broker({ port: 0 }).attach();
+    onTestFinished(() => broker.close());
+    const { port } = await broker.listen();
+    const lines = logger.$testCapture();
+    const socket = connect(port, '127.0.0.1');
+    onTestFinished(() => {
+      socket.destroy();
+    });
+    const answers: number[] = [];
+    socket.on('data', (data: Buffer) => {
+      answers.push(...data);
+    });
+    socket.write(CONNECT);
+    // CONNACK: accepted, no session.
+    await vi.waitFor(() => {
+      testMatch.same(answers, [0x20, 2, 0, 0]);
+    });
+    socket.write(SUBSCRIBE);
+    // SUBACK of message 1: QoS 1 granted.
+    await vi.waitFor(() => {
+      testMatch.same(answers.slice(4), [0x90, 3, 0, 1, 1]);
+    });
+    await vi.waitFor(() => {
+      testMatch.same(
+        lines.filter((l) => l.level === 'warn').map((l) => l.message),
+        ['the MQTT broker could not read the retained messages of a subscription'],
+      );
+    });
+    assert.equal(socket.destroyed, false);
+    assert.equal(broker.native.connectedClients, 1);
   });
 });

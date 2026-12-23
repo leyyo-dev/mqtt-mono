@@ -84,15 +84,31 @@ before, and installs none of this.
 - The pods of one broker share the cache prefix and the namespace; two brokers on one Redis differ
   in one of them and share neither messages nor keys (mqtt-t319). Redis has one channel space for
   all its databases, so the channels carry the prefix too.
-- The connection must be a `CacheIoredis` of one server or Sentinel. Another cache driver
+- The connection must be a `CacheIoredis` of one server. Another cache driver
   (`leyyo.mqtt.aedes-redis.not-ioredis`: the two libraries are written on ioredis, not on the
   node-redis of `@leyyo/cache-redis`), a Redis Cluster and a proxy
-  (`leyyo.mqtt.aedes-redis.topology`) are refused when the broker starts (mqtt-t312).
+  (`leyyo.mqtt.aedes-redis.topology`) are refused when the broker starts (mqtt-t312). A proxy has
+  no pub/sub. On a Redis Cluster the broker ran (publishes between pods, sessions, wills), but a
+  new subscriber of a filter with a wildcard got no retained message: the persistence scans the
+  nodes itself for them, and the prefix of the keys does not reach that scan
+  (`docs/decisions.md`, 2026-12-23). A primary behind Sentinel (the `sentinels` of
+  `.native(...)` of the cache connection) is not refused and was not run: the test containers
+  have no Sentinel.
 - The broker opens the cache connection when it is not open yet and makes three connections of its
   own from it, with the same URL, TLS, password and command timeout: the store, the publishes and
   the subscriptions (a subscribing Redis connection takes no other command). So a pod holds four
   connections to Redis with the cache connection's own. The cache connection is checked by the
   transport policy of `@leyyo/core` like every cache connection; the broker adds no setting of its own.
+- While Redis is away the store and the publishing connection refuse a command at once and never
+  send it later; the subscribing connection keeps a (P)SUBSCRIBE and sends it when Redis is back
+  ("What holds, and what does not").
+- Health: the check of the broker (`mqtt-broker-<name>`, registered by `MqttBrokerHost` of
+  `@leyyo/mqtt`, non-critical) asks the three connections. One that is reconnecting is told by
+  its state, a ready one answers a `PING`; unless all three answer the check is `DOWN` with
+  `{ cache, redis: { store, publish, subscribe } }` in its details, so the pod is `DEGRADED`
+  while its broker has lost Redis and `UP` again when it is back (mqtt-t329). It is `DEGRADED`,
+  not `DOWN`, as for every optional connection of Leyyo: the pod stays in the load balancer,
+  since its connected clients keep their connections and every pod shares the same Redis.
 - A Redis that cannot be reached at the start fails the start with `MqttUnavailableError` (503)
   and leaves no listening port (mqtt-t313, mqtt-t314).
 - `broker.native` (Aedes) exists once the broker started (`leyyo.mqtt.aedes.not-started` before):
@@ -101,13 +117,29 @@ before, and installs none of this.
 
 ## What holds, and what does not
 
-| Event                                      | What happens                                                                                                                                                                                                                                                 |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| a pod stops, or is replaced by a deploy    | nothing in Redis is lost: its clients connect to another pod and find their session, their queued messages and the retained messages there (mqtt-t316, mqtt-t317)                                                                                            |
-| a pod dies                                 | the same; the wills of its clients are published by another pod once its heartbeats stopped, after 3 to 7 minutes with Aedes's `heartbeatInterval` of a minute. A client that drops off a living pod has its will published at once (mqtt-t318)              |
-| the same client id connects to another pod | the older connection is closed (mqtt-t320)                                                                                                                                                                                                                   |
-| Redis is away for a while                  | told once per connection, and once when it is back; ioredis reconnects and subscribes again (mqtt-t321). Meanwhile a publish with QoS 1 or 2, a subscribe and a connect with a session fail or wait up to the command timeout; QoS 0 between pods is dropped |
-| Redis restarts **without its data**        | every retained message, every persistent session with its subscriptions, every queued message and every will is gone. Connected clients keep receiving; a client with `clean: false` that reconnects gets no session and subscribes again                    |
+| Event                                      | What happens                                                                                                                                                                                                                                    |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a pod stops, or is replaced by a deploy    | nothing in Redis is lost: its clients connect to another pod and find their session, their queued messages and the retained messages there (mqtt-t316, mqtt-t317)                                                                               |
+| a pod dies                                 | the same; the wills of its clients are published by another pod once its heartbeats stopped, after 3 to 7 minutes with Aedes's `heartbeatInterval` of a minute. A client that drops off a living pod has its will published at once (mqtt-t318) |
+| the same client id connects to another pod | the older connection is closed (mqtt-t320)                                                                                                                                                                                                      |
+| Redis is away for a while                  | told once per connection, and once when it is back; ioredis reconnects and subscribes again (mqtt-t321), and the health check of the broker is `DOWN` meanwhile (mqtt-t329). What clients see meanwhile is below                                |
+| Redis restarts **without its data**        | every retained message, every persistent session with its subscriptions, every queued message and every will is gone. Connected clients keep receiving; a client with `clean: false` that reconnects gets no session and subscribes again       |
+
+While Redis is away (mqtt-t325 to mqtt-t328, through a proxy that cuts the connections to Redis):
+
+| A client                                                   | What happens                                                                                                                                                                                          |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| stays connected and sends nothing                          | keeps its connection (keep-alive needs no Redis); it receives nothing, also from publishers of its own pod: every message goes through Redis                                                          |
+| publishes with QoS 0                                       | the message is dropped and the publisher's connection is closed (mqtt-t325)                                                                                                                           |
+| publishes with QoS 1                                       | gets its PUBACK, then the message is dropped and the connection is closed: Aedes acknowledges QoS 1 before it publishes, so **an acknowledged QoS 1 message can be lost** (mqtt-t325)                 |
+| publishes with QoS 2                                       | gets no PUBREC and its connection is closed; a client that sends the message again in its session once Redis is back has it delivered once (mqtt-t326)                                                |
+| subscribes (clean session)                                 | gets its SUBACK at the command timeout of the cache connection and stays; it gets no retained message for that subscribe (logged), and the subscription takes messages once Redis is back (mqtt-t327) |
+| connects, with a clean or a persistent session             | is closed without a CONNACK; once Redis is back a persistent session is found with its subscriptions and what was queued for it (mqtt-t328)                                                           |
+| had a command of the broker on its way to Redis at the cut | is closed, like a publisher                                                                                                                                                                           |
+
+A device that reconnects by itself keeps trying and gets in when Redis is back. A command of the
+store never reaches Redis after its client was told of the failure: a QoS 2 message whose record
+arrived late would be answered as a duplicate when sent again, and never be published.
 
 **Redis is the only copy.** Leyyo runs Redis as a cache: in memory, without disk. Under that rule
 the persistent sessions and retained messages of a clustered broker survive the pods, not Redis. A
@@ -126,8 +158,9 @@ restarted.
   every such subscription before it is forwarded, so a subscriber that missed it gets it when it
   next connects, on any pod. Aedes reads the queue at connect only, not while the client stays
   connected.
-- QoS 1 and 2 with a clean session: forwarded only. An online subscriber on another pod can miss a
-  message while that pod has lost Redis; on one pod it could not.
+- QoS 1 and 2 with a clean session: forwarded only. An online subscriber can miss a message while
+  its pod has lost Redis and the publisher's pod has not; on one pod without a cluster it could
+  not.
 - QoS 2 is delivered once also when the `PUBLISH` and the `PUBREL` of a client reach different
   pods: the ids in flight are in Redis (mqtt-t315).
 - The publisher is acknowledged when its pod handed the message over, not when a subscriber of

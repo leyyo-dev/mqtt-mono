@@ -82,5 +82,12 @@ AedesProvider.create()
   not close within 5 seconds (mqtt-t311). `.aedes({ persistence, mq })` still passes instances of
   your own through; next to `.cluster(...)` it is refused (`leyyo.mqtt.aedes.cluster-conflict`,
   mqtt-t309).
+- Health: `MqttBrokerHost` registers the non-critical check `mqtt-broker-<name>` (`aedes` by
+  default). It fails while the broker does not listen, and with `.cluster(...)` it is what the
+  shared store answers (`check` of `AedesClusterParts`): `DOWN` with the state of the store's
+  connections, so the pod is `DEGRADED` (mqtt-t330, mqtt-t331).
+- A persistence that fails the read of the retained messages of a new subscription (a shared store
+  that is away) is logged; Aedes pipes that stream without an error listener, which would end
+  the process. The subscriber has its SUBACK by then and gets no retained message (mqtt-t332).
 - Aedes has no shared subscriptions (`$share/...` is a plain filter in MQTT 3.1.1), on one pod and
   on several.
