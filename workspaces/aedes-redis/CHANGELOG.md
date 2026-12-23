@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.3 (2026-12-23)
+
+mqtt: ranges raised for the broker health check
+
 ## 2.0.2 (2026-12-23)
 
 mqtt: embedded brokers report health; the clustered broker no longer loses a QoS 2 message or the process while Redis is away (mqtt-324)
