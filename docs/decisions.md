@@ -373,6 +373,70 @@ supported) are replaced by 2 and 5 here.
    a QoS 2 publish gets no PUBREC and is delivered once when sent again; a subscribe is answered
    at the command timeout and works when Redis is back; a connect is closed without a CONNACK.
 
+## 2026-12-23: three losses the load showed in the clustered broker, and tests that wait on events (mqtt-358)
+
+The real-server tests of `@leyyo/mqtt-aedes-redis` failed under machine load (`mqtt-t317`,
+`mqtt-t326`, `mqtt-t328`). Each failure was traced on the wire before anything was changed; one
+was a test that waited on the wrong thing, two were defects of the broker that the load only made
+likely. The decisions below were taken by the agent while doing the todo item, none of them by
+the user yet.
+
+1. **The three Redis connections are one link (`RedisLink`, mqtt-t326, mqtt-t359).** After an
+   outage ioredis brings the store, the publishing and the subscribing connection back one by
+   one, and MQTT.js sends the QoS 2 message of its session again as soon as it gets a CONNACK.
+   Seen in `mqtt-t326`, with a completed PUBREC and PUBCOMP and no delivery after 20 s:
+   - the store was back before the publishing connection: Aedes stored the message, the publish
+     was refused, the client was closed, and the message sent again was answered as a duplicate;
+   - both were back before the subscribing connection had subscribed again: the publish reached
+     a Redis in which the pod was not subscribed, so its own subscribers never got it.
+     So a pod takes messages only while all three are ready and the subscribing one answered a
+     `PING` sent after its `ready` (Redis answers a connection in order, and ioredis sends its
+     subscriptions again at `ready`). While the link is down `sendCommand` of the store and of
+     the publishing connection rejects with `MqttUnavailableError`; `PING` passes for the health
+     check, which is `DOWN` until the link is up. ioredis replaces `sendCommand` the same way in
+     its monitor mode. The cost: a pod whose subscribing connection alone drops closes its
+     publishers for that time, where it silently lost their messages for its own subscribers
+     before. The other way, turning `autoResubscribe` off and subscribing again from a list of
+     our own, would have copied what ioredis already keeps.
+2. **A QoS 2 message whose publish failed is not a duplicate (`Qos2Repair` of
+   `@leyyo/mqtt-aedes`, mqtt-t361, mqtt-t362).** The link closes the window of an outage's end,
+   not the one between Aedes's two steps (store, then publish) when Redis goes away right there.
+   `AedesProvider` wraps `publish` of its Aedes: when the publish of a client's QoS 2 message
+   fails, the stored copy is removed (`incomingDelPacket`); when that fails too the message is
+   remembered in the process (at most 10000, the oldest dropped; `prd.6.1`) and
+   `incomingGetPacket` answers "not stored" for it once, so Aedes stores and publishes it when
+   it comes again. It holds for every persistence, also one passed through `.aedes(...)`. Not
+   covered: a client that comes back on another pod after both failed. Publishing before storing
+   was the other way; it turns the loss into a duplicate, and Aedes chose its order against that.
+3. **Nothing goes to a client before its CONNACK (`ConnackHold` of `@leyyo/mqtt-aedes`,
+   mqtt-t360).** Seen in `mqtt-t328` as raw bytes: PUBLISH, then CONNACK, then the same PUBLISH
+   from the queue; MQTT.js never told the client connected, so the test ran into its limit. Aedes
+   restores the subscriptions of a persistent session before the CONNACK and writes to a client
+   that still connects (`write` checks `connecting || connected`), so a message published during
+   the connect (here: a publish of another client that was still on its way to Redis) goes out
+   first, against MQTT-3.2.0-1. With a store on a server the window is several round trips long.
+   `AedesProvider` wraps `deliver0` and `deliverQoS` of every client it hands to Aedes and holds
+   their calls until `connackSent` of the broker, or the end of the stream. A message that is
+   both queued for the session and forwarded during the connect still arrives twice (QoS 1, at
+   least once): Aedes's behaviour, not changed.
+4. **The tests wait on what the broker tells, not on a time or on another packet.** Two beliefs
+   of the tests were wrong. A PUBACK does not say the publish is done (Aedes sends it first), and
+   neither does the answer to a later packet: `nextBatch` of Aedes runs on every `readable` of
+   the socket and lowers its counter, so packets that arrive in separate chunks are handled side
+   by side (`mqtt-t317` read the queued packet before it was written; `mqtt-t328` connected the
+   device while the publish was on its way). Now: `publish` of the pod (after the message is
+   queued for the sessions away and handed to Redis), `clientReady` (after the read of a
+   session's queue), `clientDisconnect`, the `message` event of the receiving client without a
+   limit of its own (the limit of the test ends it), and the line of the link for "Redis is back".
+   The retained message of `mqtt-t316` and `mqtt-t319` waits on `publish` too. No limit was
+   raised and no assertion loosened.
+5. **Verified.** `workspaces/aedes-redis/test/aedes-redis.test.ts` on `ly-redis`, in a loop with
+   40 `yes` processes next to the other agents' load (1-minute load 40 to 230): 6 of 12 runs
+   failed before; after, 20 of 20 passed with the 40 processes and 20 of 20 without them. Each new
+   test fails without its fix
+   (`mqtt-t359` without the guard of the link, `mqtt-t360` to `mqtt-t362` without the hold and the
+   repair).
+
 ## 2026-12-23: a connection attached after the host's bootstrap hook joins as it is attached (record-39)
 
 The agent's own decisions, the messaging sibling of decision 28 of leyyo/broker-mono's

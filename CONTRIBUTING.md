@@ -65,7 +65,9 @@ own services go through pub/sub, work that must not be lost through a broker.
   registry), as the BullMQ driver of leyyo/queue-mono does: the Redis connection, its TLS policy
   and its password have one place. Its store and its publishing connection run without ioredis's
   offline queue and send nothing again after a reconnect; only the subscribing one queues
-  (`docs/decisions.md`, 2026-12-23, mqtt-324). It loads its two libraries when the broker starts. The broker
+  (`docs/decisions.md`, 2026-12-23, mqtt-324). The three are one link (`RedisLink`): while one is
+  away or the subscribing one has not subscribed again, the other two refuse their commands
+  (mqtt-358). It loads its two libraries when the broker starts. The broker
   without `.cluster(...)` depends on none of it (`docs/decisions.md`, 2026-12-23).
 - A connection opens at start only when a subscriber uses it or it is eager (`dsr.3.8`): `eager`
   and `listeners` of the options, `MQTT_{DRIVER}_EAGER` / `_LISTENERS`, and the area's
@@ -291,6 +293,15 @@ to one of them is made in all four:
   | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD` | `ly-mosquitto`  |
   | `CACHE_IOREDIS_URL` (`@leyyo/mqtt-aedes-redis`: two pods on one Redis)   | `ly-redis`      |
 - The topics of a run start with a prefix of its own, so a shared server is fine.
+- A test of the broker waits on what the broker tells, never on a fixed time and never on the
+  answer to another packet (the agent's decision, mqtt-358, 2026-12-23; `docs/decisions.md`):
+  `publish` of Aedes for "the publish is done" (a PUBACK comes first, and Aedes handles the
+  packets of a client side by side), `clientReady` for "the connect is done", `clientDisconnect`,
+  the `message` event of the receiving client for a delivery (only the test's own limit ends it),
+  and the line `the Redis connections of the MQTT broker are all back; it takes messages again`
+  for "Redis is back" (the per-connection lines come earlier). The helpers are in
+  `workspaces/aedes-redis/test/aedes-redis.test.ts` (`published`, `ready`, `received`,
+  `Outage.back`). `vi.waitFor` stays only for a count of log lines.
 - A suite gated on a real server says what it runs against, first in its `describe`:
   `vitestKit.useRealRun({ package, target, kind })` of `@leyyo/test/vitest`. A full run with the
   server keys set and `LEYYO_REAL_RUNS=1` (`LEYYO_REAL_RUNS=1 npm test`) records it in

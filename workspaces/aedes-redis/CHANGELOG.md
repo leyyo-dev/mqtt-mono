@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.5 (2026-12-23)
+
+embedded broker: no delivery before the CONNACK, a QoS 2 publish repaired, a pod takes messages only when its three Redis connections are ready; the Ollama live suites take turns (mqtt-358, llm-369)
+
 ## 2.0.4 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

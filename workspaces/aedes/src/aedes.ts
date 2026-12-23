@@ -13,7 +13,9 @@ import {
 import { Aedes, type AedesOptions } from 'aedes';
 import { createWebSocketStream, WebSocketServer } from 'ws';
 import type { AedesCluster, AedesClusterParts } from './aedes-cluster.ts';
+import { ConnackHold } from './connack-hold.ts';
 import { PacketLimitStream } from './packet-limit.ts';
+import { Qos2Repair } from './qos2-repair.ts';
 
 /** Options an Aedes setup collects, by setup method. */
 export interface AedesSetupOptions extends MqttBrokerSetupOptions {
@@ -188,6 +190,10 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     emitter.on('error', (e: unknown) => {
       log.error('the MQTT broker failed', e);
     });
+    // Nothing goes to a client before its CONNACK (`_take` holds it until here).
+    native.on('connackSent', (_connack, client) => {
+      ConnackHold.release(client);
+    });
     return native;
   }
 
@@ -239,7 +245,7 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
         maxPacketBytes: this.maxPacketBytes,
       });
     });
-    this.native.handle(guarded);
+    ConnackHold.watch(this.native.handle(guarded), socket);
   }
 
   /** The address once it listens. */
@@ -289,6 +295,8 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
         });
       }
       await this.native.listen();
+      // Aedes has its persistence from its listen on.
+      Qos2Repair.attach(this.native);
     } catch (e) {
       await this._stopResources().catch((failure: unknown) => {
         log.warn('the MQTT broker could not release its resources after a failed start', failure);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.45 (2026-12-23)
+
+embedded broker: no delivery before the CONNACK, a QoS 2 publish repaired, a pod takes messages only when its three Redis connections are ready; the Ollama live suites take turns (mqtt-358, llm-369)
+
 ## 2.0.44 (2026-12-23)
 
 mqtt: both hosts use the core's attach watch and await a leftover source; config tests take only their own keys (record-39, mqtt-352)

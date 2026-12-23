@@ -1,4 +1,4 @@
-import { once } from 'node:events';
+import { once, type EventEmitter } from 'node:events';
 import { connect as connectSocket, createServer, type Server, type Socket } from 'node:net';
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
@@ -21,6 +21,9 @@ const url = testTool.envOf('CACHE_IOREDIS')['url'];
 
 /** A port nothing listens on. */
 const NOWHERE = 'redis://127.0.0.1:1';
+
+/** What a pod tells once its three Redis connections are back as one link (`RedisLink`). */
+const LINKED = 'the Redis connections of the MQTT broker are all back; it takes messages again';
 
 /** The command timeout of the cache connection in the tests of a Redis that is away. */
 const COMMAND_TIMEOUT_MS = 500;
@@ -190,15 +193,68 @@ function attempt(
   });
 }
 
+/** What a pod tells of its own work (`clientReady`, `publish`, `clientDisconnect` of Aedes). */
+function events(broker: AedesProvider): EventEmitter {
+  return broker.native;
+}
+
 /**
- * A client whose connect the broker finished: Aedes reads the queue of a session after its
- * CONNACK, and a Redis lost in the middle of that read closes the client. The answer to a second
- * packet (an UNSUBSCRIBE of a filter nobody has) comes after it.
+ * Resolves when a pod finished the connect of the client id: Aedes reads the queue of a session
+ * after its CONNACK and tells `clientReady` after that read.
+ */
+function ready(broker: AedesProvider, clientId: string): Promise<void> {
+  return new Promise((resolve) => {
+    const listener = (made: { id: string }): void => {
+      if (made.id === clientId) {
+        events(broker).off('clientReady', listener);
+        resolve();
+      }
+    };
+    events(broker).on('clientReady', listener);
+  });
+}
+
+/**
+ * Resolves when a pod finished a publish to the topic: the message is queued for the sessions
+ * that are away and handed to Redis. Asked before the publish is sent; neither the PUBACK (Aedes
+ * sends it first) nor the answer to a later packet (Aedes handles the packets of a client side by
+ * side) says it.
+ */
+function published(broker: AedesProvider, topic: string): Promise<void> {
+  return new Promise((resolve) => {
+    const listener = (packet: { topic: string }): void => {
+      if (packet.topic === topic) {
+        events(broker).off('publish', listener);
+        resolve();
+      }
+    };
+    events(broker).on('publish', listener);
+  });
+}
+
+/**
+ * A client whose connect the broker finished: a Redis lost in the middle of the read of its queue
+ * would close it, which is not what the tests of an outage look at.
  */
 async function settled(broker: AedesProvider, options: mqttjs.IClientOptions): Promise<TestClient> {
+  const done = ready(broker, options.clientId ?? '');
   const made = await client(broker, options);
-  await made.client.unsubscribeAsync('settled/none');
+  await done;
   return made;
+}
+
+/** Resolves when a client got that many messages; nothing but the test's own time limit ends it. */
+function received(of: TestClient, count: number): Promise<void> {
+  return new Promise((resolve) => {
+    const listener = (): void => {
+      if (of.got.length >= count) {
+        of.client.off('message', listener);
+        resolve();
+      }
+    };
+    of.client.on('message', listener);
+    listener();
+  });
 }
 
 /** Resolves when the connection of a client closed. */
@@ -231,15 +287,20 @@ class Outage {
     return new Outage(proxy, pods);
   }
 
+  /** Three connections for each pod. */
   async away(): Promise<void> {
     this._lines.length = 0;
     await this._proxy.drop();
-    await this._told('the MQTT broker lost a Redis connection, reconnecting');
+    await this.waitTold(
+      'the MQTT broker lost a Redis connection, reconnecting',
+      this.pods.length * 3,
+    );
   }
 
+  /** Until every pod told that it takes messages again: its three connections are one link. */
   async back(): Promise<void> {
     await this._proxy.serve();
-    await this._told('a Redis connection of the MQTT broker is back');
+    await this.waitTold(LINKED, this.pods.length);
   }
 
   /** How often a message was logged since Redis went away. */
@@ -247,11 +308,11 @@ class Outage {
     return this._lines.filter((l) => l.message === message).length;
   }
 
-  /** Three connections for each pod. */
-  private async _told(message: string): Promise<void> {
+  /** Until a message was logged that often since Redis went away. */
+  async waitTold(message: string, count: number): Promise<void> {
     await vi.waitFor(
       () => {
-        assert.equal(this.told(message), this.pods.length * 3);
+        assert.equal(this.told(message), count);
       },
       { timeout: 15_000 },
     );
@@ -364,10 +425,7 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     await writer.client.publishAsync('room/a/temp', 't0', { qos: 0 });
     await writer.client.publishAsync('room/b/temp', 't1', { qos: 1 });
     await writer.client.publishAsync('room/a/door', 'd2', { qos: 2 });
-    await vi.waitFor(() => {
-      assert.equal(reader.got.length, 3);
-      assert.equal(other.got.length, 2);
-    });
+    await Promise.all([received(reader, 3), received(other, 2)]);
     testMatch.same(
       reader.got.map((g) => [g.topic, g.text, g.qos]),
       [
@@ -380,30 +438,31 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     await reader.client.unsubscribeAsync('room/+/temp');
     await writer.client.publishAsync('room/a/temp', 't3', { qos: 1 });
     await writer.client.publishAsync('room/a/door', 'd4', { qos: 2 });
-    await vi.waitFor(() => {
-      testMatch.same(texts(other), ['t0', 't1', 't3']);
-      testMatch.same(texts(reader), ['t0', 't1', 'd2', 'd4']);
-    });
+    await Promise.all([received(other, 3), received(reader, 4)]);
+    testMatch.same(texts(other), ['t0', 't1', 't3']);
+    testMatch.same(texts(reader), ['t0', 't1', 'd2', 'd4']);
   });
 
   test('[mqtt-t316] a retained message stored through one pod is given to a new subscriber of the other, until it is cleared', async () => {
     await store();
     const [a, b] = [await pod('a'), await pod('b')];
     const writer = await client(a, { clientId: 'writer' });
+    // The PUBACK comes before the pod stored the message; `publish` of the pod comes after.
+    const stored = published(a, 'state/lamp');
     await writer.client.publishAsync('state/lamp', 'on', { qos: 1, retain: true });
+    await stored;
     const first = await client(b, { clientId: 'first' });
     await first.client.subscribeAsync('state/#', { qos: 1 });
-    await vi.waitFor(() => {
-      testMatch.same(first.got, [{ topic: 'state/lamp', text: 'on', qos: 1, isRetained: true }]);
-    });
+    await received(first, 1);
+    testMatch.same(first.got, [{ topic: 'state/lamp', text: 'on', qos: 1, isRetained: true }]);
     // Cleared through the other pod: an empty retained message.
+    const cleared = published(b, 'state/lamp');
     await first.client.publishAsync('state/lamp', '', { qos: 1, retain: true });
+    await cleared;
     const second = await client(a, { clientId: 'second' });
     await second.client.subscribeAsync('state/#', { qos: 1 });
     await writer.client.publishAsync('state/door', 'open', { qos: 1 });
-    await vi.waitFor(() => {
-      assert.ok(texts(second).includes('open'));
-    });
+    await received(second, 1);
     testMatch.same(texts(second), ['open']);
   });
 
@@ -418,24 +477,24 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     await before.client.subscribeAsync('commands/device-1', { qos: 1 });
     await before.client.endAsync();
     const writer = await client(b, { clientId: 'writer' });
+    // The PUBACK comes before the pod queued the message; `publish` of the pod comes after.
+    const queued = published(b, 'commands/device-1');
     await writer.client.publishAsync('commands/device-1', 'reboot', { qos: 1 });
+    await queued;
     // The queued packet is in Redis, under the prefix of the cache connection and the namespace.
     const prefix = `${connection.prefix}:pods:`;
     const root = redisOf(connection);
     const keys = await root.keys(`${prefix}packet:*`);
     assert.ok(keys.length >= 1);
-    await vi.waitFor(async () => {
-      const ttls = await Promise.all(keys.map((k) => root.ttl(k)));
-      assert.ok(ttls.every((t) => t > 0 && t <= 60));
-    });
+    const ttls = await Promise.all(keys.map((k) => root.ttl(k)));
+    assert.ok(ttls.every((t) => t > 0 && t <= 60));
     const after = await client(b, { clientId: 'device-1', clean: false });
     assert.equal(after.hasSession, true);
-    await vi.waitFor(() => {
-      testMatch.same(
-        after.got.map((g) => [g.topic, g.text, g.qos]),
-        [['commands/device-1', 'reboot', 1]],
-      );
-    });
+    await received(after, 1);
+    testMatch.same(
+      after.got.map((g) => [g.topic, g.text, g.qos]),
+      [['commands/device-1', 'reboot', 1]],
+    );
   });
 
   test('[mqtt-t318] the will of a client that drops off one pod reaches a subscriber of the other', async () => {
@@ -448,12 +507,11 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
       will: { topic: 'gone/device-2', payload: Buffer.from('lost'), qos: 1, retain: false },
     });
     device.client.stream.destroy();
-    await vi.waitFor(() => {
-      testMatch.same(
-        watcher.got.map((g) => [g.topic, g.text]),
-        [['gone/device-2', 'lost']],
-      );
-    });
+    await received(watcher, 1);
+    testMatch.same(
+      watcher.got.map((g) => [g.topic, g.text]),
+      [['gone/device-2', 'lost']],
+    );
   });
 
   test('[mqtt-t319] two brokers on one Redis with namespaces of their own share neither messages nor keys', async () => {
@@ -462,12 +520,12 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     const reader = await client(two, { clientId: 'reader' });
     await reader.client.subscribeAsync('#', { qos: 1 });
     const stranger = await client(one, { clientId: 'stranger' });
+    const theirs = published(one, 'news');
     await stranger.client.publishAsync('news', 'theirs', { qos: 1, retain: true });
+    await theirs;
     const writer = await client(two, { clientId: 'writer' });
     await writer.client.publishAsync('news', 'ours', { qos: 1 });
-    await vi.waitFor(() => {
-      assert.ok(texts(reader).includes('ours'));
-    });
+    await received(reader, 1);
     testMatch.same(texts(reader), ['ours']);
     const root = redisOf(connection);
     assert.equal(await root.hexists(`${connection.prefix}:pods:retained`, 'news'), 1);
@@ -481,11 +539,10 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     const closed = new Promise<void>((resolve) => {
       first.client.once('close', resolve);
     });
+    const left = once(events(a), 'clientDisconnect');
     const second = await client(b, { clientId: 'device-3' });
-    await closed;
-    await vi.waitFor(() => {
-      assert.equal(a.native.connectedClients, 0);
-    });
+    await Promise.all([closed, left]);
+    assert.equal(a.native.connectedClients, 0);
     assert.equal(b.native.connectedClients, 1);
     assert.equal(second.client.connected, true);
   });
@@ -508,17 +565,18 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
       { timeout: 5000 },
     );
     await proxy.serve();
+    // Each pod takes messages again once its three connections are back as one link.
     await vi.waitFor(
       () => {
-        assert.equal(told('a Redis connection of the MQTT broker is back'), 6);
+        assert.equal(told(LINKED), 2);
       },
       { timeout: 10_000 },
     );
+    assert.equal(told('a Redis connection of the MQTT broker is back'), 6);
     assert.equal(told('the MQTT broker lost a Redis connection, reconnecting'), 6);
     await writer.client.publishAsync('line/1', 'again', { qos: 1 });
-    await vi.waitFor(() => {
-      testMatch.same(texts(reader), ['again']);
-    });
+    await received(reader, 1);
+    testMatch.same(texts(reader), ['again']);
     // Away for good: both pods still close.
     await proxy.drop();
     const started = Date.now();
@@ -565,18 +623,17 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     two.client.on('packetreceive', (packet) => answers.push(packet.cmd));
     await outage.away();
     const gone = closed(two);
-    const published = two.client.publishAsync('line/2', 'q2', { qos: 2 });
+    const sent = two.client.publishAsync('line/2', 'q2', { qos: 2 });
     await gone;
     testMatch.same(answers, []);
     await outage.back();
     // MQTT.js connects again, keeps the message of its session and sends it again with its id.
-    await published;
-    await vi.waitFor(() => {
-      testMatch.same(
-        local.got.map((g) => [g.topic, g.text, g.qos]),
-        [['line/2', 'q2', 2]],
-      );
-    });
+    await sent;
+    await received(local, 1);
+    testMatch.same(
+      local.got.map((g) => [g.topic, g.text, g.qos]),
+      [['line/2', 'q2', 2]],
+    );
     assert.ok(answers.includes('pubrec'));
   }, 30_000);
 
@@ -594,18 +651,15 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     );
     assert.equal(late.client.connected, true);
     // The read of the retained messages failed; Aedes had sent the SUBACK by then.
-    await vi.waitFor(() => {
-      assert.equal(
-        outage.told('the MQTT broker could not read the retained messages of a subscription'),
-        1,
-      );
-    });
+    await outage.waitTold(
+      'the MQTT broker could not read the retained messages of a subscription',
+      1,
+    );
     await outage.back();
     const writer = await client(b, { clientId: 'writer' });
     await writer.client.publishAsync('late/1', 'after', { qos: 1 });
-    await vi.waitFor(() => {
-      testMatch.same(texts(late), ['after']);
-    });
+    await received(late, 1);
+    testMatch.same(texts(late), ['after']);
   }, 30_000);
 
   test('[mqtt-t328] a connect while Redis is away is closed without a CONNACK, with a clean and with a persistent session; once Redis is back the session is there with its subscription', async () => {
@@ -620,14 +674,14 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     assert.equal(a.native.connectedClients, 0);
     await outage.back();
     const writer = await client(a, { clientId: 'writer' });
+    // Aedes answers PUBACK first; `publish` of the pod says the message is queued for the session.
+    const queued = published(a, 'commands/device-4');
     await writer.client.publishAsync('commands/device-4', 'reboot', { qos: 1 });
-    // Aedes answers PUBACK first; the answer to a second packet says the publish is done.
-    await writer.client.unsubscribeAsync('settled/none');
+    await queued;
     const after = await client(a, { clientId: 'device-4', clean: false });
     assert.equal(after.hasSession, true);
-    await vi.waitFor(() => {
-      testMatch.same(texts(after), ['reboot']);
-    });
+    await received(after, 1);
+    testMatch.same(texts(after), ['reboot']);
   }, 30_000);
 
   test('[mqtt-t329] the health check of a clustered broker is UP while its three Redis connections answer, DOWN with their states while Redis is away, UP again when it is back, and fails once the broker closed', async () => {
@@ -655,5 +709,53 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     testMatch.same((await a.checkHealth())?.details['redis'], ready);
     await a.close();
     await assert.rejects(a.checkHealth(), (e: unknown) => e instanceof MqttUnavailableError);
+  }, 30_000);
+
+  test('[mqtt-t359] while only the subscribing connection of a pod is away the pod takes no QoS 2 publish and its health is DOWN; once it subscribed again the message sent again is delivered once', async () => {
+    const connection = await store();
+    const made: Redis[] = [];
+    const root = redisOf(connection);
+    const duplicate = root.duplicate.bind(root);
+    vi.spyOn(root, 'duplicate').mockImplementation((override?: object) => {
+      const copy = duplicate(override);
+      made.push(copy);
+      return copy;
+    });
+    const a = await pod('a');
+    const [, , subscribing] = made;
+    assert.ok(subscribing !== undefined);
+    const lines = logger.$testCapture();
+    const local = await settled(a, { clientId: 'local' });
+    await local.client.subscribeAsync('line/#', { qos: 2 });
+    const two = await settled(a, { clientId: 'two', clean: false, reconnectPeriod: 200 });
+    const answers: string[] = [];
+    two.client.on('packetreceive', (packet) => answers.push(packet.cmd));
+    // The store and the publishing connection stay: without the link the pod would store the
+    // message, publish it into a Redis in which it is not subscribed, and acknowledge it.
+    const cut = once(subscribing, 'end');
+    subscribing.disconnect();
+    await cut;
+    const down = await a.checkHealth();
+    assert.equal(down?.status, 'DOWN');
+    testMatch.same(down.details['redis'], { store: 'ready', publish: 'ready', subscribe: 'end' });
+    const gone = closed(two);
+    const sent = two.client.publishAsync('line/2', 'q2', { qos: 2 });
+    await gone;
+    testMatch.same(answers, []);
+    await subscribing.connect();
+    await vi.waitFor(
+      () => {
+        assert.equal(lines.filter((l) => l.message === LINKED).length, 1);
+      },
+      { timeout: 15_000 },
+    );
+    assert.equal((await a.checkHealth())?.status, 'UP');
+    // MQTT.js connects again and sends the message of its session again.
+    await sent;
+    await received(local, 1);
+    testMatch.same(
+      local.got.map((g) => [g.topic, g.text, g.qos]),
+      [['line/2', 'q2', 2]],
+    );
   }, 30_000);
 });

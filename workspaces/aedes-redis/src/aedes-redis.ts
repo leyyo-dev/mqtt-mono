@@ -5,6 +5,7 @@ import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import { type MqttBrokerHealth, MqttUnavailableError } from '@leyyo/mqtt';
 import type { AedesCluster, AedesClusterParts } from '@leyyo/mqtt-aedes';
 import { ChannelPrefix } from './channel-prefix.ts';
+import { RedisLink } from './redis-link.ts';
 
 /** The options of `AedesRedis.create(...)`. */
 export interface AedesRedisOptions {
@@ -155,6 +156,8 @@ export class AedesRedis implements AedesCluster {
       });
       throw MqttUnavailableError.from(failed.reason, unavailable);
     }
+    // The three as one link: the pod takes messages only while all of them are back (mqtt-358).
+    const link = new RedisLink(clients, { connection: connection.name, driver: 'aedes-redis' });
     const ttl = this._packetTtlSeconds;
     const persistence = persistenceOf({
       conn: clients.store,
@@ -177,7 +180,7 @@ export class AedesRedis implements AedesCluster {
     return {
       persistence,
       mq,
-      check: () => this._check(all),
+      check: () => this._check(all, link),
       close: (): Promise<void> => {
         // Aedes ended the two connections of the queue when it closed; the store is left to its
         // owner, and all three are cut when Aedes did not close in time.
@@ -193,9 +196,12 @@ export class AedesRedis implements AedesCluster {
    * The three connections for the health check of the broker: one that is not ready (ioredis is
    * reconnecting it) is told by its state without a command, which would only wait in its queue;
    * a ready one answers a `PING` (a subscribing connection takes it too) or is `unanswered`.
-   * `DOWN` unless all three answered.
+   * `DOWN` unless all three answered and the pod takes messages again (`RedisLink`).
    */
-  private async _check(clients: readonly (readonly [string, Redis])[]): Promise<MqttBrokerHealth> {
+  private async _check(
+    clients: readonly (readonly [string, Redis])[],
+    link: RedisLink,
+  ): Promise<MqttBrokerHealth> {
     const states = await Promise.all(
       clients.map(async ([role, client]): Promise<readonly [string, string]> => {
         if (client.status !== 'ready') {
@@ -210,7 +216,7 @@ export class AedesRedis implements AedesCluster {
       }),
     );
     return {
-      status: states.every(([, state]) => state === 'ready') ? 'UP' : 'DOWN',
+      status: link.isUp && states.every(([, state]) => state === 'ready') ? 'UP' : 'DOWN',
       details: { cache: this._cache, redis: Object.fromEntries(states) },
     };
   }

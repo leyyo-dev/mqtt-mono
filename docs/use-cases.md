@@ -829,11 +829,15 @@ costs a message: Aedes acknowledges QoS 1 before it publishes.
 **What it brings.**
 
 - The outage shows on the readiness report, per connection, instead of only in the logs.
-- A QoS 2 message sent again after the outage is delivered once, not lost.
+- A QoS 2 message sent again after the outage is delivered once, not lost, also when the three
+  Redis connections of the pod come back one after the other: the pod takes messages only when
+  all of them are back and it is subscribed again.
+- A device with a persistent session that reconnects while a command for it is being published
+  gets its CONNACK first, so its client library connects.
 - No process that ends because a device subscribed at the wrong moment.
 - Devices that reconnect by themselves get back in when Redis is back, with their sessions.
 
-**mqtt-u335** mqtt-t325, mqtt-t326, mqtt-t327, mqtt-t328, mqtt-t329, mqtt-t330, mqtt-t331, mqtt-t332
+**mqtt-u335** mqtt-t325, mqtt-t326, mqtt-t327, mqtt-t328, mqtt-t329, mqtt-t330, mqtt-t331, mqtt-t332, mqtt-t359, mqtt-t360, mqtt-t361, mqtt-t362
 
 ## Two brokers on one Redis stay apart
 
