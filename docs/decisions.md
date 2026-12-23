@@ -250,3 +250,63 @@ on MQTT 5, so the broker drops the message itself.
    refused there as before (`leyyo.mqtt.no-properties`).
 5. **`.native(...)`.** The drivers have no per-publish native options, so nothing else sets the
    interval of a publish; a message without a deadline has none.
+
+## 2026-12-23: several pods of the Aedes broker on Redis (mqtt-5)
+
+The broker inside the process kept everything in memory, so one pod ran it. `.cluster(...)` of
+`AedesProvider` takes a shared store, and `@leyyo/mqtt-aedes-redis` (`AedesRedis`) is the one on
+Redis. It is opt-in; without it nothing changed. The decisions below were taken by Claude while
+doing the todo item, none of them by the user yet.
+
+1. **The two libraries, not code of our own.** `aedes-persistence-redis` and `mqemitter-redis` are
+   taken. Both accept connections made elsewhere (`conn`; `pubConn` and `subConn`), so they open
+   none with options of their own. Writing the persistence on the cache contract was the other way:
+   the contract has keys with a time to live, and the persistence needs hashes, lists, sets, scans
+   and pub/sub, and holds the QoS 2 state whose mistakes are duplicates and lost messages. About
+   600 lines of it would be written and kept in step with Aedes by us.
+2. **On `@leyyo/cache-ioredis`, not `@leyyo/cache-redis`.** The todo named `@leyyo/cache-redis`;
+   its client is node-redis, and both libraries call the ioredis API (`getBuffer`,
+   `hscanBufferStream`, the `messageBuffer` event). The connection is an attached `CacheIoredis`,
+   as BullMQ of leyyo/queue-mono takes one: its URL, TLS, password, transport policy and command
+   timeout. Another cache driver is refused (`leyyo.mqtt.aedes-redis.not-ioredis`).
+3. **Three connections of the broker's own**, made with `duplicate()` of the cache connection's
+   client: the store, the publishes and the subscriptions. The cache client itself is not handed
+   over: the persistence disconnects its connection when it is destroyed, a subscribing connection
+   takes no other command, and the cache client runs without an offline queue, while the libraries
+   send commands during a reconnect and end a connection with `QUIT`. The copies queue; a queued
+   command still ends at the command timeout.
+4. **A prefix on keys and channels**: `<cache prefix>:<namespace>:`, `mqtt-broker` by default. Keys
+   get it through ioredis's `keyPrefix`. Channels do not (Redis has one channel space, and
+   `keyPrefix` does not reach them), and `MQEmitterRedisPrefix` of the library keeps one wrapped
+   listener per callback while Aedes registers one callback for every filter of a client, so an
+   unsubscribe leaves the first listeners behind. The two connections of the queue are therefore
+   wrapped (`ChannelPrefix`): only the channel names change. It depends on the six methods the
+   library calls on a connection; mqtt-t315 and mqtt-t319 fail when that changes.
+5. **Aedes is made at the start with a cluster.** The store needs an open connection, which exists
+   after bootstrap began; `new Aedes(...)` in the constructor would need it at setup. So with
+   `.cluster(...)` the ports are bound, the store is opened and Aedes is made, at each start, and
+   `native` throws before the first one. Without a cluster Aedes is made in the constructor as
+   before.
+6. **The close does not wait for a lost Redis.** Aedes ends its message queue with `QUIT` and waits
+   for the connections to end; ioredis refuses the command or stops without an `end` when the
+   server is away. The wrapper cuts such a connection and tells the library it ended, and the
+   provider releases the store after 5 seconds whatever Aedes did.
+7. **One server or Sentinel.** A proxy has no pub/sub. A Redis Cluster would work in the libraries
+   (`conn` with `cluster: true`, a `Cluster` for the queue) but was not run here, so it is refused
+   (`leyyo.mqtt.aedes-redis.topology`) instead of half supported.
+8. **What a Redis restart loses is said, not hidden.** Redis is the only copy of the retained
+   messages, the persistent sessions, the queued messages and the wills. Redis runs as a cache
+   (in memory, without disk), so they survive the pods and not Redis. No durable store is built:
+   the broker is experimental, and a fleet that depends on persistent sessions takes a Redis that
+   persists, a durable persistence through `.aedes({ persistence, mq })`, or a broker of its own.
+   **To confirm by the user:** whether a durable persistence of Leyyo's own (on a document or SQL
+   connection) is wanted.
+9. **No default for `packetTtlSeconds`.** Without it a queued message stays until its client takes
+   it, as in the library and in the memory persistence. A default would drop messages a team did
+   not ask to drop; the README says a device that never returns holds its queue.
+10. **Shared subscriptions are not added.** Aedes is MQTT 3.1.1; `$share/...` is a plain filter on
+    one pod and on several.
+11. **`aedes-persistence-redis` 12**, while Aedes 1.2 names 11 as its optional peer: 12 shares
+    Aedes's `aedes-persistence` 11 (11 brings its own 10) and has `cleanIncoming`, which Aedes 1.2
+    calls. It depends on ioredis 5, so a second copy of ioredis is installed for it; it is given
+    the connection and opens none.

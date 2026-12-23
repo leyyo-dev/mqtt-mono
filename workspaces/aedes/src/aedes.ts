@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { logger, type ProviderFactory } from '@leyyo/core';
+import { DeveloperError, logger, type ProviderFactory } from '@leyyo/core';
 import {
   MqttBrokerProvider,
   MqttBrokerSetup,
@@ -11,23 +11,40 @@ import {
 } from '@leyyo/mqtt';
 import { Aedes, type AedesOptions } from 'aedes';
 import { createWebSocketStream, WebSocketServer } from 'ws';
+import type { AedesCluster, AedesClusterParts } from './aedes-cluster.ts';
 import { PacketLimitStream } from './packet-limit.ts';
 
 /** Options an Aedes setup collects, by setup method. */
 export interface AedesSetupOptions extends MqttBrokerSetupOptions {
   readonly aedes?: AedesOptions;
+  readonly cluster?: AedesCluster;
 }
 
-/** The setup of `AedesProvider`: `.aedes(...)`, `.broker(...)`, `.attach()`. */
+/** The setup of `AedesProvider`: `.aedes(...)`, `.cluster(...)`, `.broker(...)`, `.attach()`. */
 export class AedesSetup extends MqttBrokerSetup<AedesProvider, AedesSetupOptions> {
   /**
    * Aedes's own options, passed through: `authenticate`, `authorizePublish`, `authorizeSubscribe`,
-   * `persistence`, `mq` (for several pods), limits and timeouts.
+   * `persistence`, `mq`, limits and timeouts.
    */
   aedes(options: AedesOptions): this {
     return this.set('aedes', options);
   }
+
+  /**
+   * Several pods of the broker behind one address: the store the pods share
+   * (`AedesRedis.create(...)` of `@leyyo/mqtt-aedes-redis`). Without it the broker keeps
+   * everything in the memory of its process, as one pod does.
+   */
+  cluster(cluster: AedesCluster): this {
+    return this.set('cluster', cluster);
+  }
 }
+
+/**
+ * How long a clustered broker waits for Aedes to close before it releases the shared store anyway,
+ * in milliseconds: Aedes ends its message queue with a command, which a lost server never answers.
+ */
+const CLUSTER_CLOSE_MS = 5000;
 
 const log = logger.named('leyyo.mqtt.AedesProvider');
 
@@ -40,10 +57,17 @@ const WS_PROTOCOLS = ['mqtt', 'mqttv3.1'] as const;
  * 3.1 and 3.1.1; clients on MQTT 5 are refused. `native` is the Aedes instance. It listens on
  * `127.0.0.1` by default; another host needs `authenticate` (or `isAnonymousAllowed`). A packet
  * larger than `maxPacketBytes` (1 MiB by default) closes the client's connection before it is read.
+ * Subscriptions, retained messages, sessions and wills live in the memory of the process; with
+ * `.cluster(...)` they live in the store the pods share, and Aedes is made when the broker starts.
  * @see MQTT 3.1.1 / 5.0
  */
 export class AedesProvider extends MqttBrokerProvider<Aedes> {
-  readonly native: Aedes;
+  private readonly _options: AedesOptions | undefined;
+  private readonly _cluster: AedesCluster | undefined;
+  /** Aedes: made in the constructor, or at each start with `.cluster(...)`. */
+  private _native: Aedes | undefined;
+  /** What the cluster opened for the running Aedes. */
+  private _parts: AedesClusterParts | undefined;
   private readonly _server: Server;
   /** The HTTP server and the WebSocket server of `wsPort`; none without it. */
   private readonly _wsHttp: HttpServer | undefined;
@@ -68,17 +92,24 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
   protected constructor(name: string | undefined, options: Readonly<AedesSetupOptions>) {
     super('aedes', name, options.broker);
     this.assertAuthenticated(options.aedes?.authenticate !== undefined);
-    this.native = new Aedes(options.aedes);
-    // The client id names a device (personal data), so it is not logged.
-    this.native.on('clientError', (_client, e) => {
-      log.warn('an MQTT client failed', e);
-    });
-    // Aedes emits `error` when its persistence or its message queue fails; without a listener the
-    // process would end. Its types leave the event out, so it is added on the emitter it extends.
-    const emitter: EventEmitter = this.native;
-    emitter.on('error', (e: unknown) => {
-      log.error('the MQTT broker failed', e);
-    });
+    this._options = options.aedes;
+    this._cluster = options.cluster;
+    if (
+      this._cluster !== undefined &&
+      (options.aedes?.persistence !== undefined || options.aedes?.mq !== undefined)
+    ) {
+      throw new DeveloperError(
+        'leyyo.mqtt.aedes.cluster-conflict',
+        'The Aedes broker got a cluster and a persistence or message queue of its own',
+        {
+          hint: '.cluster(...) gives Aedes its persistence and its message queue; .aedes({ persistence, mq }) gives them too, and only one pair can run.',
+          fix: 'Keep one: .cluster(...) for the store of Leyyo, or .aedes({ persistence, mq }) for instances you make and close yourself.',
+        },
+      );
+    }
+    if (this._cluster === undefined) {
+      this._native = this._create(options.aedes);
+    }
     // Aedes and its parser have no packet size limit: a client could make it buffer 256 MB before
     // it is authenticated. The socket is read through a guard that closes it first.
     this._server = createServer((socket) => {
@@ -121,6 +152,41 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
         });
       }
     });
+  }
+
+  /**
+   * Aedes itself.
+   * @throws {DeveloperError} `leyyo.mqtt.aedes.not-started` with `.cluster(...)` before the first
+   * start: Aedes is made from the shared store, which opens when the broker starts.
+   */
+  get native(): Aedes {
+    if (this._native === undefined) {
+      throw new DeveloperError(
+        'leyyo.mqtt.aedes.not-started',
+        'The Aedes instance of a clustered broker exists once the broker started',
+        {
+          hint: 'With .cluster(...) Aedes is made at the start, from the persistence and the message queue the shared store gives; without it Aedes exists from the setup on.',
+          fix: 'Read .native after bootstrap (or after await broker.listen()); check broker.address when unsure.',
+        },
+      );
+    }
+    return this._native;
+  }
+
+  /** Makes Aedes with the listeners that keep its errors from stopping the process. */
+  private _create(options: AedesOptions | undefined): Aedes {
+    const native = new Aedes(options);
+    // The client id names a device (personal data), so it is not logged.
+    native.on('clientError', (_client, e) => {
+      log.warn('an MQTT client failed', e);
+    });
+    // Aedes emits `error` when its persistence or its message queue fails; without a listener the
+    // process would end. Its types leave the event out, so it is added on the emitter it extends.
+    const emitter: EventEmitter = native;
+    emitter.on('error', (e: unknown) => {
+      log.error('the MQTT broker failed', e);
+    });
+    return native;
   }
 
   /**
@@ -171,6 +237,16 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     try {
       if (this._wsHttp !== undefined && this.wsPort !== undefined) {
         await this._bind(this._wsHttp, this.wsPort);
+      }
+      if (this._cluster !== undefined) {
+        // Opened after the bind: a pod that cannot listen opens no connection to the store.
+        const parts = await this._cluster.open();
+        this._parts = parts;
+        this._native = this._create({
+          ...this._options,
+          persistence: parts.persistence,
+          mq: parts.mq,
+        });
       }
       await this.native.listen();
     } catch (e) {
@@ -253,11 +329,38 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     await Promise.all([nativeClosed, ...closed]);
   }
 
-  private _closeNative(): Promise<void> {
-    return new Promise<void>((resolve) => {
-      this.native.close(() => {
+  private async _closeNative(): Promise<void> {
+    const native = this._native;
+    const parts = this._parts;
+    this._parts = undefined;
+    if (native === undefined) {
+      // A cluster whose store did not open: nothing was made.
+      await parts?.close();
+      return;
+    }
+    const closed = new Promise<void>((resolve) => {
+      native.close(() => {
         resolve();
       });
     });
+    if (parts === undefined) {
+      await closed;
+      return;
+    }
+    // Aedes closes its message queue with a command; a store that is away never answers it.
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => {
+        resolve('late');
+      }, CLUSTER_CLOSE_MS);
+    });
+    const first = await Promise.race([closed, late]);
+    clearTimeout(timer);
+    if (first === 'late') {
+      log.warn('the MQTT broker released its shared store before Aedes closed', {
+        waitedMs: CLUSTER_CLOSE_MS,
+      });
+    }
+    await parts.close();
   }
 }

@@ -1,0 +1,235 @@
+import { cache } from '@leyyo/cache';
+import { CacheIoredis } from '@leyyo/cache-ioredis';
+import type { Redis } from '@leyyo/cache-ioredis/sdk';
+import { BaseError, DeveloperError, logger } from '@leyyo/core';
+import { MqttUnavailableError } from '@leyyo/mqtt';
+import type { AedesCluster, AedesClusterParts } from '@leyyo/mqtt-aedes';
+import { ChannelPrefix } from './channel-prefix.ts';
+
+/** The options of `AedesRedis.create(...)`. */
+export interface AedesRedisOptions {
+  /** The name of the attached `CacheIoredis` connection whose Redis is used; `main` by default. */
+  readonly cache?: string;
+  /**
+   * What the keys and channels of the broker are under, after the prefix of the cache connection:
+   * `<cache prefix>:<namespace>:...`; `mqtt-broker` by default. Lowercase letters, digits and
+   * dashes. The pods of one broker share it; two brokers on one Redis differ in it.
+   */
+  readonly namespace?: string;
+  /**
+   * The seconds a message queued for a client that is away lives (QoS 1 and 2 of a persistent
+   * session); a whole number from 1. Without it such a message stays until the client takes it or
+   * its subscription ends, so a device that never comes back holds its queue for good.
+   */
+  readonly packetTtlSeconds?: number;
+  /** The most queued messages a client gets when it connects; 1000 by default, a whole number from 1. */
+  readonly maxSessionDelivery?: number;
+}
+
+/** The emitter of mqemitter-redis, as far as it is used here. */
+interface StatefulEmitter {
+  readonly state: { on(event: 'error', listener: (e: unknown) => void): unknown };
+}
+
+const log = logger.named('leyyo.mqtt.AedesRedis');
+
+const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * Several pods of an Aedes broker on one Redis, for `.cluster(...)` of `AedesProvider`:
+ * `AedesProvider.create().cluster(AedesRedis.create({ cache: 'mqtt' })).broker({ ... }).attach()`.
+ * The persistence (aedes-persistence-redis) keeps the subscriptions, retained messages, sessions,
+ * queued messages and wills in Redis; the message queue (mqemitter-redis) carries a publish to the
+ * other pods over Redis pub/sub. The Redis is the one of an attached `CacheIoredis`: its URL, TLS,
+ * password and transport policy, with three connections of the broker's own made from it (the
+ * store, the publishes and the subscriptions; a subscribing connection takes no other command).
+ * One server or Sentinel; a Redis Cluster and a proxy are refused.
+ */
+export class AedesRedis implements AedesCluster {
+  private readonly _cache: string;
+  private readonly _namespace: string;
+  private readonly _packetTtlSeconds: number | undefined;
+  private readonly _maxSessionDelivery: number | undefined;
+
+  /**
+   * The store of a clustered broker.
+   * @throws {DeveloperError} `leyyo.mqtt.aedes-redis.invalid-options` for a wrong namespace,
+   * `packetTtlSeconds` or `maxSessionDelivery`.
+   */
+  static create(options: AedesRedisOptions = {}): AedesRedis {
+    return new AedesRedis(options);
+  }
+
+  protected constructor(options: AedesRedisOptions) {
+    this._cache = options.cache ?? 'main';
+    this._namespace = options.namespace ?? 'mqtt-broker';
+    if (!NAMESPACE.test(this._namespace)) {
+      throw new DeveloperError(
+        'leyyo.mqtt.aedes-redis.invalid-options',
+        `The namespace "${this._namespace}" of the clustered MQTT broker must be kebab-case`,
+        {
+          option: 'namespace',
+          value: this._namespace,
+          hint: 'It is a part of every Redis key and channel of the broker (<cache prefix>:<namespace>:...); a colon or an empty value would break that form.',
+          fix: "Pass lowercase letters, digits and dashes: AedesRedis.create({ namespace: 'mqtt-broker' }), or leave it out.",
+        },
+      );
+    }
+    this._packetTtlSeconds = this._whole('packetTtlSeconds', options.packetTtlSeconds);
+    this._maxSessionDelivery = this._whole('maxSessionDelivery', options.maxSessionDelivery);
+  }
+
+  private _whole(option: string, value: number | undefined): number | undefined {
+    if (value !== undefined && (!Number.isInteger(value) || value < 1)) {
+      throw new DeveloperError(
+        'leyyo.mqtt.aedes-redis.invalid-options',
+        `The ${option} ${String(value)} of the clustered MQTT broker must be a whole number from 1`,
+        {
+          option,
+          value,
+          hint: 'The persistence reads 0 and a negative number as "not set", so such a value would silently mean the default.',
+          fix: `Pass a whole number from 1: AedesRedis.create({ ${option}: 3600 }), or leave it out for the default.`,
+        },
+      );
+    }
+    return value;
+  }
+
+  /**
+   * Opens the cache connection when it is not open, makes the three connections of the broker from
+   * it and builds the persistence and the message queue on them.
+   * @throws {DeveloperError} `leyyo.cache.unknown-connection` (of `@leyyo/cache`) when no cache
+   * connection has the name, `leyyo.mqtt.aedes-redis.not-ioredis` when it is not a `CacheIoredis`,
+   * `leyyo.mqtt.aedes-redis.topology` for a Redis Cluster or a proxy.
+   * @throws {MqttUnavailableError} When the Redis cannot be reached, by the cache connection or by
+   * the broker's own; a Leyyo error of the cache connection (its config) stays as it is.
+   */
+  async open(): Promise<AedesClusterParts> {
+    const connection = this._connection();
+    const unavailable = { connection: connection.name, driver: 'aedes-redis', op: 'connect' };
+    try {
+      await connection.connect();
+    } catch (e) {
+      // A config or developer error stays one; a failure of the library (ioredis's own error for
+      // a server that is away) becomes the 503 of the area.
+      throw e instanceof BaseError ? e : MqttUnavailableError.from(e, unavailable);
+    }
+    // Not a Cluster: the topology was checked.
+    const root = connection.native as Redis;
+    const prefix = `${connection.prefix}:${this._namespace}:`;
+    // Loaded on the first open: a broker that never starts loads neither library.
+    const [{ default: persistenceOf }, { default: emitterOf }] = await Promise.all([
+      import('aedes-persistence-redis'),
+      import('mqemitter-redis'),
+    ]);
+    // The libraries send commands while a connection is coming back and end it with a command, so
+    // these connections queue (the cache connection does not); a queued command still ends at the
+    // command timeout of the cache connection.
+    const own = { lazyConnect: true, enableOfflineQueue: true };
+    const clients = {
+      store: root.duplicate({ ...own, keyPrefix: prefix }),
+      publish: root.duplicate(own),
+      subscribe: root.duplicate(own),
+    };
+    const all = Object.entries(clients);
+    all.forEach(([role, client]) => {
+      this._watch(role, client);
+    });
+    // Every connect is waited for: one cut while it still connects would end later, on its own.
+    const opened = await Promise.allSettled(all.map(([, client]) => client.connect()));
+    const failed = opened.find((o) => o.status === 'rejected');
+    if (failed !== undefined) {
+      all.forEach(([, client]) => {
+        client.disconnect();
+      });
+      throw MqttUnavailableError.from(failed.reason, unavailable);
+    }
+    const ttl = this._packetTtlSeconds;
+    const persistence = persistenceOf({
+      conn: clients.store,
+      ...(this._maxSessionDelivery === undefined
+        ? {}
+        : { maxSessionDelivery: this._maxSessionDelivery }),
+      ...(ttl === undefined ? {} : { packetTTL: () => ttl }),
+    });
+    const mq = emitterOf({
+      pubConn: new ChannelPrefix(clients.publish, prefix).asRedis(),
+      subConn: new ChannelPrefix(clients.subscribe, prefix).asRedis(),
+    });
+    // Its connections tell their errors on `state`; an `error` event without a listener throws.
+    // They are logged by the connections' own listeners (`_watch`).
+    (mq as unknown as StatefulEmitter).state.on('error', () => undefined);
+    log.info('the MQTT broker shares its state through Redis', {
+      cache: connection.name,
+      prefix,
+    });
+    return {
+      persistence,
+      mq,
+      close: (): Promise<void> => {
+        // Aedes ended the two connections of the queue when it closed; the store is left to its
+        // owner, and all three are cut when Aedes did not close in time.
+        all.forEach(([, client]) => {
+          client.disconnect();
+        });
+        return Promise.resolve();
+      },
+    };
+  }
+
+  /**
+   * The attached cache connection of the name.
+   * @throws {DeveloperError} `leyyo.mqtt.aedes-redis.not-ioredis`, `leyyo.mqtt.aedes-redis.topology`.
+   */
+  private _connection(): CacheIoredis {
+    const connection = cache.get(this._cache);
+    if (!(connection instanceof CacheIoredis)) {
+      throw new DeveloperError(
+        'leyyo.mqtt.aedes-redis.not-ioredis',
+        `The cache connection "${this._cache}" of the clustered MQTT broker is not an ioredis connection`,
+        {
+          cache: this._cache,
+          driver: connection.tech,
+          hint: 'The persistence and the message queue of Aedes are written on ioredis; the node-redis client of @leyyo/cache-redis and the other cache drivers have another API.',
+          fix: `Attach a CacheIoredis under this name (CacheIoredis.create('${this._cache}').configure(CACHE_IOREDIS_CONFIG).attach()), or name one: AedesRedis.create({ cache: '<name>' }).`,
+        },
+      );
+    }
+    if (connection.topology !== 'standalone') {
+      throw new DeveloperError(
+        'leyyo.mqtt.aedes-redis.topology',
+        `The clustered MQTT broker cannot run on the cache connection "${this._cache}": it is set up for ${connection.topology === 'cluster' ? 'a Redis Cluster' : 'a proxy'}`,
+        {
+          cache: this._cache,
+          topology: connection.topology,
+          hint: 'A proxy such as Twemproxy has no pub/sub, which carries the messages between the pods. A Redis Cluster would work in the libraries, but it is not verified here, so it is refused instead of half supported.',
+          fix: 'Point the broker at a single Redis or Sentinel: a CacheIoredis set up without .cluster() and .proxy().',
+        },
+      );
+    }
+    return connection;
+  }
+
+  /** Tells the loss and the return of a connection once each; ioredis reconnects on its own. */
+  private _watch(role: string, client: Redis): void {
+    let isLost = false;
+    let hasBeenReady = false;
+    client.on('error', (e: unknown) => {
+      if (hasBeenReady && client.status !== 'ready' && !isLost) {
+        isLost = true;
+        log.warn(
+          'the MQTT broker lost a Redis connection, reconnecting',
+          e instanceof Error ? e : undefined,
+          { role },
+        );
+      }
+    });
+    client.on('ready', () => {
+      hasBeenReady = true;
+      if (isLost) {
+        isLost = false;
+        log.info('a Redis connection of the MQTT broker is back', { role });
+      }
+    });
+  }
+}

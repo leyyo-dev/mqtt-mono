@@ -45,6 +45,11 @@ own services go through pub/sub, work that must not be lost through a broker.
   loads no library, and re-exports it from its `/sdk` entry (`@leyyo/mqtt-js/sdk`,
   `@leyyo/mqtt-aws/sdk`), never from its main entry. The broker (`@leyyo/mqtt-aedes`) is inbound,
   always listens at start, and re-exports Aedes from its main entry.
+- `@leyyo/mqtt-aedes-redis` builds on `@leyyo/mqtt-aedes` (its `AedesCluster` contract, a peer) and
+  on a `CacheIoredis` of leyyo/cache-mono (`@leyyo/cache`, `@leyyo/cache-ioredis`, peers from the
+  registry), as the BullMQ driver of leyyo/queue-mono does: the Redis connection, its TLS policy
+  and its password have one place. It loads its two libraries when the broker starts. The broker
+  without `.cluster(...)` depends on none of it (`docs/decisions.md`, 2026-12-23).
 - A connection opens at start only when a subscriber uses it or it is eager (`dsr.3.8`): `eager`
   and `listeners` of the options, `MQTT_{DRIVER}_EAGER` / `_LISTENERS`, and the area's
   `MQTT_EAGER` / `MQTT_LISTENERS` (`MqttConfig`), which win; any other connection opens on its
@@ -267,6 +272,7 @@ to one of them is made in all four:
   | ------------------------------------------------------------------------ | --------------- |
   | `MQTT_JS_URL`, `MQTT_JS_USERNAME`, `MQTT_JS_PASSWORD`                    | `ly-mosquitto`  |
   | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD` | `ly-mosquitto`  |
+  | `CACHE_IOREDIS_URL` (`@leyyo/mqtt-aedes-redis`: two pods on one Redis)   | `ly-redis`      |
 - The topics of a run start with a prefix of its own, so a shared server is fine.
 - The contract of every data source area (pool, setup, host, attach guard, optional connections,
   closed and dropped connections, health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in

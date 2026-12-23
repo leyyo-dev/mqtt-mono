@@ -1,0 +1,81 @@
+{
+  "name": "@leyyo/mqtt-aedes-redis",
+  "version": "2.0.0",
+  "description": "Several pods of the in-process MQTT broker of the Leyyo platform: the persistence and the message queue of Aedes in Redis, on the ioredis of @leyyo/cache-ioredis",
+  "keywords": [
+    "leyyo",
+    "mqtt",
+    "broker",
+    "aedes",
+    "redis",
+    "experimental",
+    "node-only",
+    "typescript",
+    "x-be-component",
+    "x-mr-child"
+  ],
+  "homepage": "https://github.com/leyyo-dev/mqtt-mono#readme",
+  "bugs": {
+    "url": "https://github.com/leyyo-dev/mqtt-mono/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leyyo-dev/mqtt-mono.git",
+    "directory": "workspaces/aedes-redis"
+  },
+  "license": "ISC",
+  "author": {
+    "name": "Mustafa Yelmer"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "@leyyo/mqtt-mono": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --check .",
+    "format:fix": "prettier --write .",
+    "test:fix": "vitest run --update",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "check": "npm run x:type && npm run lint && npm run format && npm run test",
+    "fix": "npm run format:fix && npm run lint:fix",
+    "clean": "rimraf dist",
+    "clean:all": "rimraf dist",
+    "x:type": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@leyyo/cache": "^2.0.34",
+    "@leyyo/cache-ioredis": "^2.0.25",
+    "@leyyo/core": "^2.0.185",
+    "@leyyo/mqtt": "^2.0.58",
+    "@leyyo/mqtt-aedes": "^2.0.24"
+  },
+  "devDependencies": {
+    "@leyyo/cache": "^2.0.34",
+    "@leyyo/cache-ioredis": "^2.0.25",
+    "@leyyo/core": "^2.0.185",
+    "@leyyo/mqtt": "*",
+    "@leyyo/mqtt-aedes": "*",
+    "@leyyo/mqtt-js": "*",
+    "@leyyo/test": "^2.0.27"
+  },
+  "dependencies": {
+    "aedes-persistence-redis": "^12.0.0",
+    "mqemitter-redis": "^8.0.0"
+  }
+}

@@ -715,21 +715,98 @@ process and lifecycle.
 
 **mqtt-u23**
 
-## Broker clustering on Redis (planned, todo [5])
+## Several pods of the broker on Redis
 
-**Situation.** The in-process broker keeps subscriptions and retained messages in memory, so it
-works on one pod only.
+**Situation.** The in-process broker keeps subscriptions, retained messages and sessions in memory,
+so it works on one pod only: a second pod behind the same address would not know the subscribers
+of the first, and a deploy would drop every session.
 
-**In NestJS.** Nothing; Aedes's Redis persistence and emitter would be wired by hand.
+**In NestJS.** Nothing; Aedes's Redis persistence and emitter are wired by hand, with a Redis
+connection of their own next to the application's.
 
-**What Leyyo plans.** Several pods of the broker sharing state through `aedes-persistence-redis`
-and `mqemitter-redis`, on the connection of `@leyyo/cache-redis`. Today a team can pass its own
-`.aedes({ persistence, mq })`.
+**What Leyyo offers.** `@leyyo/mqtt-aedes-redis`: `.cluster(AedesRedis.create({ cache }))` on the
+setup of the broker. The state of Aedes lives in Redis and a publish reaches the clients of the
+other pods. The Redis is the one of a `CacheIoredis` connection.
 
-**What it would bring.** The in-process broker scales out with the service, on the Redis it already
-runs.
+```ts
+CacheIoredis.create('mqtt').configure(CACHE_IOREDIS_CONFIG).attach();
 
-**mqtt-u24**
+AedesProvider.create()
+  .aedes({ authenticate, authorizePublish, authorizeSubscribe })
+  .cluster(AedesRedis.create({ cache: 'mqtt', packetTtlSeconds: 86_400 }))
+  .broker({ port: 1883, host: '0.0.0.0' })
+  .attach();
+```
+
+**What it brings.**
+
+- The broker scales out with the service, on the Redis it already runs: QoS 0, 1 and 2 cross the
+  pods, a retained message stored through one pod is given by another, and a client id that
+  connects to a second pod is closed on the first.
+- A deploy keeps the persistent sessions: a device that was away finds its queued commands on
+  whichever pod it reaches, and the will of a device that drops off one pod reaches the
+  subscribers of the others.
+- One Redis config: the URL, the TLS policy and the password are the cache connection's.
+- Opt-in: the broker without `.cluster(...)` is the single-pod broker of before, and installs
+  neither library.
+
+**Why it is shaped this way.** The two libraries of the Aedes project are taken instead of a
+persistence of our own: they hold the QoS 2 state, where a mistake is a duplicate or a lost
+message. They run on ioredis, so the connection is a `CacheIoredis` (as BullMQ's is), not the
+node-redis of `@leyyo/cache-redis`; the broker makes three connections of its own from it, because
+a subscribing connection takes no other command (`decisions.md`, 2026-12-23). Aedes has no shared
+subscriptions, on one pod or several: clustering shares the broker's state, not the work of its
+subscribers.
+
+**mqtt-u24** mqtt-t308, mqtt-t309, mqtt-t310, mqtt-t312, mqtt-t315, mqtt-t316, mqtt-t317, mqtt-t318, mqtt-t320
+
+## A clustered broker says what a lost Redis costs
+
+**Situation.** Redis runs as a cache: in memory, without disk. A clustered broker keeps its
+retained messages, persistent sessions and queued messages only there. A team that reads "sessions
+survive" expects them to survive Redis too, and learns otherwise in an incident.
+
+**In NestJS.** Nothing; the hand-wired libraries throw from an unhandled `error` event of their
+connections or hang the shutdown when Redis is away.
+
+**What Leyyo offers.** The README of `@leyyo/mqtt-aedes-redis` has the table of what holds: a pod
+may stop or die, Redis may be away for a while, and a Redis that restarts without its data takes
+every retained message, session, queue and will with it. In code: a Redis that cannot be reached
+at the start fails the start with a 503 and leaves no listening port; a Redis lost while running
+is logged once per connection and once when it is back, the pods subscribe again and messages
+cross again; a shutdown while it is away ends within seconds.
+
+**What it brings.**
+
+- The choice is made knowingly: a fleet that must not lose a queued command takes a Redis that
+  persists, a durable persistence through `.aedes({ persistence, mq })`, or a broker of its own.
+- No process that ends on a Redis error, and no deploy that hangs on one.
+- Between pods a subscriber with a clean session can miss a QoS 1 message while its pod has lost
+  Redis; one with a persistent session gets it at its next connect. The README says so.
+
+**mqtt-u322** mqtt-t311, mqtt-t313, mqtt-t314, mqtt-t321
+
+## Two brokers on one Redis stay apart
+
+**Situation.** Two services run an embedded broker each and share one Redis, or staging and a
+preview environment do. Redis pub/sub has one channel space for all databases and users, and the
+libraries write fixed keys (`retained`, `clients`): the two brokers would deliver each other's
+messages and overwrite each other's sessions.
+
+**In NestJS.** Nothing; a Redis of its own per broker, or key and channel prefixes set by hand in
+two libraries.
+
+**What Leyyo offers.** Every key and channel of the broker is under
+`<cache prefix>:<namespace>:`. The cache prefix is the service name by default, so two services
+are apart without a setting; `AedesRedis.create({ namespace })` separates two brokers of one
+service.
+
+**What it brings.**
+
+- A shared Redis is safe by default; no message of one fleet reaches the other.
+- The keys of a broker are found and removed by one prefix.
+
+**mqtt-u323** mqtt-t319
 
 ## Connections by DI token (planned, todo [8])
 

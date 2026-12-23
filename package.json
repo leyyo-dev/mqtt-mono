@@ -26,6 +26,7 @@
     "workspaces/testing",
     "workspaces/aedes",
     "workspaces/js",
+    "workspaces/aedes-redis",
     "workspaces/aws"
   ],
   "engines": {

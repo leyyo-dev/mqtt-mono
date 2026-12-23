@@ -71,5 +71,16 @@ AedesProvider.create()
 - `MqttBrokerHost` of `@leyyo/mqtt` starts it at bootstrap and closes it at shutdown.
 - `native` is the Aedes instance; `Aedes` and its types are re-exported, so applications never
   install the library.
-- Subscriptions and retained messages live in memory; several pods need a shared persistence and
-  emitter (`.aedes({ persistence, mq })`).
+- Subscriptions, retained messages, sessions and wills live in the memory of the process, so one
+  pod runs the broker. Several pods share them through Redis with `.cluster(...)` and
+  `@leyyo/mqtt-aedes-redis`:
+  `.cluster(AedesRedis.create({ cache: 'mqtt' }))`; its README says what holds between pods and
+  what a Redis restart loses. With a cluster Aedes is made at each start, from the store the
+  cluster opens after the ports are bound (mqtt-t308): `native` throws
+  `leyyo.mqtt.aedes.not-started` before the first start, a store that cannot open fails the start
+  and leaves no listening port (mqtt-t310), and the close releases the store, also when Aedes does
+  not close within 5 seconds (mqtt-t311). `.aedes({ persistence, mq })` still passes instances of
+  your own through; next to `.cluster(...)` it is refused (`leyyo.mqtt.aedes.cluster-conflict`,
+  mqtt-t309).
+- Aedes has no shared subscriptions (`$share/...` is a plain filter in MQTT 3.1.1), on one pod and
+  on several.
