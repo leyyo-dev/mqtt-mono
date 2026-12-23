@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.83 (2026-12-23)
+
+a hook attached late reads the endpoints again from the pool; a reopened connection gives its declared writers again (prd.11)
+
 ## 2.0.82 (2026-12-23)
 
 decided items: a clustered broker without Redis is not ready, Sentinel refused; number fields of a secret as text, read limits of the cloud stores; schema registry second round (mqtt-324, app-275, broker-11)

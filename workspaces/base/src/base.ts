@@ -144,6 +144,14 @@ export interface MqttOptions {
  */
 export type MqttSettings<O extends object, C extends object> = SourceSettings<O, C>;
 
+/** The publisher side of a target: the marker of its messages, and whether `declare` named it. */
+interface MqttWriter {
+  readonly marker: () => void;
+  /** What the endpoint is built from: the template or the policy; none for `DIRECT_TOPIC`. */
+  reported: MessagingTarget | undefined;
+  isDeclared: boolean;
+}
+
 /**
  * What only the packages of leyyo use of a connection (`nam.1.6`).
  * @internal
@@ -171,6 +179,13 @@ export interface MqttBaseLeyyo<O> {
    * while it is away and sends them as soon as it opens. Reads its options (after the config load).
    */
   isPersistent(): boolean;
+  /**
+   * The endpoints the connection has now, as they were given to the hooks: those of its living
+   * subscribers (paused ones too) and the writers it declared (`declare`); none while it is closed.
+   * The pool gives them to `messagingHookTool.registerSource`, for a hook attached after they
+   * were declared.
+   */
+  endpoints(): MessagingEndpointInput[];
   /** Pauses the subscribers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
   pauseReaders(command: MessagingReaderCommand): Promise<void>;
   /** Resumes the subscribers the command names that no other pause holds. */
@@ -568,8 +583,10 @@ export abstract class MqttBase<
   private _isClosing = false;
   /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
   private _mqttOpenedAt: number | undefined;
-  /** The markers of the publisher side, one per topic template (`DIRECT_TOPIC` without one). */
-  private readonly _mqttWriters = new Map<string, () => void>();
+  /** Set by `close`, cleared by the next open: a closed connection gives no endpoint. */
+  private _mqttIsClosed = false;
+  /** The publisher sides, one per topic template (`DIRECT_TOPIC` without one) or declared topic. */
+  private readonly _mqttWriters = new Map<string, MqttWriter>();
   /** Grows with every close: an open that ends after a close closes again. */
   private _mqttEpoch = 0;
   /** The open under way, shared by the callers of `connect` meanwhile. */
@@ -631,6 +648,7 @@ export abstract class MqttBase<
       isListening: () => this._areaSettings()?.listeners ?? this.resolved().listeners !== false,
       isPersistent: () => this.hasPersistentSession(),
       library: this._mqttLibrary,
+      endpoints: () => this._mqttEndpoints(),
       pauseReaders: (command) => this._pauseReaders(command),
       resumeReaders: (command) => this._resumeReaders(command),
       register: (options) => this._register(options),
@@ -920,6 +938,7 @@ export abstract class MqttBase<
       throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
     }
     this._mqttOpenedAt = Date.now();
+    this._mqttIsClosed = false;
     sourceHookTool.opened(mqttHooks, {
       area: 'mqtt',
       tech: this.tech,
@@ -953,6 +972,8 @@ export abstract class MqttBase<
     const deadline = timeoutMs === undefined ? undefined : Date.now() + Math.max(1, timeoutMs);
     this._mqttEpoch++;
     this._isClosing = true;
+    // A closed connection has no endpoint to read again, until it opens again.
+    this._mqttIsClosed = true;
     this._mqttOpenAbort?.abort(
       new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
     );
@@ -1233,7 +1254,7 @@ export abstract class MqttBase<
     const message = this._wire(input, target === DIRECT_TOPIC ? name : target);
     await this._run('publish', () => this.send(this._wirePrefix() + name, message));
     mqttMetrics.published(this.name, target);
-    this._writerOf(target, reported)();
+    this._writerOf(target, reported).marker();
   }
 
   /**
@@ -1247,6 +1268,11 @@ export abstract class MqttBase<
     const name = messagingPolicyTool.nameOf(topic);
     mqttTopic.assertTopic(name);
     messagingPolicyTool.checkDeclared('mqtt', topic, 'writer');
+    // Kept with the writer of the topic, so a hook attached later still learns of it.
+    const writer = this._writerOf(name, topic);
+    writer.isDeclared = true;
+    // As declared, also when a publish made the writer first (then without the policy).
+    writer.reported = topic;
     messagingHookTool.declared(mqttHooks, this._writerEndpoint(name, topic));
   }
 
@@ -1944,18 +1970,33 @@ export abstract class MqttBase<
   protected abstract disconnect(signal?: AbortSignal): Promise<void>;
 
   /**
-   * The marker of the publisher side of a topic template, made on its first publish. The template
+   * The publisher side of a topic template, made on its first publish or by `declare`. The template
    * (`devices/{deviceId}/commands`) or the target of a topic's policy is reported, never the filled
    * topic, which may name a device; a publish without either is reported once per connection as
    * `DIRECT_TOPIC`.
    */
-  private _writerOf(target: string, reported: MessagingTarget | undefined): () => void {
-    let marker = this._mqttWriters.get(target);
-    if (marker === undefined) {
-      marker = messagingHookTool.observer(mqttHooks, this._writerEndpoint(target, reported));
-      this._mqttWriters.set(target, marker);
+  private _writerOf(target: string, reported: MessagingTarget | undefined): MqttWriter {
+    let writer = this._mqttWriters.get(target);
+    if (writer === undefined) {
+      writer = {
+        marker: messagingHookTool.observer(mqttHooks, this._writerEndpoint(target, reported)),
+        reported,
+        isDeclared: false,
+      };
+      this._mqttWriters.set(target, writer);
     }
-    return marker;
+    return writer;
+  }
+
+  /** The endpoints of the living subscribers, paused ones too, and of the declared writers. */
+  private _mqttEndpoints(): MessagingEndpointInput[] {
+    if (this._mqttIsClosed) {
+      return [];
+    }
+    const writers = [...this._mqttWriters]
+      .filter(([, writer]) => writer.isDeclared)
+      .map(([target, writer]) => this._writerEndpoint(target, writer.reported));
+    return [...[...this._running, ...this._paused].flatMap((r) => r.endpoints), ...writers];
   }
 
   /** The endpoint of the publisher side of a target; `reported` is `undefined` for `(direct)`. */

@@ -164,6 +164,12 @@ standard TC39 decorators, `@leyyo/core` imported first.
   with the settings and the `.native(...)` the base keeps; drivers, the memory one included, only
   forward a connection's own hooks (below). The hook set is `mqttHooks` in `src/hooks.ts`, not exported;
   `mqtts.$testReset()` forgets the hooks too.
+- Endpoints for a hook attached late (2026-12-23): `src/pool.ts` registers the area's source
+  (`messagingHookTool.registerSource(mqttHooks, ...)`), which reads `$leyyo.endpoints()` of the
+  attached connections: the endpoints of the living subscribers (`_running` and `_paused`) and
+  of the writers `declare` marked in the writers map. A new place that calls
+  `messagingHookTool.declared` must be readable there too, with the same input. Drivers need no
+  code for it.
 - A connection's own hooks: `.hook(...)` of `MqttSetup` collects them into a `HookSet` made for the
   connection, which the factory gets as its fourth argument and the driver passes on to
   `MqttBase`'s constructor after the library (`undefined` without one), as it passes `.native(...)`.

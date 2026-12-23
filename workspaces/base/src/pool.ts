@@ -8,6 +8,8 @@ import {
   type DataSourcePool,
   stereotypes,
   messagingCommandTool,
+  messagingHookTool,
+  type MessagingEndpointInput,
 } from '@leyyo/core';
 import { MQTT_DEFAULT_NAME, MqttBase } from './base.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
@@ -129,6 +131,14 @@ class MqttPoolImpl extends DataSourcePoolImpl<MqttBase, MqttHook> implements Mqt
     return value as MqttBase;
   }
 
+  /**
+   * The endpoints of the attached connections, for a hook attached after they were declared
+   * (`messagingHookTool.registerSource`); it attaches no setup left without `.attach()`.
+   */
+  endpoints(): MessagingEndpointInput[] {
+    return this.$leyyo.attached().flatMap((m) => m.$leyyo.endpoints());
+  }
+
   nameOf(ref?: MqttRef, container: Container = globalContainer): string {
     return ref === undefined || typeof ref === 'string'
       ? (ref ?? MQTT_DEFAULT_NAME)
@@ -136,8 +146,15 @@ class MqttPoolImpl extends DataSourcePoolImpl<MqttBase, MqttHook> implements Mqt
   }
 }
 
+const mqttPool = new MqttPoolImpl();
+
 /** The MQTT connections of the process: `mqtts.get('main')`. */
-export const mqtts: MqttPool = new MqttPoolImpl();
+export const mqtts: MqttPool = mqttPool;
+
+// A hook attached after the subscribers started and the publishers were declared reads them again
+// from the connections, which keep them anyway; without a hook nothing is read (leyyo/common-mono
+// `docs/hooks.md`, section 7.1).
+messagingHookTool.registerSource(mqttHooks, () => mqttPool.endpoints());
 
 // The subscribers of every connection take the pause and resume of the hub, when
 // HUB_MESSAGING_COMMANDS (of `@leyyo/app-hub`) names `mqtt` (leyyo/common-mono `docs/hooks.md`, section 7.4).

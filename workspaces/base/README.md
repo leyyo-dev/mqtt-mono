@@ -712,7 +712,17 @@ shared subscription, else `mode: 'broadcast'`, `reason` from the options or `@On
 publish (`role: 'writer'`), by the template of its topic (`devices/{deviceId}/commands`, given by
 `@PublishTopic`), or once per connection as `(direct)` without one (mqtt-t102, mqtt-t255). The topics received and
 published are never reported, since a topic may name a device (mqtt-t102, mqtt-t255). Both are sent again every 7 days,
-the observed ones only when used since.
+the observed ones only when used since. A publisher is declared at bootstrap for every
+`@PublishTopic` method, or by `mqtt.declare(topic)`.
+
+Without a hook that would take them nothing is kept or sent (2026-12-23). A hook attached after
+the subscribers started and the publishers were declared (`mqtts.hook`, `sourceHooks.hook`,
+`hub.use`) still learns them: the attached connections are read again once, their living
+subscribers (paused ones too) and their declared publishers (mqtt-t371, mqtt-t373); without a
+hook they are never read (mqtt-t372). A subscriber that stopped, a publisher that only published
+(it is told as observed with its next message) and a closed connection are not among them;
+opened again, a connection gives the publishers declared before the close again (mqtt-t374, with
+the transport of the hub as the late hook).
 
 ```ts
 await mqtt.subscribe({ filters: 'devices/+/telemetry', reason: 'stores the readings', handler });

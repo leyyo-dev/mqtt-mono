@@ -612,3 +612,23 @@ the `_late` / `_isStarting` fields and the drain loops of both hosts; `@leyyo/mq
    the one before, so both hosts watch with a field (the same function counts once, however often
    a host starts); two host instances without a shutdown or a test reset between them would both
    be told.
+
+## 2026-12-23: the endpoints are read again for a hook attached late
+
+The agent's own decisions. `@leyyo/core` 2.0.271 keeps no endpoint while no hook would take it
+(leyyo/common-mono `docs/hooks.md`, section 7.1), and reads an area again through
+`messagingHookTool.registerSource` when a hook comes; `@leyyo/mqtt` needs `@leyyo/core`
+`^2.0.271`.
+
+1. **The source** is registered by the pool (`src/pool.ts`) for `mqttHooks` and reads
+   `$leyyo.endpoints()` of every attached connection (`mqtts.$leyyo.attached()`, which attaches
+   no leftover setup): the endpoints of its subscribers, running and paused, as they were given
+   to `declared`, and its declared writers. Without a hook it is never read (mqtt-t372).
+2. **Declared writers.** The base kept none: `declare` only told the hooks. No second list was
+   added: the map of writer markers now holds `{ marker, reported, isDeclared }` per target, and
+   `declare` marks the writer of its topic there, with what it was declared as (its policy).
+3. **A closed connection** gives nothing (`_mqttIsClosed`, set by `close`, cleared by the next
+   open; mqtt-t373); opened again it gives its declared writers again, as a broker does
+   (mqtt-t374). The map is not cleared at a close.
+4. **Not read:** a connection never attached to the pool, and the embedded broker
+   (`MqttBrokerHost`), which reports no endpoint.
