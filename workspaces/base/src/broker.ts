@@ -197,6 +197,15 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
   }
 
   /**
+   * Whether the health check of the broker is critical: a failing critical check makes the pod
+   * not ready (`DOWN`), so it takes no traffic; a non-critical one makes it `DEGRADED` and it
+   * stays ready. False by default; a broker that cannot serve its clients without what it depends
+   * on (the store of a clustered one) answers true. Readiness only: the liveness probe asks no
+   * check, so a critical one never restarts the pod. Read once, when the check is registered.
+   */
+  readonly isHealthCritical: boolean = false;
+
+  /**
    * The check of the broker (`mqtt-broker-<name>` of `MqttBrokerHost`): it listens. A broker that
    * depends on more (the store of a clustered one) checks that too and answers its state.
    * @throws {MqttUnavailableError} When the broker does not listen.

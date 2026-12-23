@@ -437,6 +437,54 @@ the user yet.
    (`mqtt-t359` without the guard of the link, `mqtt-t360` to `mqtt-t362` without the hold and the
    repair).
 
+## 2026-12-23: the clustered broker: no durable store of Leyyo's, not ready without Redis, Sentinel refused (mqtt-324)
+
+Decided by the user, 2026-12-23, on the three points the entries above left "to confirm". They
+replace decision 8's open question of the first entry (mqtt-5), and decisions 1 (non-critical) and
+5 (Sentinel neither refused nor verified) of the second (mqtt-324).
+
+1. **No durable persistence of Leyyo's own beside Redis** (the user). Redis is the one store of
+   `.cluster(...)`. Nothing is built on a document or SQL connection; a fleet that must keep its
+   sessions over a Redis restart takes a Redis that persists, a persistence of its own through
+   `.aedes({ persistence, mq })`, or a broker of its own. The README says so; no code.
+2. **A broker that lost Redis makes the pod not ready** (the user). Since mqtt-358 a pod without
+   its three Redis connections refuses its publishers and closes every connect, so traffic sent
+   to it only fails. The check `mqtt-broker-<name>` of a broker clustered on Redis is therefore
+   critical: the readiness report is `DOWN`, `/infra/ready` answers 503, and the pod is `UP`
+   again by itself when the link is back. How it is built (the agent's, within the user's
+   decision):
+   - `MqttBrokerProvider.isHealthCritical` (false by default) is what `MqttBrokerHost` registers
+     the check with; `AedesProvider` answers true only with a cluster whose store has
+     `isCritical` (`AedesCluster`, optional), and `AedesRedis` has it. One check, not a second
+     one for the store: the details stay where they were, and a clustered broker that does not
+     listen is not ready either (its start has failed by then anyway).
+   - Not an option of `AedesRedis`: the user decided the behaviour, and a pod kept ready without
+     Redis serves nobody. A store of another package says for itself (`isCritical`).
+   - Liveness is untouched: `/infra/live` of `@leyyo/app-infra` asks no check, so the pod is not
+     restarted; a restart does not bring Redis back and would drop the open connections.
+   - The broker of one pod (no cluster) depends on nothing and stays non-critical, as do the
+     checks of the MQTT connections (`mqtt-<name>`).
+   - The costs, said in the README: readiness is the pod's, so the other endpoints of the
+     service get no traffic either; all pods share the Redis, so the Service has no endpoint
+     during the outage; an open connection is not closed by the broker, and whether it survives
+     is up to what stands in front of the pods.
+3. **Sentinel is refused until it has been run** (the user). `sentinels` in `.native(...)` of
+   the cache connection (the connection is `standalone` for the cache, so the topology check did
+   not see it) fails the start with `leyyo.mqtt.aedes-redis.topology`, `topology: 'sentinel'`,
+   the reason in `hint` and what to use in `fix`, before a connection opens. The agent's: the
+   key of the Redis Cluster and the proxy is used, with the topology in its params, because it
+   is the same mistake (a topology the broker does not run on) and `err.2.3` keeps one key per
+   mistake; an empty `sentinels` list is refused too, since ioredis takes it as Sentinel. The
+   refusal of a Redis Cluster has no option that lets it through, so Sentinel has none either
+   (the org's "allowed with a stated reason" was weighed: the user asked for the form Cluster
+   has). The cache connection itself still runs on Sentinel as a cache. To lift it: a Sentinel
+   entry in the catalog of leyyo/docker-compose, and the outage tests run over a failover.
+4. **Verified.** mqtt-t365 (base), mqtt-t366 (Aedes), mqtt-t367 and mqtt-t368 (unit, no server),
+   mqtt-t369 on `ly-redis` through the proxy that cuts Redis: the critical check a host
+   registered answers `UP`, `DOWN` while Redis is away, `UP` when it is back. Not run: a real
+   readiness probe of `@leyyo/app-infra` in Kubernetes (the check's criticality and its answers
+   are asserted on the recording backend of `@leyyo/core/testing`).
+
 ## 2026-12-23: a connection attached after the host's bootstrap hook joins as it is attached (record-39)
 
 The agent's own decisions, the messaging sibling of decision 28 of leyyo/broker-mono's

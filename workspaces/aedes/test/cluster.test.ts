@@ -38,6 +38,8 @@ class MemoryCluster implements AedesCluster {
   health: MqttBrokerHealth | undefined;
   /** Fails every read of the retained messages. */
   isRetainedLost = false;
+  /** Whether a pod without the store takes no traffic; left out like a store that does not say. */
+  isCritical?: boolean;
 
   open(): Promise<AedesClusterParts> {
     if (this.failure !== undefined) {
@@ -189,6 +191,27 @@ describe('a clustered Aedes broker', () => {
     });
     await broker.close();
     await assert.rejects(broker.checkHealth(), (e: unknown) => e instanceof MqttUnavailableError);
+  });
+
+  test('[mqtt-t366] the health of an Aedes broker is critical only with a cluster whose store says so: not on one pod, not with a store that does not say', async () => {
+    const plain = AedesProvider.create('plain').broker({ port: 0 }).attach();
+    onTestFinished(() => plain.close());
+    assert.equal(plain.isHealthCritical, false);
+    const clusters: [boolean | undefined, boolean][] = [
+      [undefined, false],
+      [false, false],
+      [true, true],
+    ];
+    for (const [isCritical, expected] of clusters) {
+      await testResets.$testRun();
+      const cluster = new MemoryCluster();
+      if (isCritical !== undefined) {
+        cluster.isCritical = isCritical;
+      }
+      const broker = AedesProvider.create().cluster(cluster).broker({ port: 0 }).attach();
+      onTestFinished(() => broker.close());
+      assert.equal(broker.isHealthCritical, expected);
+    }
   });
 
   test('[mqtt-t332] a store that fails the read of the retained messages does not end the process: the subscriber gets its SUBACK and the failure is logged', async () => {

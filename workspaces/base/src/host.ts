@@ -32,8 +32,10 @@ const watch = mqtts.$leyyo.watch;
 /**
  * Puts the broker of the process, when one is attached, into the lifecycle: it listens at
  * bootstrap, before the connections open, and closes at shutdown, after them. The broker gets a
- * non-critical health check, `mqtt-broker-<name>`, through `healthChecks` of `@leyyo/core`: it
- * listens, and what it depends on answers (`checkHealth` of the provider). A broker attached
+ * health check, `mqtt-broker-<name>`, through `healthChecks` of `@leyyo/core`: it listens, and
+ * what it depends on answers (`checkHealth` of the provider). It is non-critical unless the
+ * provider says otherwise (`isHealthCritical`: a clustered broker, which refuses its publishers
+ * without its store). A broker attached
  * after `start` ran (inside a bootstrap hook that runs after it, or while the application runs)
  * joins the same way as it is attached, and a connection that opens meanwhile waits for its
  * listen. Joins the application when the package is imported; never call it yourself.
@@ -106,13 +108,18 @@ export class MqttBrokerHost {
     });
   };
 
-  /** The non-critical health check of the broker, once per process. */
+  /** The health check of the broker, once per process; critical when the provider says so. */
   private _registerCheck(broker: MqttBrokerProvider): void {
     const name = `mqtt-broker-${broker.name}`;
     if (!healthChecks.has(name)) {
-      // Non-critical, as the connections are: a broker that does not listen, or whose shared
-      // store is away, makes the service `DEGRADED`.
-      healthChecks.register({ name, critical: false, check: () => broker.checkHealth() });
+      // Non-critical, as the connections are: a broker that does not listen makes the service
+      // `DEGRADED`. A broker that takes no publisher without its shared store says it is
+      // critical: the pod is not ready then (decided by the user, 2026-12-23).
+      healthChecks.register({
+        name,
+        critical: broker.isHealthCritical,
+        check: () => broker.checkHealth(),
+      });
     }
   }
 }

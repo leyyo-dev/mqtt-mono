@@ -48,6 +48,17 @@ class FakeBrokerProvider extends MqttBrokerProvider<undefined> {
   }
 }
 
+/** A broker that cannot serve its clients without what it depends on. */
+class CriticalBrokerProvider extends FakeBrokerProvider {
+  static override create(): MqttBrokerSetup<CriticalBrokerProvider> {
+    const factory: ProviderFactory<CriticalBrokerProvider, MqttBrokerSetupOptions> = (o, n) =>
+      new CriticalBrokerProvider(n, o);
+    return new MqttBrokerSetup(undefined, factory);
+  }
+
+  override readonly isHealthCritical = true;
+}
+
 afterEach(() => {
   mqtts.$testReset();
   calls.length = 0;
@@ -154,6 +165,25 @@ describe('mqtt-broker area', () => {
         e.params['connection'] === 'fake' &&
         e.params['op'] === 'listen',
     );
+    await testResets.$testRun();
+  });
+
+  test('[mqtt-t365] the health check of a broker is critical only when its provider says so (isHealthCritical), and the criticality changes nothing in what the check answers', async () => {
+    await testResets.$testRun();
+    const plain = FakeBrokerProvider.create().broker({ port: 0 }).attach();
+    assert.equal(plain.isHealthCritical, false);
+    await testResets.$testRun();
+    const broker = CriticalBrokerProvider.create().broker({ port: 0 }).attach();
+    assert.equal(broker.isHealthCritical, true);
+    const infra = testTool.infra();
+    const host = new MqttBrokerHost();
+    await host.start();
+    const check = infra.checks.get('mqtt-broker-fake');
+    assert.equal(check?.critical, true);
+    const signal = new AbortController().signal;
+    assert.equal(await check.check(signal), undefined);
+    await host.stop();
+    await assert.rejects(check.check(signal), (e: unknown) => e instanceof MqttUnavailableError);
     await testResets.$testRun();
   });
 });

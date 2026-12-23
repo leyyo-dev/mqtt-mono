@@ -83,10 +83,14 @@ AedesProvider.create()
   not close within 5 seconds (mqtt-t311). `.aedes({ persistence, mq })` still passes instances of
   your own through; next to `.cluster(...)` it is refused (`leyyo.mqtt.aedes.cluster-conflict`,
   mqtt-t309).
-- Health: `MqttBrokerHost` registers the non-critical check `mqtt-broker-<name>` (`aedes` by
-  default). It fails while the broker does not listen, and with `.cluster(...)` it is what the
-  shared store answers (`check` of `AedesClusterParts`): `DOWN` with the state of the store's
-  connections, so the pod is `DEGRADED` (mqtt-t330, mqtt-t331).
+- Health: `MqttBrokerHost` registers the check `mqtt-broker-<name>` (`aedes` by default). It
+  fails while the broker does not listen, and with `.cluster(...)` it is what the shared store
+  answers (`check` of `AedesClusterParts`): `DOWN` with the state of the store's connections
+  (mqtt-t330, mqtt-t331). The check is non-critical, so the pod is `DEGRADED` and stays ready,
+  unless the store of the cluster says a pod without it takes no traffic (`isCritical` of
+  `AedesCluster`, as `AedesRedis` does): then the check is critical and the pod is not ready
+  while it fails; never restarted, since liveness asks no check (mqtt-t366). The broker of one
+  pod is always non-critical.
 - A persistence that fails the read of the retained messages of a new subscription (a shared store
   that is away) is logged; Aedes pipes that stream without an error listener, which would end
   the process. The subscriber has its SUBACK by then and gets no retained message (mqtt-t332).

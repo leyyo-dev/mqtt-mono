@@ -66,6 +66,11 @@ const WS_PROTOCOLS = ['mqtt', 'mqttv3.1'] as const;
  */
 export class AedesProvider extends MqttBrokerProvider<Aedes> {
   private readonly _options: AedesOptions | undefined;
+  /**
+   * Critical only with a `.cluster(...)` whose store says so (`isCritical`): the broker of one
+   * pod, with its state in memory, depends on nothing and stays non-critical.
+   */
+  override readonly isHealthCritical: boolean;
   private readonly _cluster: AedesCluster | undefined;
   /** Aedes: made in the constructor, or at each start with `.cluster(...)`. */
   private _native: Aedes | undefined;
@@ -97,6 +102,7 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     this.assertAuthenticated(options.aedes?.authenticate !== undefined);
     this._options = options.aedes;
     this._cluster = options.cluster;
+    this.isHealthCritical = options.cluster?.isCritical === true;
     if (
       this._cluster !== undefined &&
       (options.aedes?.persistence !== undefined || options.aedes?.mq !== undefined)

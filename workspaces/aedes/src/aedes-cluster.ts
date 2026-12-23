@@ -28,6 +28,12 @@ export interface AedesClusterParts {
  */
 export interface AedesCluster {
   /**
+   * Whether a pod whose broker lost the store takes no traffic: the health check of the broker
+   * is critical then, and a `DOWN` of `check` makes the pod not ready instead of `DEGRADED`. For
+   * a store without which the broker refuses its clients. Not critical when left out.
+   */
+  readonly isCritical?: boolean;
+  /**
    * Opens the store; called at each start of the broker, after its ports are bound. A failure
    * fails the start.
    */

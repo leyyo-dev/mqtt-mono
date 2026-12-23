@@ -799,11 +799,14 @@ cross again; a shutdown while it is away ends within seconds.
 
 - The choice is made knowingly: a fleet that must not lose a queued command takes a Redis that
   persists, a durable persistence through `.aedes({ persistence, mq })`, or a broker of its own.
+  Leyyo builds no durable store of its own for the clustered broker (the user, 2026-12-23).
+- A setup that was never run is refused instead of half supported: a Redis Cluster, a proxy and
+  Sentinel fail the start by name, with the reason and what to use (mqtt-t312, mqtt-t368).
 - No process that ends on a Redis error, and no deploy that hangs on one.
 - Between pods a subscriber with a clean session can miss a QoS 1 message while its pod has lost
   Redis; one with a persistent session gets it at its next connect. The README says so.
 
-**mqtt-u322** mqtt-t311, mqtt-t313, mqtt-t314, mqtt-t321
+**mqtt-u322** mqtt-t311, mqtt-t312, mqtt-t313, mqtt-t314, mqtt-t321, mqtt-t368
 
 ## A pod whose broker lost Redis is seen, and its clients are told the truth
 
@@ -821,14 +824,17 @@ listener).
 
 **What Leyyo offers.** The broker has a health check, `mqtt-broker-<name>`: it listens, and the
 three Redis connections of `AedesRedis` answer; otherwise the check is `DOWN` with the state of
-each connection and the pod is `DEGRADED`. While Redis is away a publish is refused by closing
+each connection. The check of a clustered broker is critical: the pod is not ready and gets no
+new connection until Redis is back, and it is not restarted (the user, 2026-12-23; the broker of
+one pod stays non-critical). While Redis is away a publish is refused by closing
 its publisher at once, nothing is written late, a subscribe is answered and works when Redis is
 back, and a connect is closed without a CONNACK. The README says each case, with the one that
 costs a message: Aedes acknowledges QoS 1 before it publishes.
 
 **What it brings.**
 
-- The outage shows on the readiness report, per connection, instead of only in the logs.
+- The outage shows on the readiness report, per connection, instead of only in the logs, and no
+  device is sent to a pod that would close it: the pod leaves the Service until Redis is back.
 - A QoS 2 message sent again after the outage is delivered once, not lost, also when the three
   Redis connections of the pod come back one after the other: the pod takes messages only when
   all of them are back and it is subscribed again.
@@ -837,7 +843,7 @@ costs a message: Aedes acknowledges QoS 1 before it publishes.
 - No process that ends because a device subscribed at the wrong moment.
 - Devices that reconnect by themselves get back in when Redis is back, with their sessions.
 
-**mqtt-u335** mqtt-t325, mqtt-t326, mqtt-t327, mqtt-t328, mqtt-t329, mqtt-t330, mqtt-t331, mqtt-t332, mqtt-t359, mqtt-t360, mqtt-t361, mqtt-t362
+**mqtt-u335** mqtt-t325, mqtt-t326, mqtt-t327, mqtt-t328, mqtt-t329, mqtt-t330, mqtt-t331, mqtt-t332, mqtt-t359, mqtt-t360, mqtt-t361, mqtt-t362, mqtt-t365, mqtt-t366, mqtt-t367, mqtt-t369
 
 ## Two brokers on one Redis stay apart
 

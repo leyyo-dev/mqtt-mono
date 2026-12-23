@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.82 (2026-12-23)
+
+decided items: a clustered broker without Redis is not ready, Sentinel refused; number fields of a secret as text, read limits of the cloud stores; schema registry second round (mqtt-324, app-275, broker-11)
+
 ## 2.0.81 (2026-12-23)
 
 mqtt: both hosts use the core's attach watch and await a leftover source; config tests take only their own keys (record-39, mqtt-352)

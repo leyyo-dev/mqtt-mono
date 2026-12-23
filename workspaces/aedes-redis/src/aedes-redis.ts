@@ -44,11 +44,14 @@ const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
  * other pods over Redis pub/sub. The Redis is the one of an attached `CacheIoredis`: its URL, TLS,
  * password and transport policy, with three connections of the broker's own made from it (the
  * store, the publishes and the subscriptions; a subscribing connection takes no other command).
- * One server (or a primary behind Sentinel, which was not run here); a Redis Cluster and a proxy
- * are refused. The broker's health check asks the three connections (`check` of what `open`
- * gives): a pod whose broker lost Redis is `DEGRADED`.
+ * One server; a Redis Cluster, a proxy and Sentinel are refused. The broker's health check asks
+ * the three connections (`check` of what `open` gives) and is critical: a pod whose broker lost
+ * Redis refuses its publishers, so it is not ready (`DOWN`) and takes no traffic until Redis is
+ * back; it is not restarted (decided by the user, 2026-12-23).
  */
 export class AedesRedis implements AedesCluster {
+  /** A pod without its Redis refuses its publishers: its health check is critical. */
+  readonly isCritical = true;
   private readonly _cache: string;
   private readonly _namespace: string;
   private readonly _packetTtlSeconds: number | undefined;
@@ -103,7 +106,7 @@ export class AedesRedis implements AedesCluster {
    * it and builds the persistence and the message queue on them.
    * @throws {DeveloperError} `leyyo.cache.unknown-connection` (of `@leyyo/cache`) when no cache
    * connection has the name, `leyyo.mqtt.aedes-redis.not-ioredis` when it is not a `CacheIoredis`,
-   * `leyyo.mqtt.aedes-redis.topology` for a Redis Cluster or a proxy.
+   * `leyyo.mqtt.aedes-redis.topology` for a Redis Cluster, a proxy or Sentinel.
    * @throws {MqttUnavailableError} When the Redis cannot be reached, by the cache connection or by
    * the broker's own; a Leyyo error of the cache connection (its config) stays as it is.
    */
@@ -248,6 +251,21 @@ export class AedesRedis implements AedesCluster {
           topology: connection.topology,
           hint: 'A proxy such as Twemproxy has no pub/sub, which carries the messages between the pods. On a Redis Cluster the persistence looks for the retained messages of a filter with a wildcard by scanning every node itself, and the prefix of the keys does not reach that scan: a new subscriber of such a filter would get no retained message (tried on six nodes, 2026-12-23).',
           fix: 'Point the broker at a single Redis: a CacheIoredis set up without .cluster() and .proxy().',
+        },
+      );
+    }
+    // Sentinel is `standalone` for the cache connection: ioredis takes it from `sentinels` of
+    // `.native(...)`, and `duplicate()` would hand it to the three connections.
+    const sentinels = (connection.$leyyo.library as { sentinels?: unknown } | undefined)?.sentinels;
+    if (sentinels !== undefined && sentinels !== null) {
+      throw new DeveloperError(
+        'leyyo.mqtt.aedes-redis.topology',
+        `The clustered MQTT broker cannot run on the cache connection "${this._cache}": it is set up for Redis Sentinel`,
+        {
+          cache: this._cache,
+          topology: 'sentinel',
+          hint: 'The broker was never run on Sentinel: what its three connections, their subscriptions and the QoS 2 messages in flight do during a failover is not known, and a replica promoted behind the acknowledged writes loses sessions and queued messages. It is refused until it has been run (decided 2026-12-23).',
+          fix: 'Point the broker at a single Redis: a CacheIoredis without sentinels in .native(...). For a Redis that fails over, use one address that follows the primary (a managed Redis with a primary endpoint, a Service in front of the primary), or a broker of its own (Mosquitto, EMQX, HiveMQ) with @leyyo/mqtt-js as its client.',
         },
       );
     }

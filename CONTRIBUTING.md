@@ -44,10 +44,12 @@ own services go through pub/sub, work that must not be lost through a broker.
   `eager` nor `MQTT_EAGER` says otherwise.
 - A broker running inside the process is a provider of the `mqtt-broker` area
   (`MqttBrokerProvider`, defined in the base), not a data source: it runs in the process. `MqttBrokerHost` starts it at bootstrap, before
-  the connections open, and closes it at shutdown, after them, and registers its non-critical
+  the connections open, and closes it at shutdown, after them, and registers its
   health check `mqtt-broker-<name>`, which asks `checkHealth()` of the provider: it listens, and
   what it depends on answers (the store of `.cluster(...)`, through `check` of
-  `AedesClusterParts`; `AedesRedis` asks its three Redis connections).
+  `AedesClusterParts`; `AedesRedis` asks its three Redis connections). The check is non-critical
+  unless the provider answers `isHealthCritical` (`AedesProvider` with a cluster whose store has
+  `isCritical`, which `AedesRedis` has: a pod without its Redis is not ready; user, 2026-12-23).
 
 ## Dependencies
 

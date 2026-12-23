@@ -6,9 +6,9 @@ import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import type { Redis } from '@leyyo/cache-ioredis/sdk';
-import { logger, provider, ServiceUnavailableError, testResets } from '@leyyo/core';
+import { DeveloperError, logger, provider, ServiceUnavailableError, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { MqttUnavailableError } from '@leyyo/mqtt';
+import { MqttBrokerHost, MqttUnavailableError } from '@leyyo/mqtt';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
 import { AedesRedis, type AedesRedisOptions } from '@leyyo/mqtt-aedes-redis';
 import { mqttjs } from '@leyyo/mqtt-js/sdk';
@@ -319,6 +319,15 @@ class Outage {
   }
 }
 
+/** Matches the refusal of Sentinel for a cache connection of the name. */
+function refusedOf(name: string): (e: unknown) => boolean {
+  return (e) =>
+    e instanceof DeveloperError &&
+    e.code === 'leyyo.mqtt.aedes-redis.topology' &&
+    e.params['topology'] === 'sentinel' &&
+    e.params['cache'] === name;
+}
+
 /** The texts a client got, in order. */
 function texts(of: TestClient): string[] {
   return of.got.map((g) => g.text);
@@ -373,6 +382,78 @@ describe('the options and the connection of a clustered broker', () => {
     );
     assert.equal(broker.address, undefined);
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.mqtt.aedes.not-started' }));
+  });
+
+  test('[mqtt-t367] the health check of a broker clustered on Redis is registered as critical, the one of a broker on one pod stays non-critical', async () => {
+    const infra = testTool.infra();
+    const plain = AedesProvider.create('single').broker({ port: 0 }).attach();
+    onTestFinished(() => plain.close());
+    assert.equal(plain.isHealthCritical, false);
+    const single = new MqttBrokerHost();
+    await single.start();
+    assert.equal(infra.checks.get('mqtt-broker-single')?.critical, false);
+    await single.stop();
+    provider.$testClear('mqtt-broker');
+    assert.equal(AedesRedis.create().isCritical, true);
+    CacheIoredis.create('store').configure({ url: NOWHERE, prefix: 't' }).attach();
+    const broker = AedesProvider.create('pods')
+      .cluster(AedesRedis.create({ cache: 'store' }))
+      .broker({ port: 0 })
+      .attach();
+    onTestFinished(() => broker.close());
+    assert.equal(broker.isHealthCritical, true);
+    const host = new MqttBrokerHost();
+    // The Redis is nowhere: the start fails, and the check registered before it is critical.
+    await assert.rejects(host.start(), (e: unknown) => e instanceof MqttUnavailableError);
+    const check = infra.checks.get('mqtt-broker-pods');
+    assert.equal(check?.critical, true);
+    await assert.rejects(
+      check.check(new AbortController().signal),
+      (e: unknown) => e instanceof MqttUnavailableError,
+    );
+    await host.stop();
+  });
+
+  test('[mqtt-t368] a cache connection set up for Redis Sentinel is refused by name when the broker starts, before any connection opens, and leaves no listening port', async () => {
+    const sentinels = [{ host: '127.0.0.1', port: 1 }];
+    CacheIoredis.create('guarded')
+      .configure({ url: NOWHERE, prefix: 't' })
+      .native({ sentinels, name: 'mymaster' })
+      .attach();
+    const refused = (e: unknown): boolean => {
+      assert.ok(e instanceof DeveloperError);
+      assert.equal(e.code, 'leyyo.mqtt.aedes-redis.topology');
+      assert.equal(e.params['topology'], 'sentinel');
+      assert.equal(e.params['cache'], 'guarded');
+      assert.match(e.message, /Redis Sentinel/);
+      assert.match(String(e.params['hint']), /never run on Sentinel/);
+      assert.match(String(e.params['fix']), /without sentinels/);
+      return true;
+    };
+    await assert.rejects(AedesRedis.create({ cache: 'guarded' }).open(), refused);
+    assert.equal(cache.get('guarded').isConnected, false);
+    const broker = AedesProvider.create()
+      .cluster(AedesRedis.create({ cache: 'guarded' }))
+      .broker({ port: 0 })
+      .attach();
+    onTestFinished(() => broker.close());
+    await assert.rejects(broker.listen(), refused);
+    assert.equal(broker.address, undefined);
+    // An empty list is Sentinel for ioredis too; other options of the library pass.
+    CacheIoredis.create('empty')
+      .configure({ url: NOWHERE, prefix: 't' })
+      .native({ sentinels: [] })
+      .attach();
+    await assert.rejects(AedesRedis.create({ cache: 'empty' }).open(), refusedOf('empty'));
+    const plain = CacheIoredis.create('plain')
+      .configure({ url: NOWHERE, prefix: 't', commandTimeoutMs: 500 })
+      .native({ connectionName: 'broker' })
+      .attach();
+    onTestFinished(() => plain.close());
+    await assert.rejects(
+      AedesRedis.create({ cache: 'plain' }).open(),
+      (e: unknown) => e instanceof MqttUnavailableError,
+    );
   });
 });
 
@@ -709,6 +790,49 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     testMatch.same((await a.checkHealth())?.details['redis'], ready);
     await a.close();
     await assert.rejects(a.checkHealth(), (e: unknown) => e instanceof MqttUnavailableError);
+  }, 30_000);
+
+  test('[mqtt-t369] the critical check a host registered for a clustered broker answers UP while Redis is there, DOWN with the states while it is away and UP again when it is back, and never throws meanwhile', async () => {
+    const proxy = await RedisProxy.open();
+    await store(proxy.url, COMMAND_TIMEOUT_MS);
+    const infra = testTool.infra();
+    const broker = AedesProvider.create('ready')
+      .cluster(AedesRedis.create({ cache: 'store', namespace: 'pods' }))
+      .broker({ port: 0 })
+      .attach();
+    onTestFinished(() => broker.close());
+    const lines = logger.$testCapture();
+    const host = new MqttBrokerHost();
+    await host.start();
+    const check = infra.checks.get('mqtt-broker-ready');
+    assert.equal(check?.critical, true);
+    const signal = new AbortController().signal;
+    const ask = async (): Promise<string> =>
+      ((await check.check(signal)) as { status: string }).status;
+    assert.equal(await ask(), 'UP');
+    await proxy.drop();
+    await vi.waitFor(
+      () => {
+        assert.equal(
+          lines.filter((l) => l.message === 'the MQTT broker lost a Redis connection, reconnecting')
+            .length,
+          3,
+        );
+      },
+      { timeout: 15_000 },
+    );
+    // Answered, not thrown: the report holds the states, and the broker still listens.
+    assert.equal(await ask(), 'DOWN');
+    assert.ok(broker.address !== undefined);
+    await proxy.serve();
+    await vi.waitFor(
+      () => {
+        assert.equal(lines.filter((l) => l.message === LINKED).length, 1);
+      },
+      { timeout: 15_000 },
+    );
+    assert.equal(await ask(), 'UP');
+    await host.stop();
   }, 30_000);
 
   test('[mqtt-t359] while only the subscribing connection of a pod is away the pod takes no QoS 2 publish and its health is DOWN; once it subscribed again the message sent again is delivered once', async () => {

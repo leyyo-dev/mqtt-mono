@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.6 (2026-12-23)
+
+decided items: a clustered broker without Redis is not ready, Sentinel refused; number fields of a secret as text, read limits of the cloud stores; schema registry second round (mqtt-324, app-275, broker-11)
+
 ## 2.0.5 (2026-12-23)
 
 embedded broker: no delivery before the CONNACK, a QoS 2 publish repaired, a pod takes messages only when its three Redis connections are ready; the Ollama live suites take turns (mqtt-358, llm-369)

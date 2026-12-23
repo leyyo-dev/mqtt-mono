@@ -629,10 +629,13 @@ The `mqtt-broker` area holds one provider (`AedesProvider` of `@leyyo/mqtt-aedes
 after them. The broker takes the connections and messages of clients (its `direction` is
 `inbound`), so it always listens at bootstrap; `eager` and `listeners` do not apply to it (mqtt-t73). In an
 isolated worker of `@leyyo/core` it never starts, so a worker never binds the broker's port (mqtt-t254;
-"Publishers in an isolated worker"). The broker has a non-critical health check,
+"Publishers in an isolated worker"). The broker has a health check,
 `mqtt-broker-<name>`: `checkHealth()` of the provider fails with `MqttUnavailableError` while it
 does not listen, and a broker that depends on more (the Redis of a clustered one) answers `DOWN`
-with the state of it, so the service is `DEGRADED` (mqtt-t331).
+with the state of it. The check is non-critical, so the service is `DEGRADED` (mqtt-t331), unless
+the provider says it is critical (`isHealthCritical`, false by default): a broker that refuses its
+clients without what it depends on makes the pod not ready instead, as the broker clustered on
+Redis does (mqtt-t365). Readiness only; the liveness probe asks no check.
 
 A broker attached after `MqttBrokerHost` ran its bootstrap hook (inside a bootstrap hook that runs
 after it, or while the application runs) joins as it is attached, like a connection (mqtt-t346 …
