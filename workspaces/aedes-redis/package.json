@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/mqtt-aedes-redis",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Several pods of the in-process MQTT broker of the Leyyo platform: the persistence and the message queue of Aedes in Redis, on the ioredis of @leyyo/cache-ioredis",
   "keywords": [
     "leyyo",
@@ -63,7 +63,7 @@
     "@leyyo/cache-ioredis": "^2.0.25",
     "@leyyo/core": "^2.0.185",
     "@leyyo/mqtt": "^2.0.58",
-    "@leyyo/mqtt-aedes": "^2.0.24"
+    "@leyyo/mqtt-aedes": "^2.0.25"
   },
   "devDependencies": {
     "@leyyo/cache": "^2.0.34",
