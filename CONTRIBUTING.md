@@ -26,6 +26,14 @@ own services go through pub/sub, work that must not be lost through a broker.
   and by the open, never in a constructor; `connect()` resolves them before it maps errors, so a config error stays one. A
   driver is per client library, never per broker: Mosquitto, EMQX, HiveMQ and the rest speak the
   same protocol.
+- A connection attached after the host's bootstrap hook (record-39): the pool's `onAdd` tells
+  `mqttAttachWatch` (`src/attach-watch.ts`), the host registers it with `connections` and its
+  health check at once and runs the rest of bootstrap for it in the background (`_joinLate`:
+  config, `mqttSubscribers.prepareLate`, `connections.start` or, for a persistent session with
+  subscribers, the open at serve, `mqttPublishers.declare(container, name)`); `connectLate`
+  (`ready`, `verify`) waits for it and refuses the subscribers and publishers whose connection is
+  still missing (`docs/decisions.md`, 2026-12-23, record-39). Drivers need no code for it. The
+  broker of the process (`MqttBrokerHost`) is not covered: the provider pool has no `onAdd`.
 - The options every driver shares (`MqttOptions`: `prefix`) are fields of every driver's options
   and config. `MqttMemory` of `@leyyo/mqtt/testing` takes options only (`dsr.6.1`); its
   `static defaultEager` is `true` (`false` on `MqttBase`), so it opens at bootstrap when neither

@@ -344,6 +344,34 @@ mqttSubscribers.start(...)`, with the connection and the classes). `mqttSubscrib
 - `MqttHost` calls `mqttSubscribers.prepare()` before any connection opens: it compiles the
   subscribers and marks each class an inbound user of its connection, so that connection opens at
   bootstrap; `mount()` then subscribes them. Neither runs in a task of `leyyo run`.
+- A connection attached after `MqttHost` ran its bootstrap hook (inside a bootstrap hook of the
+  application that runs after it, a ready hook, or while the application runs) joins the lifecycle
+  as it is attached (mqtt-t336 … mqtt-t345): it is known to `connections` and gets its health
+  check `mqtt-<name>` at once, so its first publish opens it; its config is read, the
+  `@MqttSubscriber` and `@MqttPublisher` classes that name it are prepared and declared as for one
+  attached in time (a subscriber is registered on it before it opens, opens it at start and
+  subscribes at serve, held back when its listeners are off), and an eager one opens, once. One
+  that keeps a persistent session for subscribers opens at serve, as one attached in time. During
+  the start `MqttHost.connectLate` (a hook of `ready` and of `verify`) waits for all of it: a
+  wrong config, an open that fails or a declaration that is refused stops the start with its own
+  error. After the start a failure is logged as an error
+  (`An MQTT connection attached after the start failed`) and the next call on the connection
+  fails with it. The shutdown closes it and forgets its subscribers; one attached after the
+  shutdown is not opened. `@OnBootstrap({ before: [MqttHost] })` is not needed (it works too).
+  The module of `@leyyo/mqtt` (or a driver) must be imported before the start, so that `MqttHost`
+  is part of the application.
+  - A subscriber or a publisher whose connection is still not attached when the ready hooks are
+    over stops the start with `leyyo.mqtt.not-found`, as it always did; the error now comes from
+    `connectLate` at `verify` (or from `mqttSubscribers.mount`) instead of the bootstrap hook.
+  - Only a connection named by its name (`{ mqtt: 'devices' }`, or none for `main`) is waited
+    for; a DI token is read at bootstrap, as before.
+  - So a connection attached while the application runs has no `@MqttSubscriber` or
+    `@MqttPublisher` class of its own: use `subscribe` and `publish` on it. A lazy subscriber is
+    still declared before the start (`leyyo.mqtt.lazy-after-start`).
+  - In an isolated worker nothing joins: the worker opens no connection.
+  - Code that starts `MqttHost` by hand, outside a lifecycle, calls `connect()`, `connectLate()`
+    and `serve()` in this order.
+  - The broker of the process is not covered: see "A broker inside the process".
 - A driver says what it does with its server (`static direction`, read through `direction`):
   `mixed` for the clients (they publish and subscribe). A subscriber on a connection whose driver
   is `outbound` (only publishes) stops the start with `leyyo.core.connections.inbound-on-outbound`,
@@ -605,6 +633,12 @@ isolated worker of `@leyyo/core` it never starts, so a worker never binds the br
 `mqtt-broker-<name>`: `checkHealth()` of the provider fails with `MqttUnavailableError` while it
 does not listen, and a broker that depends on more (the Redis of a clustered one) answers `DOWN`
 with the state of it, so the service is `DEGRADED` (mqtt-t331).
+
+Attach the broker before the start (or in a bootstrap hook that says
+`before: [MqttBrokerHost]`). A broker attached after `MqttBrokerHost` ran its bootstrap hook is
+not started by it and gets no health check (the shutdown still closes it); unlike a connection,
+it does not join as it is attached, since the provider pool of `@leyyo/core` tells nobody of an
+attach (`docs/decisions.md`, 2026-12-23, record-39).
 
 ## Errors
 

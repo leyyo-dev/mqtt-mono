@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.79 (2026-12-23)
+
+a connection attached after the host's bootstrap is opened, checked and closed by the host, with its decorated classes (record-39)
+
 ## 2.0.78 (2026-12-23)
 
 mqtt: embedded brokers report health; the clustered broker no longer loses a QoS 2 message or the process while Redis is away (mqtt-324)

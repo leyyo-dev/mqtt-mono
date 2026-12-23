@@ -372,3 +372,77 @@ supported) are replaced by 2 and 5 here.
    PUBACK (Aedes acknowledges QoS 1 before it publishes; this is Aedes's order, not changed here);
    a QoS 2 publish gets no PUBREC and is delivered once when sent again; a subscribe is answered
    at the command timeout and works when Redis is back; a connect is closed without a CONNACK.
+
+## 2026-12-23: a connection attached after the host's bootstrap hook joins as it is attached (record-39)
+
+The agent's own decisions, the messaging sibling of decision 28 of leyyo/broker-mono's
+`docs/design.md`, after the same fix in the record, SQL, cache, document and search hosts. Before,
+a connection attached after `MqttHost.connect` (its bootstrap hook) was never known to
+`connections`, had no health check, never opened when eager, and an `@MqttSubscriber` or
+`@MqttPublisher` class that named it stopped the start with `leyyo.mqtt.not-found` at that hook,
+so attaching in an application's own hook needed `before: [MqttHost]`.
+
+1. **The watch.** The pool tells the host of every attach through `onAdd` and `mqttAttachWatch`
+   (`src/attach-watch.ts`, internal; watched from the moment the host took its list until its
+   shutdown hook, and forgotten by `mqtts.$testReset()`). In the attach itself the host registers
+   the connection with `connections` (not eager yet, since its config is not read) and its health
+   check, so its first publish opens it (`ensureOpen`, one shared open) whichever hook uses it
+   first.
+2. **The rest in the background**, one microtask later (`_joinLate`), after the code that attached
+   it: the config read, `mqttSubscribers.prepareLate(name)`, `connections.start` (a subscriber or
+   `eager` opens it), `mqttPublishers.declare(container, name)`. The order is the one of
+   bootstrap: the subscribers first, since they decide the open, and they are registered on the
+   connection before it opens, so a message the server sends at once finds its handler.
+3. **A persistent session still opens at serve.** A late connection that keeps a persistent
+   session and has a subscriber is added to the connections `serve` opens, as one attached in
+   time (common-1774): its server sends the queue as soon as it opens, and the start's checks
+   have not passed yet (mqtt-t343). Held-back subscribers on one are refused the same way
+   (`leyyo.mqtt.persistent-held-back`).
+4. **`connectLate`**, a hook of `ready` and of `verify` (after every ready hook), waits for them
+   and throws the first failure: a `ConfigLoadError`, the connection's own error of a failed open
+   or a refused declaration (`leyyo.core.messaging.not-allowed`, `inbound-on-outbound`,
+   `request-inbound`). The host has no method that runs the whole start outside a lifecycle
+   (`connect` is its bootstrap hook), so a caller by hand runs `connect()`, `connectLate()` and
+   `serve()`; without `connectLate`, `mqttSubscribers.mount` still refuses a subscriber left
+   without a connection. After `verify` nothing waits: a failure is logged as an error
+   (`An MQTT connection attached after the start failed`).
+5. **Subscribers are compiled once, globally; only their assignment to a connection is per
+   connection.** `mqttSubscribers.prepare` still compiles every subscriber class of the container
+   at bootstrap (filters, duplicate checks, lazy records). What moved is the last step: a compiled
+   subscriber whose connection is not attached is kept (`mqttSubscribers.unattached()`) instead of
+   refused, and `prepareLate(mqtt)` runs that step (the user of the connection, inbound or held
+   back, the request-scope check, the registration on the connection) when the connection comes;
+   the serve hook's `mount` subscribes it with the others. `mqttPublishers.declare` takes a
+   connection name the same way, and the host declares connection by connection.
+6. **Only a name is waited for.** `mqtts.nameOf(ref, container)` gives the name a subscriber or a
+   publisher names without reading the pool for a name; a DI token or a connection given itself
+   is still read at bootstrap (`mqtts.of`), with its errors there. A token whose value comes late
+   would need the container to say "not yet" apart from "never"; not done.
+7. **A connection that never comes still stops the start**, with the same `leyyo.mqtt.not-found`:
+   `connectLate` at `verify` asks the pool for every name in `mqttSubscribers.unattached()` and
+   `mqttPublishers.connections(container)`, and `mqttSubscribers.mount` refuses to subscribe
+   anything while one is left. What changed is the stage: `verify` instead of `bootstrap`, so a
+   ready hook runs before the refusal. Keeping the refusal at bootstrap would have made a late
+   connection with decorated subscribers impossible, which is the case this item is about.
+8. **The limit.** After `verify` no prepared subscriber is left, so a connection attached while
+   the application runs joins without `@MqttSubscriber` or `@MqttPublisher` classes (it is opened,
+   checked and closed; `subscribe` and `publish` work on it). Starting decorated subscribers for
+   it would need the start to pass with subscribers that may never get a connection, which hides
+   a typo in a connection name; not done. A lazy subscriber declared after the start stays
+   refused (`leyyo.mqtt.lazy-after-start`).
+9. **Shutdown.** The watch ends, every attached connection closes, late ones included, and
+   `mqttSubscribers.stop()` forgets the subscribers; one attached after it is not opened.
+10. **The broker of the process is not covered** (`MqttBrokerHost`). It has the same trap: a
+    broker attached after the host's bootstrap hook never listens and gets no `mqtt-broker-<name>`
+    check (seen with a fake provider attached in a later bootstrap hook; the shutdown hook still
+    closes it). Its design differs: it is a provider of the `mqtt-broker` area, and the provider
+    pool of `@leyyo/core` has no `onAdd` as the data source pools have. The one place of this
+    package an attach passes through is `MqttBrokerSetup.attach()`, and overriding it is refused
+    by the core's attach guard (`leyyo.core.pool.attach-from-package`: the attach then comes from
+    the frames of `@leyyo/mqtt`); telling the host from the provider's constructor would start a
+    broker that is created but not attached yet (the area's checks run after it). So it waits for
+    a hook of the provider pool in leyyo/common-mono (an `onAttach` of `provider.defineArea`, or
+    the shared helper record-39 names); until then the broker is attached before the start, or in
+    a hook that says `before: [MqttBrokerHost]`. A late broker would also have to listen before a
+    connection attached with it opens, as `MqttHost.connect` runs after `MqttBrokerHost.start`.
+11. **Not done here:** the shared helper in `@leyyo/core` that record-39 names.

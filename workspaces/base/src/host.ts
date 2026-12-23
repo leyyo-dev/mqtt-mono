@@ -8,12 +8,16 @@ import {
   type HookCall,
   Injectable,
   lazyRef,
+  logger,
   OnBootstrap,
+  OnReady,
   OnServe,
   OnShutdown,
+  OnVerify,
   provider,
   tasks,
 } from '@leyyo/core';
+import { mqttAttachWatch } from './attach-watch.ts';
 import type { MqttBase } from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { MqttBrokerProvider } from './broker.ts';
@@ -22,7 +26,7 @@ import { mqttPublishers } from './publisher.ts';
 import { mqttSubscribers } from './subscriber.ts';
 import { mqttRelay } from './relay.ts';
 
-// The pool with the methods the package uses itself.
+const log = logger.named('leyyo.mqtt.MqttHost');
 
 /**
  * Puts the broker of the process, when one is attached, into the lifecycle: it listens at
@@ -67,6 +71,9 @@ export class MqttBrokerHost {
  * subscriber of the pod takes messages (a down one makes the check `DOWN`, so the service
  * `DEGRADED`), with the subscribers in its details, and `mqttMetrics` measures the messages;
  * both reach the endpoints once the application plugs a health and metrics package into the core.
+ * A connection attached after `connect` ran (inside a bootstrap hook that runs after it, or while
+ * the application runs) joins the same way as it is attached, with the subscribers and publishers
+ * that name it.
  * Joins the application when the package is imported; never call it yourself.
  */
 @Injectable()
@@ -78,6 +85,10 @@ export class MqttHost {
    * whose server sends its queue as soon as it opens (common-1774).
    */
   private _deferred: ConnectionSpec[] = [];
+  /** The starts of the connections attached after `connect`, not waited for yet. */
+  private _late: Promise<unknown>[] = [];
+  /** Whether the start still waits for the late ones (`connectLate` at `verify` has not run). */
+  private _isStarting = true;
 
   /**
    * Reads the config of every attached connection (a wrong config stops the start, opened or not),
@@ -95,6 +106,8 @@ export class MqttHost {
    * registers the main thread's side of the relay that publishes for isolated workers
    * (`isolated.relay` of `@leyyo/core`); in an isolated worker it does nothing: the worker opens no
    * connection, mounts no subscriber, and its publishes go to the main thread.
+   * A subscriber or a publisher of a connection that is not attached yet waits for it until
+   * `connectLate` at `verify`, which refuses the ones still left (`leyyo.mqtt.not-found`).
    * @throws {DeveloperError} `leyyo.mqtt.eager-request` for `MQTT_EAGER=true` on a connection of
    * the request scope, and the checks of `mqttSubscribers.prepare` (`leyyo.mqtt.request-inbound`),
    * and `mqttPublishers.declare`.
@@ -110,6 +123,12 @@ export class MqttHost {
     this._unserve = mqttRelay.serve((name) => mqtts.get(name));
     mqtts.$leyyo.verify();
     const list = mqtts.list();
+    // From here on a connection joins as it is attached (record-39).
+    this._late = [];
+    this._isStarting = true;
+    mqttAttachWatch.watch((m) => {
+      this._startLate(m);
+    });
     // Read and checked at start, also for a connection that opens later.
     list.forEach((m) => m.$leyyo.options());
     const specs = list.map((m) => this._specOf(m));
@@ -131,7 +150,116 @@ export class MqttHost {
         );
     await connections.startAll(specs.filter((s) => !this._deferred.includes(s)));
     this._registerChecks();
-    mqttPublishers.declare(container);
+    // Connection by connection: the publishers of one not attached yet are declared as it is
+    // attached.
+    list.forEach((m) => {
+      mqttPublishers.declare(container, m.name);
+    });
+  }
+
+  /**
+   * Waits for the connections attached after `connect` (inside a bootstrap or a ready hook): the
+   * config of each was read as it was attached, its subscribers prepared and its publishers
+   * declared, and it opened then when it has a subscriber or is eager (one that keeps a persistent
+   * session for subscribers is left for `serve`, as one attached in time). A wrong config, a
+   * required connection that cannot open or a declaration that is refused stops the start here, as
+   * in `connect`. Runs at `ready` and again at `verify`, after every ready hook; at `verify` a
+   * subscriber or a publisher whose connection is still not attached stops the start, as it did
+   * at bootstrap. A connection attached later still joins (its failure logged as an error). A
+   * caller outside a lifecycle runs it between `connect` and `serve`.
+   * @throws {ConfigLoadError}, the errors of a connection's open, the checks of
+   * `mqttSubscribers.prepare` and `mqttPublishers.declare`, and {DeveloperError}
+   * `leyyo.mqtt.not-found`.
+   */
+  @OnReady()
+  @OnVerify()
+  async connectLate(call?: HookCall): Promise<void> {
+    if (mqttRelay.isActive) {
+      return;
+    }
+    try {
+      while (this._late.length > 0) {
+        const batch = this._late;
+        this._late = [];
+        const failed = (await Promise.allSettled(batch)).find((r) => r.status === 'rejected');
+        if (failed !== undefined) {
+          throw failed.reason;
+        }
+      }
+      if (call?.stage !== 'ready') {
+        this._assertAttached();
+      }
+    } finally {
+      if (call?.stage !== 'ready') {
+        this._isStarting = false;
+      }
+    }
+  }
+
+  /**
+   * Brings a connection attached after `connect` into the lifecycle: known to `connections` at
+   * once, so its first publish opens it; the rest (`_joinLate`) in the background, waited for by
+   * `connectLate` during the start and logged as an error after it.
+   */
+  private _startLate(mqtt: MqttBase): void {
+    const spec = this._specOf(mqtt, false);
+    connections.register(spec);
+    this._registerChecks([mqtt]);
+    // After the code that attached it, as the rest of a setup written right after `.attach()`.
+    const starting = Promise.resolve().then(() => this._joinLate(mqtt));
+    if (this._isStarting) {
+      // `connectLate` reads the error; this copy keeps one nobody waits for from being unhandled.
+      starting.catch(() => undefined);
+      this._late.push(starting);
+      return;
+    }
+    starting.catch((e: unknown) => {
+      log.error('An MQTT connection attached after the start failed', e, {
+        connection: mqtt.name,
+        driver: mqtt.tech,
+      });
+    });
+  }
+
+  /**
+   * What `connect` does for a connection attached in time, for one attached late, in its order:
+   * the config read, its subscribers prepared (they decide whether it opens), the connection
+   * started and its publishers declared. A
+   * connection that keeps a persistent session for subscribers is left for `serve`, which opens
+   * it and subscribes its subscribers with the others; one attached after the start has none
+   * (`connectLate` refused the subscribers and publishers of a connection still missing at
+   * `verify`).
+   */
+  private async _joinLate(mqtt: MqttBase): Promise<void> {
+    mqtt.$leyyo.options();
+    if (!tasks.isTask) {
+      mqttSubscribers.prepareLate(mqtt.name);
+    }
+    const spec = this._specOf(mqtt);
+    if (
+      !tasks.isTask &&
+      mqtt.$leyyo.isPersistent() &&
+      connections.find('mqtt', mqtt.name)?.hasInbound === true
+    ) {
+      this._deferred.push(spec);
+    } else {
+      await connections.start(spec);
+    }
+    mqttPublishers.declare(containerOf(this), mqtt.name);
+  }
+
+  /**
+   * Refuses a subscriber or a publisher whose connection was not attached by the end of the start.
+   * @throws {DeveloperError} `leyyo.mqtt.not-found`.
+   */
+  private _assertAttached(): void {
+    const named = [
+      ...(tasks.isTask ? [] : mqttSubscribers.unattached()),
+      ...mqttPublishers.connections(containerOf(this)),
+    ];
+    for (const name of named) {
+      mqtts.get(name);
+    }
   }
 
   /**
@@ -160,6 +288,8 @@ export class MqttHost {
   async close(call?: HookCall): Promise<void> {
     this._unserve?.();
     this._unserve = undefined;
+    mqttAttachWatch.unwatch();
+    this._late = [];
     connections.stop('mqtt');
     const budget = call === undefined ? undefined : Math.max(1, Math.floor(call.timeoutMs / 2));
     // One failed close never stops the others, and it is logged, never swallowed.
@@ -173,8 +303,8 @@ export class MqttHost {
   }
 
   /** A non-critical health check per connection, once per process. */
-  private _registerChecks(): void {
-    for (const connection of mqtts.list()) {
+  private _registerChecks(list: readonly MqttBase[] = mqtts.list()): void {
+    for (const connection of list) {
       const name = `mqtt-${connection.name}`;
       if (!healthChecks.has(name)) {
         healthChecks.register({
@@ -193,7 +323,7 @@ export class MqttHost {
   }
 
   /** How `connections` opens a connection, and when (its direction, whether it is eager). */
-  private _specOf(mqtt: MqttBase): ConnectionSpec {
+  private _specOf(mqtt: MqttBase, isEager = mqtt.$leyyo.isEager()): ConnectionSpec {
     return {
       area: 'mqtt',
       name: mqtt.name,
@@ -203,7 +333,7 @@ export class MqttHost {
       unavailable: () =>
         new MqttUnavailableError({ connection: mqtt.name, driver: mqtt.tech, op: 'down' }),
       direction: mqtt.direction,
-      isEager: mqtt.$leyyo.isEager(),
+      isEager,
     };
   }
 

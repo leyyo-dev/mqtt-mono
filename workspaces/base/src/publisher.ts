@@ -151,14 +151,25 @@ export interface MqttPublisherPool {
    * the connections open.
    * Only the `@MqttPublisher` classes of `container` (the global one by default) are declared, so an
    * application with its own `classes` declares only its own.
+   * With `mqtt`, only the publishers of the connection of that name are declared: the host
+   * declares connection by connection, those of a connection attached after its bootstrap hook as
+   * it is attached (record-39).
    * @throws {DeveloperError} `leyyo.mqtt.not-found`, `leyyo.core.messaging.not-allowed`.
    */
-  declare(container?: Container): void;
+  declare(container?: Container, mqtt?: string): void;
+  /**
+   * The names of the connections the `@MqttPublisher` classes of `container` (the global one by
+   * default) publish to (`main` without one), attached or not, each once.
+   */
+  connections(container?: Container): readonly string[];
 }
 
 class MqttPublisherPoolImpl implements MqttPublisherPool {
-  declare(container: Container = globalContainer): void {
+  declare(container: Container = globalContainer, only?: string): void {
     for (const cls of container.classesBy(publisherDef)) {
+      if (only !== undefined && this._connectionOf(cls, container) !== only) {
+        continue;
+      }
       const [host] = registry.decoratorsOf(cls, { def: publisherDef });
       const mqtt = mqtts.of((host?.options as MqttPublisherOptions | undefined)?.mqtt, container);
       // The class publishes to the connection (`usedBy` of /infra/ready).
@@ -167,6 +178,20 @@ class MqttPublisherPoolImpl implements MqttPublisherPool {
         mqtt.declare((entry.options as PublishTopicSpec).topic);
       }
     }
+  }
+
+  connections(container: Container = globalContainer): readonly string[] {
+    return [
+      ...new Set(
+        container.classesBy(publisherDef).map((cls) => this._connectionOf(cls, container)),
+      ),
+    ];
+  }
+
+  /** The name of the connection a `@MqttPublisher` class publishes to; `main` without one. */
+  private _connectionOf(cls: AnyClass, container: Container): string {
+    const [host] = registry.decoratorsOf(cls, { def: publisherDef });
+    return mqtts.nameOf((host?.options as MqttPublisherOptions | undefined)?.mqtt, container);
   }
 }
 

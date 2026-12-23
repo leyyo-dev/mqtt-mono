@@ -255,8 +255,11 @@ export interface MqttSubscriberPool {
    * (`listeners: false`, `MQTT_<DRIVER>_LISTENERS=off`, `MQTT_LISTENERS=off`) are held back
    * instead, logged once at `info`, until `start`; such a connection may not keep a persistent
    * session (`clean: false`). `MqttHost` calls it once the start's checks passed (`@OnServe`).
+   * A subscriber whose connection, given by its name, is not attached yet is compiled and kept
+   * (`unattached`) until `prepareLate` of its connection; `mount` refuses the ones still left
+   * (`leyyo.mqtt.not-found`).
    * @throws {DeveloperError} `leyyo.mqtt.persistent-held-back` for held-back subscribers on a
-   * connection with a persistent session, `leyyo.mqtt.duplicate-filter`, `leyyo.mqtt.not-found`,
+   * connection with a persistent session, `leyyo.mqtt.duplicate-filter`,
    * `leyyo.core.connections.inbound-on-outbound` for a subscriber of an outbound driver, and the
    * checks of `compileHandler`; for a lazy subscriber `leyyo.mqtt.lazy-without-unit` when no unit
    * lists its FQN, and `leyyo.mqtt.lazy-declared-twice` for its class imported before the start
@@ -302,9 +305,28 @@ export interface MqttSubscriberPool {
    * when nothing was prepared); the class becomes a user of its connection. A subscriber of an
    * optional connection that is down waits for it (`mountWaiting`). `MqttHost` calls it at
    * bootstrap.
-   * @throws {DeveloperError} the checks of `prepare` and of `subscribe`.
+   * @throws {DeveloperError} the checks of `prepare` and of `subscribe`, and
+   * `leyyo.mqtt.not-found` for a subscriber whose connection is still not attached (nothing is
+   * subscribed then).
    */
   mount(options?: MqttSubscriberMountOptions): Promise<void>;
+  /**
+   * Takes in the subscribers that `prepare` kept for a connection attached after it (record-39),
+   * as `prepare` does for one attached in time: each becomes an inbound user of the connection, so
+   * it opens at its start, and is registered on it before it opens, or is held back when its
+   * listeners are off. The next `mount` subscribes them. `MqttHost` calls it as the connection is
+   * attached, after it made the connection known to `connections`. After `mount` there is nothing
+   * to take in: `mount` refused what was left, so a connection attached while the application runs
+   * has no prepared subscriber.
+   * @throws {DeveloperError} `leyyo.core.connections.inbound-on-outbound`,
+   * `leyyo.mqtt.request-inbound` and `leyyo.mqtt.persistent-held-back`, as `prepare`.
+   */
+  prepareLate(mqtt: string): void;
+  /**
+   * The names of the connections that prepared subscribers name and that are not attached, each
+   * once.
+   */
+  unattached(): readonly string[];
   /**
    * Starts the subscribers held back at start (`prepare`), of one connection or of all; their
    * connection opens when it is not open yet. A subscriber of an optional connection that is down
@@ -353,6 +375,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
   private readonly _lazy = new Map<string, LazySubscriber>();
   /** Whether `prepare` ran; a lazy subscriber declared later would never subscribe. */
   private _isPrepared = false;
+  /** The subscribers compiled by `prepare` whose connection was not attached, until `prepareLate`. */
+  private readonly _unattached: PreparedSubscriber[] = [];
 
   lazy(entry: LazyEntryLike, options: MqttLazySubscriberOptions): void {
     const host = this._lazyHost(entry);
@@ -404,6 +428,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     } = options;
     const compile = { ...given, container };
     this._isPrepared = true;
+    this._unattached.length = 0;
     const entries: PreparedSubscriber[] = [];
     const records = new Map<string, LazyRecord>();
     for (const record of lazyRecords.of('mqtt-subscriber')) {
@@ -447,6 +472,31 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       declared.compile = compile;
       entries.push(this._prepareLazy(fqn, declared));
     }
+    // One whose connection is not attached yet waits for it (`prepareLate`, record-39).
+    const attached = entries.filter((e) => mqtts.find(e.connection) !== undefined);
+    this._unattached.push(...entries.filter((e) => !attached.includes(e)));
+    this._prepared = this._register(this._assign(attached));
+  }
+
+  prepareLate(mqtt: string): void {
+    const late = this._unattached.filter((u) => u.connection === mqtt);
+    for (const entry of late) {
+      this._unattached.splice(this._unattached.indexOf(entry), 1);
+    }
+    // `_prepared` is there while one is unattached: `mount` refuses to run with any left.
+    this._prepared?.push(...this._register(this._assign(late)));
+  }
+
+  unattached(): readonly string[] {
+    return [...new Set(this._unattached.map((u) => u.connection))];
+  }
+
+  /**
+   * Makes each compiled subscriber a user of its attached connection and gives back the ones to
+   * subscribe; those of a connection whose listeners are off are held back, logged once per
+   * connection.
+   */
+  private _assign(entries: readonly PreparedSubscriber[]): PreparedSubscriber[] {
     const prepared: PreparedSubscriber[] = [];
     const held = new Map<string, string[]>();
     for (const entry of entries) {
@@ -471,12 +521,17 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         subscribers: names,
       });
     }
-    this._prepared = this._register(prepared);
+    return prepared;
   }
 
   async mount(options: MqttSubscriberMountOptions = {}): Promise<void> {
     if (this._prepared === undefined) {
       this.prepare(options);
+    }
+    const [missing] = this._unattached;
+    if (missing !== undefined) {
+      // As before record-39: a subscriber whose connection is never attached stops the start.
+      mqtts.get(missing.connection);
     }
     const prepared = this._prepared ?? [];
     this._prepared = undefined;
@@ -554,6 +609,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     }
     this._waiting.length = 0;
     this._held.length = 0;
+    this._unattached.length = 0;
     this._prepared = undefined;
     const running = this._subscriptions.splice(0);
     await Promise.allSettled(running.map((s) => s.stop()));
@@ -570,6 +626,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     this._prepared = undefined;
     this._lazy.clear();
     this._isPrepared = false;
+    this._unattached.length = 0;
   }
 
   /**
@@ -608,16 +665,16 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
    */
   private _compile(cls: AnyClass, compile: CompileOptions): PreparedSubscriber {
     const options = this._classOptions(cls) ?? {};
-    const mqtt = mqtts.of(options.mqtt, compile.container);
+    const connection = mqtts.nameOf(options.mqtt, compile.container);
     const methods = this._compileMethods(cls, compile);
     return {
       name: cls.name,
-      connection: mqtt.name,
+      connection,
       methods: methods.map(({ plan, spec }) => {
         const { filters, ...rest } = spec;
         return {
           name: cls.name,
-          connection: mqtt.name,
+          connection,
           options: { ...rest, filters, handler: (message) => this._handle(plan, message) },
         };
       }),
@@ -633,7 +690,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     const { host } = declared;
     const { mqtt: name, filters, ...rest } = declared.options;
     const container = declared.compile.container;
-    const mqtt = mqtts.of(name, container);
+    const connection = mqtts.nameOf(name, container);
     const handler = async (message: MqttMessage, signal: AbortSignal): Promise<void> => {
       if (declared.isolated !== undefined) {
         await this._runIsolated(declared.isolated, message, signal);
@@ -662,10 +719,10 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     const specs = declared.specs ?? filters.map((filter) => ({ ...rest, filters: [filter] }));
     return {
       name: fqn,
-      connection: mqtt.name,
+      connection,
       methods: specs.map((spec) => ({
         name: fqn,
-        connection: mqtt.name,
+        connection,
         options: { ...spec, handler },
       })),
     };

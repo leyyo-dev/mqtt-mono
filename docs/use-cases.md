@@ -504,13 +504,28 @@ MqttJs.named('devices').configure({ url, eager: true }); // opens at bootstrap a
   publish stays as it is. A connection of the `request` scope never opens at start (also the memory
   connection, which opens at start by default), a subscriber on one stops the start, and a direct
   `subscribe` on one throws.
+- A connection attached inside a bootstrap hook (2026-12-23, record-39): a service that reads the
+  address of a tenant's MQTT server from its own store attaches it in a bootstrap hook, after
+  `MqttHost` ran. In NestJS a client registered after the module's `onApplicationBootstrap` is
+  connected by hand. Here the host takes it in as it is attached: it is known to `connections`
+  and has its health check at once, its config is read, the `@MqttSubscriber` and
+  `@MqttPublisher` classes that name it are prepared and declared as for a connection attached in
+  time (its subscribers open it at start and subscribe at serve; with a persistent session it
+  opens at serve), and an eager one opens once. A wrong config, a failing open or a refused
+  declaration stops the start with its own error (`MqttHost.connectLate`, at `ready` and
+  `verify`); the shutdown closes it. `@OnBootstrap({ before: [MqttHost] })` is not needed (it
+  works too). A connection attached while the application runs joins the same way, with a failure
+  logged as an error (`An MQTT connection attached after the start failed`); it has no
+  `@MqttSubscriber` class, since a subscriber or a publisher whose connection is still not
+  attached at `verify` stops the start (`leyyo.mqtt.not-found`), as before. The broker of the
+  process (`@leyyo/mqtt-aedes`) is still attached before the start.
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a subscriber must take messages from the first second, a publisher only needs the
 connection when it publishes. A subscriber on a driver that only publishes is a mistake of the
 setup, so it stops the start (`leyyo.core.connections.inbound-on-outbound`).
 
-**mqtt-u204** test-t150, test-t158, test-t151, mqtt-t200, mqtt-t207, mqtt-t208, mqtt-t209
+**mqtt-u204** test-t150, test-t158, test-t151, mqtt-t200, mqtt-t207, mqtt-t208, mqtt-t209, mqtt-t336, mqtt-t337, mqtt-t338, mqtt-t339, mqtt-t340, mqtt-t341, mqtt-t342, mqtt-t343, mqtt-t344, mqtt-t345
 
 **mqtt-d223** mqtt-t221 — `connectionScope: 'request'` on a driver that runs `process` only:
 refused at attach, or at start when the options come from a config, never ignored.

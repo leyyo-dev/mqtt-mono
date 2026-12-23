@@ -9,6 +9,7 @@ import {
   stereotypes,
   messagingCommandTool,
 } from '@leyyo/core';
+import { mqttAttachWatch } from './attach-watch.ts';
 import { MQTT_DEFAULT_NAME, MqttBase } from './base.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
 import { mqttRelay } from './relay.ts';
@@ -48,6 +49,14 @@ export interface MqttPool extends DataSourcePool<MqttBase, MqttHook> {
    * for a token or an object that is no MQTT connection, and the errors of `container.get`.
    */
   of(ref?: MqttRef, container?: Container): MqttBase;
+  /**
+   * The name of the connection `ref` names, without reading the pool for a name: `main` when left
+   * out, the name as it is (attached or not), or the name of the connection of a token or of the
+   * connection itself, as `of`. The subscribers and publishers of a connection that is not
+   * attached yet are kept by it (record-39).
+   * @throws {DeveloperError} `leyyo.mqtt.not-a-connection`, and the errors of `container.get`.
+   */
+  nameOf(ref?: MqttRef, container?: Container): string;
 }
 
 /** The pool with `of` and the stand-ins of an isolated worker; not exported from the package. */
@@ -58,6 +67,8 @@ class MqttPoolImpl extends DataSourcePoolImpl<MqttBase, MqttHook> implements Mqt
       resetKey: 'leyyo.mqtt.mqtts',
       onAdd: (connection) => {
         stereotypes.$leyyo.mark(connection, 'mqtt', { sub: connection.tech });
+        // One attached after the host started joins the lifecycle too (record-39).
+        mqttAttachWatch.added(connection);
       },
       errors: {
         notFound: (name) =>
@@ -119,6 +130,17 @@ class MqttPoolImpl extends DataSourcePoolImpl<MqttBase, MqttHook> implements Mqt
     }
     // `instanceof` gives the class's type parameters as `any`; callers need none of them.
     return value as MqttBase;
+  }
+
+  nameOf(ref?: MqttRef, container: Container = globalContainer): string {
+    return ref === undefined || typeof ref === 'string'
+      ? (ref ?? MQTT_DEFAULT_NAME)
+      : this.of(ref, container).name;
+  }
+
+  override $testReset(): void {
+    mqttAttachWatch.unwatch();
+    super.$testReset();
   }
 }
 
