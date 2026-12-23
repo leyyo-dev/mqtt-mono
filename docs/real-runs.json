@@ -1,0 +1,28 @@
+{
+  "runs": [
+    {
+      "package": "@leyyo/mqtt-aws",
+      "target": "Eclipse Mosquitto 2 (eclipse-mosquitto:2)",
+      "kind": "emulator",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 19
+    },
+    {
+      "package": "@leyyo/mqtt-js",
+      "target": "Eclipse Mosquitto 2 (eclipse-mosquitto:2)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 18
+    },
+    {
+      "package": "@leyyo/mqtt-aedes-redis",
+      "target": "Redis 8 (redis:8)",
+      "kind": "container",
+      "date": "2026-12-23",
+      "result": "pass",
+      "tests": 13
+    }
+  ]
+}
