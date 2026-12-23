@@ -222,6 +222,31 @@ decided the same on the same day (its decision 23).
    retained message, which a deadline does not. Setting the interval from the deadline would save
    the broker from keeping dead messages for sessions that are away, but it needs a new field of
    `MqttWireOutgoing` written by every driver (MQTT.js, aws-crt, the memory server) and it makes
-   a retained message vanish at its deadline, which nobody asked for. **Open question for the
-   user:** set `messageExpiryInterval` from the deadline (rounded up to the second) as well, for
-   all messages or only for those not retained, or keep it a separate option to come.
+   a retained message vanish at its deadline, which nobody asked for. Answered on 2026-12-23 (below): the interval is set
+   from the deadline, for every message.
+
+## 2026-12-23: the Message Expiry Interval from the deadline (server-441)
+
+The open question of 2026-12-19 (point 5) was decided by the user with one rule for a late message
+on every transport: it is not run, not retried and not dead-lettered, but acknowledged, logged
+once and counted as `expired` (what mqtt did already), and mqtt sets the Message Expiry Interval
+on MQTT 5, so the broker drops the message itself.
+
+1. **Where.** `_wire` of the base computes it when the publish has a `deadline` and the
+   connection has properties: `expirySeconds` of `MqttWireOutgoing`, the time left in whole
+   seconds, rounded up (the broker never drops a message the subscriber would still handle), at
+   least 1 (a deadline that passed still gets an interval: 0 is never sent, since servers differ in
+   how they read a zero interval) and at most 4 294 967 295 (four bytes). MQTT.js sends it
+   as `properties.messageExpiryInterval`, aws-crt as `messageExpiryIntervalSeconds`; the memory
+   server keeps it in `native.published` and does not enforce it.
+2. **Both checks stay.** The `deadline` user property is still sent and the subscriber still
+   checks it (`_expire`): the broker counts whole seconds, on its clock, only for what it still
+   holds, and forwards the rest of the interval with the message.
+3. **Every message, retained too.** A retained message with a deadline leaves the server at its
+   deadline. No subscriber of Leyyo would handle it past it anyway, and a device that reads
+   retained messages without the check no longer gets a stale one. A publisher that wants a
+   retained message to stay gives it no deadline.
+4. **MQTT 3.1.1.** Nothing changes: it has no properties, and a publish with a deadline is
+   refused there as before (`leyyo.mqtt.no-properties`).
+5. **`.native(...)`.** The drivers have no per-publish native options, so nothing else sets the
+   interval of a publish; a message without a deadline has none.

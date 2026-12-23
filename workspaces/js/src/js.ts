@@ -467,6 +467,10 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
         ? {
             properties: {
               contentType: message.contentType,
+              // From the deadline of the message: the server drops it past that.
+              ...(message.expirySeconds === undefined
+                ? {}
+                : { messageExpiryInterval: message.expirySeconds }),
               // An empty list of user properties is a malformed packet for some servers.
               ...(Object.keys(message.headers).length === 0
                 ? {}

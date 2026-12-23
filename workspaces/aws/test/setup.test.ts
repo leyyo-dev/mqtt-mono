@@ -240,6 +240,45 @@ describe('refusals and timeouts', () => {
   });
 });
 
+describe('the expiry of a message', () => {
+  test('[mqtt-t307] the expiry of a message is sent as the Message Expiry Interval of the PUBLISH; left out without one', async () => {
+    const mqtt = MqttAws.create('expiry').configure({ endpoint: ENDPOINT }).attach();
+    const sent: Record<string, unknown>[] = [];
+    const inner = mqtt as unknown as {
+      _client: unknown;
+      _crt: unknown;
+      send(topic: string, message: object): Promise<void>;
+    };
+    // An open connection: its client, and aws-crt, which the open loads.
+    inner._crt = awsCrt;
+    inner._client = {
+      publish: (packet: Record<string, unknown>) => {
+        sent.push(packet);
+        return Promise.resolve({ reasonCode: 0 });
+      },
+    };
+    const outgoing = {
+      payload: Buffer.from('{}'),
+      qos: 1,
+      retain: false,
+      contentType: 'application/json',
+      headers: { deadline: '2099-01-02T03:04:05.000Z' },
+    };
+    try {
+      await inner.send('reports/r1/asked', { ...outgoing, expirySeconds: 30 });
+      await inner.send('reports/r1/asked', outgoing);
+    } finally {
+      inner._client = undefined;
+      inner._crt = undefined;
+    }
+    assert.equal(sent[0]?.['messageExpiryIntervalSeconds'], 30);
+    testMatch.like(sent[0], {
+      userProperties: [{ name: 'deadline', value: outgoing.headers.deadline }],
+    });
+    assert.equal(sent[1] !== undefined && 'messageExpiryIntervalSeconds' in sent[1], false);
+  });
+});
+
 describe('the health check', () => {
   test('[mqtt-t53] the health check unsubscribes from a filter no subscriber has and waits for the UNSUBACK', async () => {
     const mqtt = MqttAws.create('pinged').configure({ endpoint: ENDPOINT }).attach();

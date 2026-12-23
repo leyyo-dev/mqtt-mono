@@ -104,9 +104,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - The deadline of a message (server-441) is the base's: `_wire` writes the `deadline` option of a
   publish as the `deadline` user property (`callDeadline.toMessage` of `@leyyo/core`, a reserved
   header) and `_handle` reads it before the handler (`_expire`, `callDeadline.fromMessage`); a
-  message past it is acknowledged without its handler, warned about and counted `expired`. A
-  driver does nothing for it, and none sets the Message Expiry Interval from it
-  (`docs/decisions.md`, 2026-12-19).
+  message past it is acknowledged without its handler, warned about and counted `expired`. On
+  MQTT 5 `_wire` also gives the message `expirySeconds` (the time left, rounded up to whole
+  seconds, at least 1), which a driver sends as the Message Expiry Interval of its PUBLISH and
+  does nothing else for (`docs/decisions.md`, 2026-12-19 and 2026-12-23).
 - A received QoS 1 or 2 message is acknowledged once every subscriber of it handled it, also when
   one failed (the failure is logged); the broker sends it again only when the process stopped
   before.

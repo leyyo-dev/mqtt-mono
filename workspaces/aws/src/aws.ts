@@ -364,6 +364,10 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       qos: crtQosOf(crt, message.qos),
       retain: message.retain,
       contentType: message.contentType,
+      // From the deadline of the message: AWS IoT Core drops it past that.
+      ...(message.expirySeconds === undefined
+        ? {}
+        : { messageExpiryIntervalSeconds: message.expirySeconds }),
       // An empty list of user properties is a malformed packet for some servers.
       ...(headers.length === 0
         ? {}

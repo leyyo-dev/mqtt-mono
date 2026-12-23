@@ -132,4 +132,62 @@ describe('deadline of a message', () => {
     assert.equal(calls, 0);
     await mqtt.close();
   });
+
+  test('[mqtt-t302] a publish with a deadline on MQTT 5 gives the message the time left as its expiry in whole seconds, rounded up; none without a deadline', async () => {
+    const mqtt = await open();
+    const at = Date.now() + 30_000;
+    await mqtt.publish('reports/r1/asked', { data: 1, deadline: at });
+    await mqtt.publish('reports/r1/asked', { data: 2, deadline: new Date(Date.now() + 1200) });
+    await mqtt.publish('reports/r1/asked', { data: 3 });
+    const [timed, short, plain] = mqtt.native.published.get('reports/r1/asked') ?? [];
+    // Rounded up: 30 s, or 31 when the clock moved on between the two reads.
+    assert.ok(timed?.expirySeconds === 30 || timed?.expirySeconds === 31);
+    assert.equal(short?.expirySeconds, 2);
+    // The deadline still travels: the subscriber checks it too, on its own clock.
+    assert.equal(timed.headers['deadline'], new Date(at).toISOString());
+    assert.equal(plain !== undefined && 'expirySeconds' in plain, false);
+    await mqtt.close();
+  });
+
+  test('[mqtt-t303] the expiry of a message is at least one second, also for a deadline that passed, and at most the four bytes of MQTT 5', async () => {
+    const mqtt = await open();
+    await mqtt.publish('reports/r1/asked', { data: 1, deadline: Date.now() + 5 });
+    await mqtt.publish('reports/r1/asked', { data: 2, deadline: Date.now() - 60_000 });
+    await mqtt.publish('reports/r1/asked', { data: 3, deadline: new Date('9999-01-01T00:00:00Z') });
+    testMatch.same(
+      (mqtt.native.published.get('reports/r1/asked') ?? []).map((m) => m.expirySeconds),
+      [1, 1, 0xffff_ffff],
+    );
+    await mqtt.close();
+  });
+
+  test('[mqtt-t304] a CloudEvent with a deadline carries the expiry in both modes, and a retained message too', async () => {
+    for (const cloudEvents of ['binary', 'structured'] as const) {
+      const mqtt = MqttMemory.create(cloudEvents).configure({ cloudEvents }).attach();
+      await mqtt.connect();
+      await mqtt.publish('reports/r1/asked', {
+        data: 1,
+        retain: true,
+        deadline: Date.now() + 9500,
+      });
+      const [sent] = mqtt.native.published.get('reports/r1/asked') ?? [];
+      testMatch.like(sent, { expirySeconds: 10, retain: true });
+      await mqtt.close();
+    }
+  });
+
+  test('[mqtt-t305] on MQTT 3.1.1 a publish without a deadline has no expiry, and one with a deadline is still refused', async () => {
+    const mqtt = MqttMemory.create('old').configure({ hasProperties: false }).attach();
+    await mqtt.connect();
+    await mqtt.publish('reports/r1/asked', { data: 1 });
+    const [sent] = mqtt.native.published.get('reports/r1/asked') ?? [];
+    assert.equal(sent !== undefined && 'expirySeconds' in sent, false);
+    assert.equal(
+      await testTool.rejectionCodeOf(
+        mqtt.publish('reports/r1/asked', { data: 2, deadline: Date.now() + 30_000 }),
+      ),
+      'leyyo.mqtt.no-properties',
+    );
+    await mqtt.close();
+  });
 });

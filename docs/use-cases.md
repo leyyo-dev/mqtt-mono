@@ -301,7 +301,9 @@ writes a time into the payload and checks it in every handler.
 `deadline` user property (ISO 8601 in UTC). A subscriber that receives the message after it does
 not run the handler: the message is acknowledged, logged as a warning and counted as `expired`. A
 message in time gives its handler the time left as the deadline of its call, so the calls it makes
-send it on.
+send it on. The publish also sets the MQTT 5 Message Expiry Interval from the time left (whole
+seconds, rounded up), so the broker itself drops the command it still holds for a device that is
+away.
 
 ```ts
 await doors.publish('doors/D7/commands', {
@@ -321,12 +323,14 @@ const leftMs = callDeadline.remainingMs; // at most 30 000
 - The work a handler starts (HTTP, gRPC) ends with the message's deadline.
 - On MQTT 3.1.1 a deadline is refused at the publish, so nobody relies on one that cannot travel.
 - The same option and the same `Deadline` header as in queue (`@leyyo/queue`), read by
-  `callDeadline` of `@leyyo/core`. The broker's own Message Expiry Interval is not set from it
-  (`decisions.md`, 2026-12-19).
+  `callDeadline` of `@leyyo/core`.
+- Two checks from one option: the broker's expiry saves the delivery of what it still holds, the
+  subscriber's check is exact and covers what already left the broker (`decisions.md`,
+  2026-12-23).
 
-**mqtt-u299** mqtt-t291, mqtt-t296
+**mqtt-u299** mqtt-t291, mqtt-t296, mqtt-t302, mqtt-t306, mqtt-t307
 
-**mqtt-e300** mqtt-t292, mqtt-t294, mqtt-t295, mqtt-t297, mqtt-t298
+**mqtt-e300** mqtt-t292, mqtt-t294, mqtt-t295, mqtt-t297, mqtt-t298, mqtt-t303, mqtt-t304, mqtt-t305
 
 **mqtt-d301** mqtt-t293
 

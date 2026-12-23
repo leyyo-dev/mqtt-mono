@@ -230,7 +230,9 @@ export interface MqttPublishInput<D = unknown> {
    * `expired`; one in time gives its handler the time left as the deadline of its call
    * (`callDeadline.remainingMs`, `callDeadline.signal`), so the calls it makes send it on. Given
    * per message, never taken from the deadline of the call that publishes: a message published by
-   * a request is meant to outlive it. The broker's own Message Expiry Interval is not set from it.
+   * a request is meant to outlive it. The Message Expiry Interval of the PUBLISH is set from it
+   * too (the time left in whole seconds, rounded up, at least 1), so the server drops a message
+   * it still holds past the deadline: one queued for a session that is away, a retained one.
    */
   readonly deadline?: Date | number;
   /**
@@ -327,6 +329,12 @@ export interface MqttWireOutgoing {
   readonly contentType: string;
   /** User properties; empty without MQTT 5. */
   readonly headers: Readonly<Record<string, string>>;
+  /**
+   * The Message Expiry Interval of the PUBLISH (MQTT 5), in whole seconds from 1: the time left
+   * to the `deadline` of the publish, rounded up, so the server drops a message it still holds
+   * past it. Missing without a deadline and without MQTT 5; a driver sends it as it is.
+   */
+  readonly expirySeconds?: number;
 }
 
 /** A message as the driver receives it. */
@@ -355,6 +363,9 @@ export interface MqttWireFilter {
   readonly filter: string;
   readonly qos: MqttQos;
 }
+
+/** The longest Message Expiry Interval of MQTT 5: a four-byte integer of seconds. */
+const MAX_EXPIRY_SECONDS = 0xffff_ffff;
 
 /** User properties the connection writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
@@ -2125,6 +2136,7 @@ export abstract class MqttBase<
     }
     const format = input.format ?? 'json';
     const headers: Record<string, string> = {};
+    let expirySeconds: number | undefined;
     if (this.hasProperties) {
       Object.assign(headers, own, { 'data-version': String(dataVersion) });
       correlation.toEvent(headers);
@@ -2136,11 +2148,19 @@ export abstract class MqttBase<
         for (const [name, value] of Object.entries(written)) {
           headers[name.toLowerCase()] = value;
         }
+        // The server's own expiry too: it drops a message it still holds past the deadline
+        // (for a session that is away, a retained one), which no subscriber would handle.
+        const leftMs = new Date(input.deadline).getTime() - Date.now();
+        expirySeconds = Math.min(MAX_EXPIRY_SECONDS, Math.max(1, Math.ceil(leftMs / 1000)));
       }
       // The context fields marked `propagate`, in the W3C `baggage` property, after own entries.
       propagation.toHeaders(headers);
     }
-    const base = { qos: input.qos ?? 1, retain: input.retain ?? false };
+    const base = {
+      qos: input.qos ?? 1,
+      retain: input.retain ?? false,
+      ...(expirySeconds === undefined ? {} : { expirySeconds }),
+    };
     if (mode === 'off') {
       return {
         ...base,

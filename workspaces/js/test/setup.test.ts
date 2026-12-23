@@ -337,6 +337,55 @@ describe('sealed fields', () => {
   });
 });
 
+describe('the expiry of a message', () => {
+  test('[mqtt-t306] the expiry of a message is sent as the Message Expiry Interval of the PUBLISH on MQTT 5; left out without one, and nothing is sent on MQTT 3.1.1', async () => {
+    const sent: { properties?: Record<string, unknown> }[] = [];
+    const client = {
+      publishAsync: (_topic: string, _payload: unknown, options: object) => {
+        sent.push(options);
+        return Promise.resolve();
+      },
+    };
+    const outgoing = {
+      payload: Buffer.from('{}'),
+      qos: 0,
+      retain: false,
+      contentType: 'application/json',
+      headers: { deadline: '2099-01-02T03:04:05.000Z' },
+    };
+    for (const protocolVersion of [5, 4] as const) {
+      const js = MqttJs.create(`expiry-${String(protocolVersion)}`)
+        .configure({ url: 'mqtt://localhost:1', protocolVersion })
+        .attach();
+      const inner = js as unknown as {
+        _client: unknown;
+        send(topic: string, message: object): Promise<void>;
+      };
+      // An open connection: its client.
+      inner._client = client;
+      try {
+        await inner.send('reports/r1/asked', { ...outgoing, expirySeconds: 30 });
+        await inner.send('reports/r1/asked', outgoing);
+      } finally {
+        inner._client = undefined;
+      }
+    }
+    testMatch.same(
+      sent.map((o) => o.properties),
+      [
+        {
+          contentType: 'application/json',
+          messageExpiryInterval: 30,
+          userProperties: outgoing.headers,
+        },
+        { contentType: 'application/json', userProperties: outgoing.headers },
+        undefined,
+        undefined,
+      ],
+    );
+  });
+});
+
 describe('refusals for a quota', () => {
   test('[mqtt-t169] a PUBACK or SUBACK refused for a quota (0x97) is MqttQuotaError, which keeps the connection up; other refusals stay as they were', () => {
     const js = MqttJs.create('quota').configure({ url: 'mqtt://localhost:1' }).attach();
