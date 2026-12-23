@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { testTool } from '@leyyo/core/testing';
 import { mqttSuite } from '@leyyo/mqtt-testing';
 import { MqttAws, MqttAwsAuthItems, type MqttAwsAuth } from '@leyyo/mqtt-aws';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // The client of aws-crt against a server when MQTT_AWS_ENDPOINT is set; skipped otherwise. With
 // MQTT_AWS_AUTH=none, MQTT_AWS_PORT=31883 and MQTT_AWS_USERNAME / MQTT_AWS_PASSWORD it runs against a
@@ -12,6 +13,11 @@ const endpoint = env['endpoint'];
 const auth = MqttAwsAuthItems.find((a) => a === env['auth']) satisfies MqttAwsAuth | undefined;
 
 describe.skipIf(endpoint === undefined)('aws-crt on a server', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/mqtt-aws',
+    target: auth === 'none' ? 'Eclipse Mosquitto 2 (eclipse-mosquitto:2)' : 'AWS IoT Core',
+    kind: auth === 'none' ? 'emulator' : 'account',
+  });
   mqttSuite(2, async (prefix) => {
     const port = env['port'];
     const mqtt = MqttAws.create(prefix)

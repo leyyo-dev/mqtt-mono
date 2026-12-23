@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { mqttSuite } from '@leyyo/mqtt-testing';
 import { MqttJs } from '@leyyo/mqtt-js';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real server on MQTT 5 when MQTT_JS_URL is set (e.g. `mqtt://127.0.0.1:31883` of
 // `ly-mosquitto`, with MQTT_JS_USERNAME and MQTT_JS_PASSWORD); skipped otherwise. Topics of a run
@@ -11,6 +12,11 @@ const env = testTool.envOf('MQTT_JS');
 const url = env['url'];
 
 describe.skipIf(url === undefined)('mqtt.js on a server', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/mqtt-js',
+    target: 'Eclipse Mosquitto 2 (eclipse-mosquitto:2)',
+    kind: 'container',
+  });
   mqttSuite(3, async (prefix) => {
     const mqtt = MqttJs.create(prefix)
       .configure({

@@ -12,6 +12,7 @@ import { MqttUnavailableError } from '@leyyo/mqtt';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
 import { AedesRedis, type AedesRedisOptions } from '@leyyo/mqtt-aedes-redis';
 import { mqttjs } from '@leyyo/mqtt-js/sdk';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // The tests with two pods run when CACHE_IOREDIS_URL is set (`ly-redis` of the leyyo catalog:
 // `test-containers/README.md` of leyyo/docker-compose); skipped otherwise. Every test has a cache
@@ -315,6 +316,11 @@ describe('the options and the connection of a clustered broker', () => {
 });
 
 describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/mqtt-aedes-redis',
+    target: 'Redis 8 (redis:8)',
+    kind: 'container',
+  });
   test("[mqtt-t313] when the broker's own connections cannot open, the start fails with MqttUnavailableError and they are released", async () => {
     const connection = await store();
     const made: Redis[] = [];
@@ -523,6 +529,11 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
 });
 
 describe.skipIf(url === undefined)('a clustered broker while Redis is away', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/mqtt-aedes-redis',
+    target: 'Redis 8 (redis:8)',
+    kind: 'container',
+  });
   test('[mqtt-t325] while Redis is away a QoS 0 publish is taken and a QoS 1 publish is acknowledged, neither reaches a subscriber, not even on the same pod, and the publisher is closed', async () => {
     const outage = await Outage.open('a');
     const [a] = outage.pods as [AedesProvider];

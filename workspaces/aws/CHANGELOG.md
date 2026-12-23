@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.41 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 2.0.40 (2026-12-23)
 
 mqtt: a publish with a deadline sets the Message Expiry Interval on MQTT 5 (server-441)
