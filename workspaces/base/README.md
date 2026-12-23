@@ -371,7 +371,7 @@ mqttSubscribers.start(...)`, with the connection and the classes). `mqttSubscrib
   - In an isolated worker nothing joins: the worker opens no connection.
   - Code that starts `MqttHost` by hand, outside a lifecycle, calls `connect()`, `connectLate()`
     and `serve()` in this order.
-  - The broker of the process is not covered: see "A broker inside the process".
+  - The broker of the process joins the same way: see "A broker inside the process".
 - A driver says what it does with its server (`static direction`, read through `direction`):
   `mixed` for the clients (they publish and subscribe). A subscriber on a connection whose driver
   is `outbound` (only publishes) stops the start with `leyyo.core.connections.inbound-on-outbound`,
@@ -634,11 +634,31 @@ isolated worker of `@leyyo/core` it never starts, so a worker never binds the br
 does not listen, and a broker that depends on more (the Redis of a clustered one) answers `DOWN`
 with the state of it, so the service is `DEGRADED` (mqtt-t331).
 
-Attach the broker before the start (or in a bootstrap hook that says
-`before: [MqttBrokerHost]`). A broker attached after `MqttBrokerHost` ran its bootstrap hook is
-not started by it and gets no health check (the shutdown still closes it); unlike a connection,
-it does not join as it is attached, since the provider pool of `@leyyo/core` tells nobody of an
-attach (`docs/decisions.md`, 2026-12-23, record-39).
+A broker attached after `MqttBrokerHost` ran its bootstrap hook (inside a bootstrap hook that runs
+after it, or while the application runs) joins as it is attached, like a connection (mqtt-t346 …
+mqtt-t351; `docs/decisions.md`, 2026-12-23, record-39):
+
+- In the attach itself its health check `mqtt-broker-<name>` is registered and it starts
+  listening, once. A broker attached in time, or in a hook that says `before: [MqttBrokerHost]`,
+  is started by the bootstrap hook as before, also once (mqtt-t350).
+- `connectLate` of `MqttBrokerHost`, a hook of `ready` and of `verify`, waits for that listen: a
+  broker that cannot listen stops the start there with its own error, before `connectLate` of
+  `MqttHost` reports a connection (mqtt-t347). So a ready hook finds it listening (mqtt-t346).
+- It listens before a connection opens: while the listen of a late broker goes on, every open of
+  an MQTT connection waits for it to end (the open at the start of a late connection, and the
+  first publish of one left closed), so a connection attached in the same hook, before or after
+  the broker, finds its port (mqtt-t348, mqtt-t349). A connection that was already opening when
+  the broker was attached is not held back: attach the broker first, or in the same turn.
+- After `verify` nothing waits for it: a broker attached while the application runs that cannot
+  listen is logged as an error (`An MQTT broker attached after the start failed to listen`) and
+  its check fails (mqtt-t349).
+- The shutdown ends the watch, waits for a listen still going on and closes the broker; one
+  attached after it is not started (mqtt-t350). In an isolated worker nothing starts (mqtt-t351).
+- Code that starts `MqttBrokerHost` by hand, outside a lifecycle, calls `start()`,
+  `connectLate()` and `stop()`.
+
+The area tells the host through `onAttach` of `provider.defineArea` (`@leyyo/core` 2.0.266 has
+it), so a broker package needs no code for it.
 
 ## Errors
 

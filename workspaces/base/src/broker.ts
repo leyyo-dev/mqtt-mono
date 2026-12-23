@@ -6,6 +6,7 @@ import {
   Provider,
   ProviderSetup,
 } from '@leyyo/core';
+import { mqttBrokerAttachWatch } from './broker-attach-watch.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 
 /** The largest remaining length MQTT can encode (four bytes of 7 bits). */
@@ -218,4 +219,11 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
   abstract close(): Promise<void>;
 }
 
-provider.defineArea<MqttBrokerProvider>({ area: 'mqtt-broker', base: MqttBrokerProvider });
+provider.defineArea<MqttBrokerProvider>({
+  area: 'mqtt-broker',
+  base: MqttBrokerProvider,
+  // The host starts a broker attached after its bootstrap hook (record-39).
+  onAttach: (broker) => {
+    mqttBrokerAttachWatch.added(broker);
+  },
+});

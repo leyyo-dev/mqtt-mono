@@ -68,7 +68,8 @@ AedesProvider.create()
   one). It ends no TLS: `wss` is the ingress's, in front of it.
 - An error of the TCP server after the start (`EMFILE`, ...) is logged and the broker keeps
   running; client errors are logged without the client id, which names a device.
-- `MqttBrokerHost` of `@leyyo/mqtt` starts it at bootstrap and closes it at shutdown.
+- `MqttBrokerHost` of `@leyyo/mqtt` starts it at bootstrap and closes it at shutdown; attached
+  after that hook, it listens as it is attached ("A broker inside the process" of `@leyyo/mqtt`).
 - `native` is the Aedes instance; `Aedes` and its types are re-exported, so applications never
   install the library.
 - Subscriptions, retained messages, sessions and wills live in the memory of the process, so one

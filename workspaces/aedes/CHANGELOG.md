@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.28 (2026-12-23)
+
+the embedded MQTT broker attached after the host's bootstrap listens, is checked and closed; core pins onAttach of a provider area (record-39)
+
 ## 2.0.27 (2026-12-23)
 
 mqtt: ranges raised for the broker health check

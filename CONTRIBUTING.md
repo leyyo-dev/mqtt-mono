@@ -33,7 +33,11 @@ own services go through pub/sub, work that must not be lost through a broker.
   subscribers, the open at serve, `mqttPublishers.declare(container, name)`); `connectLate`
   (`ready`, `verify`) waits for it and refuses the subscribers and publishers whose connection is
   still missing (`docs/decisions.md`, 2026-12-23, record-39). Drivers need no code for it. The
-  broker of the process (`MqttBrokerHost`) is not covered: the provider pool has no `onAdd`.
+  broker of the process joins the same way: `onAttach` of its area (`provider.defineArea`) tells
+  `mqttBrokerAttachWatch` (`src/broker-attach-watch.ts`), `MqttBrokerHost` registers its check and
+  starts its one listen in the attach, its `connectLate` (`ready`, `verify`, before `MqttHost`'s)
+  fails the start with the broker's error, and every open of a connection waits for a late listen
+  still going on (`_open` of `MqttHost`).
 - The options every driver shares (`MqttOptions`: `prefix`) are fields of every driver's options
   and config. `MqttMemory` of `@leyyo/mqtt/testing` takes options only (`dsr.6.1`); its
   `static defaultEager` is `true` (`false` on `MqttBase`), so it opens at bootstrap when neither

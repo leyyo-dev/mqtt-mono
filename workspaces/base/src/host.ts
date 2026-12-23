@@ -18,6 +18,7 @@ import {
   tasks,
 } from '@leyyo/core';
 import { mqttAttachWatch } from './attach-watch.ts';
+import { mqttBrokerAttachWatch } from './broker-attach-watch.ts';
 import type { MqttBase } from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { MqttBrokerProvider } from './broker.ts';
@@ -32,34 +33,116 @@ const log = logger.named('leyyo.mqtt.MqttHost');
  * Puts the broker of the process, when one is attached, into the lifecycle: it listens at
  * bootstrap, before the connections open, and closes at shutdown, after them. The broker gets a
  * non-critical health check, `mqtt-broker-<name>`, through `healthChecks` of `@leyyo/core`: it
- * listens, and what it depends on answers (`checkHealth` of the provider). Joins the
- * application when the package is imported; never call it yourself.
+ * listens, and what it depends on answers (`checkHealth` of the provider). A broker attached
+ * after `start` ran (inside a bootstrap hook that runs after it, or while the application runs)
+ * joins the same way as it is attached, and a connection that opens meanwhile waits for its
+ * listen. Joins the application when the package is imported; never call it yourself.
  */
 @Injectable()
 export class MqttBrokerHost {
-  /** Starts listening; never in an isolated worker, which only runs one call (common-1463). */
+  /** The listen of a broker attached after `start`, not waited for yet. */
+  private _late: Promise<unknown>[] = [];
+  /** Whether the start still waits for a late one (`connectLate` at `verify` has not run). */
+  private _isStarting = true;
+
+  /**
+   * Starts listening; never in an isolated worker, which only runs one call (common-1463). From
+   * here to the shutdown a broker joins as it is attached (record-39).
+   */
   @OnBootstrap()
   async start(): Promise<void> {
     if (mqttRelay.isActive) {
       return;
     }
     const broker = provider.find(MqttBrokerProvider);
+    this._late = [];
+    this._isStarting = true;
+    // The area holds one broker: the watch is told only when none was attached in time.
+    mqttBrokerAttachWatch.watch((b) => {
+      this._startLate(b);
+    });
     if (broker === undefined) {
       return;
     }
+    this._registerCheck(broker);
+    await broker.listen();
+  }
+
+  /**
+   * Waits for the listen of a broker attached after `start` (inside a bootstrap or a ready hook):
+   * a broker that cannot listen stops the start here with its own error, as in `start`. Runs at
+   * `ready` and again at `verify`, after every ready hook, each time before `connectLate` of
+   * `MqttHost`; a broker attached later still joins (its failure logged as an error). A caller
+   * outside a lifecycle runs it after `start`.
+   * @throws {unknown} The error of the broker's `listen`, as it is.
+   */
+  @OnReady()
+  @OnVerify()
+  async connectLate(call?: HookCall): Promise<void> {
+    if (mqttRelay.isActive) {
+      return;
+    }
+    try {
+      while (this._late.length > 0) {
+        const batch = this._late;
+        this._late = [];
+        const failed = (await Promise.allSettled(batch)).find((r) => r.status === 'rejected');
+        if (failed !== undefined) {
+          throw failed.reason;
+        }
+      }
+    } finally {
+      if (call?.stage !== 'ready') {
+        this._isStarting = false;
+      }
+    }
+  }
+
+  /** Waits for a late listen still going on, then disconnects the clients and stops listening. */
+  @OnShutdown({ after: [lazyRef(() => MqttHost)] })
+  async stop(): Promise<void> {
+    const pending = mqttBrokerAttachWatch.pending();
+    mqttBrokerAttachWatch.unwatch();
+    this._late = [];
+    // A close in the middle of a listen would leave the port to whichever ends last.
+    await pending;
+    await provider.find(MqttBrokerProvider)?.close();
+  }
+
+  /**
+   * Brings a broker attached after `start` into the lifecycle, in the attach itself: its health
+   * check is registered and it starts listening at once, the one listen it gets (the area told
+   * the host once, and `start` found no broker). The listen is noted for the connections, which
+   * wait for it before they open, waited for by `connectLate` during the start and logged as an
+   * error after it.
+   */
+  private _startLate(broker: MqttBrokerProvider): void {
+    this._registerCheck(broker);
+    // A listen that throws instead of rejecting fails the same way.
+    const starting = (async (): Promise<unknown> => broker.listen())();
+    mqttBrokerAttachWatch.listening(starting);
+    if (this._isStarting) {
+      // `connectLate` reads the error; this copy keeps one nobody waits for from being unhandled.
+      starting.catch(() => undefined);
+      this._late.push(starting);
+      return;
+    }
+    starting.catch((e: unknown) => {
+      log.error('An MQTT broker attached after the start failed to listen', e, {
+        broker: broker.name,
+        driver: broker.tech,
+      });
+    });
+  }
+
+  /** The non-critical health check of the broker, once per process. */
+  private _registerCheck(broker: MqttBrokerProvider): void {
     const name = `mqtt-broker-${broker.name}`;
     if (!healthChecks.has(name)) {
       // Non-critical, as the connections are: a broker that does not listen, or whose shared
       // store is away, makes the service `DEGRADED`.
       healthChecks.register({ name, critical: false, check: () => broker.checkHealth() });
     }
-    await broker.listen();
-  }
-
-  /** Disconnects the clients and stops listening. */
-  @OnShutdown({ after: [lazyRef(() => MqttHost)] })
-  async stop(): Promise<void> {
-    await provider.find(MqttBrokerProvider)?.close();
   }
 }
 
@@ -171,8 +254,8 @@ export class MqttHost {
    * `mqttSubscribers.prepare` and `mqttPublishers.declare`, and {DeveloperError}
    * `leyyo.mqtt.not-found`.
    */
-  @OnReady()
-  @OnVerify()
+  @OnReady({ after: [MqttBrokerHost] })
+  @OnVerify({ after: [MqttBrokerHost] })
   async connectLate(call?: HookCall): Promise<void> {
     if (mqttRelay.isActive) {
       return;
@@ -327,7 +410,7 @@ export class MqttHost {
     return {
       area: 'mqtt',
       name: mqtt.name,
-      open: () => mqtt.connect(),
+      open: () => this._open(mqtt),
       probe: () => connections.probe(mqtt),
       restore: () => this._restore(mqtt.name),
       unavailable: () =>
@@ -335,6 +418,16 @@ export class MqttHost {
       direction: mqtt.direction,
       isEager,
     };
+  }
+
+  /**
+   * Opens a connection, once a broker of the process attached late listens (or failed to): a
+   * connection to it attached with it, or used first in the same turn, finds its port. Without
+   * such a listen going on it opens at once.
+   */
+  private _open(mqtt: MqttBase): Promise<void> {
+    const listening = mqttBrokerAttachWatch.pending();
+    return listening === undefined ? mqtt.connect() : listening.then(() => mqtt.connect());
   }
 
   /** The subscribers held back on a connection, for its check; `undefined` without any. */

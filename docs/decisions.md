@@ -432,17 +432,42 @@ so attaching in an application's own hook needed `before: [MqttHost]`.
    refused (`leyyo.mqtt.lazy-after-start`).
 9. **Shutdown.** The watch ends, every attached connection closes, late ones included, and
    `mqttSubscribers.stop()` forgets the subscribers; one attached after it is not opened.
-10. **The broker of the process is not covered** (`MqttBrokerHost`). It has the same trap: a
-    broker attached after the host's bootstrap hook never listens and gets no `mqtt-broker-<name>`
-    check (seen with a fake provider attached in a later bootstrap hook; the shutdown hook still
-    closes it). Its design differs: it is a provider of the `mqtt-broker` area, and the provider
-    pool of `@leyyo/core` has no `onAdd` as the data source pools have. The one place of this
-    package an attach passes through is `MqttBrokerSetup.attach()`, and overriding it is refused
-    by the core's attach guard (`leyyo.core.pool.attach-from-package`: the attach then comes from
-    the frames of `@leyyo/mqtt`); telling the host from the provider's constructor would start a
-    broker that is created but not attached yet (the area's checks run after it). So it waits for
-    a hook of the provider pool in leyyo/common-mono (an `onAttach` of `provider.defineArea`, or
-    the shared helper record-39 names); until then the broker is attached before the start, or in
-    a hook that says `before: [MqttBrokerHost]`. A late broker would also have to listen before a
-    connection attached with it opens, as `MqttHost.connect` runs after `MqttBrokerHost.start`.
+10. **The broker of the process joins the same way** (`MqttBrokerHost`; the agent's own
+    decisions, replacing "not covered" of the same day). It had the same trap: a broker attached
+    after the host's bootstrap hook never listened and got no `mqtt-broker-<name>` check. The
+    earlier text said the provider pool of `@leyyo/core` tells nobody of an attach; that was
+    wrong. `provider.defineArea` takes `onAttach` (the core's log areas use it), called once per
+    attach after the provider is in the pool, and the installed `@leyyo/core` 2.0.266 has it, so
+    nothing waits for a new core version and no feature check is written. What stays true:
+    overriding `MqttBrokerSetup.attach()` is refused by the attach guard
+    (`leyyo.core.pool.attach-from-package`), and the provider's constructor is too early.
+    - **The watch.** The area's `onAttach` tells `mqttBrokerAttachWatch`
+      (`src/broker-attach-watch.ts`, internal, the sibling of `mqttAttachWatch`; watched from the
+      host's bootstrap hook until its shutdown hook, forgotten by `testResets`). The area holds
+      one broker, so the watch is told only when none was attached in time: one listen, either by
+      `start` or by `_startLate`, never both (mqtt-t350).
+    - **`_startLate`** runs in the attach: the health check is registered and `listen()` is
+      called at once, not a microtask later as a connection's `_joinLate` is, since nothing of the
+      broker is read after `.attach()` and the connections must be able to see the listen.
+    - **`connectLate`** (`ready`, `verify`) waits for it and throws the broker's own error; the
+      same hooks of `MqttHost` now say `after: [MqttBrokerHost]`, so the broker's error is the
+      one the start reports when a connection to it failed too (mqtt-t347). After `verify` a
+      failure is logged as an error.
+    - **The order with the connections.** The watch keeps the listen of a late broker while it
+      goes on, and `MqttHost` opens every connection through `_open`, which waits for it to end,
+      failed or not, before `connect()`; without such a listen it calls `connect()` at once, as
+      before. So a late broker listens before a connection opens when it was attached before the
+      connection's open began: before the connection, or after it in the same synchronous turn
+      (a late connection's open begins one microtask after its attach), and for a first publish
+      made while the listen goes on (mqtt-t348, mqtt-t349). Not guaranteed: a connection whose
+      open was already going on when the broker was attached. A connection to another server
+      waits too; the wait is as long as the broker's listen, and it was the bootstrap order
+      already (`MqttHost.connect` runs after `MqttBrokerHost.start`).
+    - **Shutdown** ends the watch, waits for a listen still going on (a close in the middle of a
+      listen would leave the port to whichever ends last) and closes the broker.
+    - **A hook that throws.** `_startLate` throws nothing itself (the listen's error goes to
+      `connectLate` or the log). Should `onAttach` ever throw, the core fails the attach and
+      keeps the provider in the pool, so the shutdown hook still closes it (common-t2057).
+    - **Not verified on a real broker:** the tests use a fake provider; `AedesProvider` has no
+      code of its own for this and its `listen()` is the one `start` calls.
 11. **Not done here:** the shared helper in `@leyyo/core` that record-39 names.

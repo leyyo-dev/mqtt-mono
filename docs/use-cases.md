@@ -93,7 +93,9 @@ secure. Integration tests also need a broker without Docker.
 lifecycle code, making sure it starts before the MQTT transport connects.
 
 **What Leyyo offers.** `@leyyo/mqtt-aedes`: `AedesProvider`, the provider of the `mqtt-broker`
-area. `MqttBrokerHost` starts it at bootstrap before the connections open and closes it after them.
+area. `MqttBrokerHost` starts it at bootstrap before the connections open and closes it after them; a
+broker attached later (a bootstrap hook of the application that reads where to listen first)
+listens as it is attached, before a connection attached with it opens (mqtt-t346 … mqtt-t351).
 
 ```ts
 AedesProvider.create()
@@ -116,7 +118,7 @@ AedesProvider.create()
 it is something the process serves, not something it connects to, so it keeps its own setup and
 has no connection hooks.
 
-**mqtt-u12** mqtt-t28, mqtt-t29, mqtt-t73
+**mqtt-u12** mqtt-t28, mqtt-t29, mqtt-t73, mqtt-t346, mqtt-t347, mqtt-t348, mqtt-t349, mqtt-t350, mqtt-t351
 
 **mqtt-e176** mqtt-t32, mqtt-t34, mqtt-t35, mqtt-t71, mqtt-t75, mqtt-t90
 
@@ -518,7 +520,9 @@ MqttJs.named('devices').configure({ url, eager: true }); // opens at bootstrap a
   logged as an error (`An MQTT connection attached after the start failed`); it has no
   `@MqttSubscriber` class, since a subscriber or a publisher whose connection is still not
   attached at `verify` stops the start (`leyyo.mqtt.not-found`), as before. The broker of the
-  process (`@leyyo/mqtt-aedes`) is still attached before the start.
+  process (`@leyyo/mqtt-aedes`) joins the same way when it is attached late: it listens in the
+  attach, before a connection attached with it opens, and a failing listen stops the start
+  (`MqttBrokerHost.connectLate`).
 
 **Why it is shaped this way.** Whether a connection is needed at start follows from what is
 mounted on it: a subscriber must take messages from the first second, a publisher only needs the
