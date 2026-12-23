@@ -1,15 +1,7 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
-import {
-  config,
-  ConfigLoadError,
-  envSource,
-  logger,
-  registry,
-  Sealed,
-  stereotypes,
-} from '@leyyo/core';
+import { testMatch, testTool } from '@leyyo/core/testing';
+import { config, ConfigLoadError, logger, registry, Sealed, stereotypes } from '@leyyo/core';
 import {
   MqttPublishRefusedError,
   MqttQuotaError,
@@ -28,7 +20,6 @@ const ENDPOINT = 'abc-ats.iot.eu-central-1.amazonaws.com';
 afterEach(() => {
   mqtts.$testReset();
   config.$testReset();
-  vi.unstubAllEnvs();
 });
 
 describe('setup', () => {
@@ -86,17 +77,22 @@ describe('setup', () => {
 
 describe('config', () => {
   test('[mqtt-t45] the main connection reads MQTT_AWS_*, another name MQTT_AWS_<NAME>_*', () => {
-    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
-    vi.stubEnv('MQTT_AWS_CLIENT_ID', 'thing-1');
-    vi.stubEnv('MQTT_AWS_CERT_PATH', 'cert.pem');
-    vi.stubEnv('MQTT_AWS_KEY_PATH', 'key.pem');
-    vi.stubEnv('MQTT_AWS_THINGS_ENDPOINT', '127.0.0.1');
-    vi.stubEnv('MQTT_AWS_THINGS_PORT', '1883');
-    vi.stubEnv('MQTT_AWS_THINGS_AUTH', 'none');
-    vi.stubEnv('MQTT_AWS_THINGS_PASSWORD', 'secret');
     const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
     const things = MqttAws.create('things').configure(MQTT_AWS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [
+        testTool.source({
+          MQTT_AWS_ENDPOINT: ENDPOINT,
+          MQTT_AWS_CLIENT_ID: 'thing-1',
+          MQTT_AWS_CERT_PATH: 'cert.pem',
+          MQTT_AWS_KEY_PATH: 'key.pem',
+          MQTT_AWS_THINGS_ENDPOINT: '127.0.0.1',
+          MQTT_AWS_THINGS_PORT: '1883',
+          MQTT_AWS_THINGS_AUTH: 'none',
+          MQTT_AWS_THINGS_PASSWORD: 'secret',
+        }),
+      ],
+    });
     testMatch.like(main.$leyyo.options(), {
       endpoint: ENDPOINT,
       clientId: 'thing-1',
@@ -113,28 +109,33 @@ describe('config', () => {
   });
 
   test('[mqtt-t46] AWS_REGION, the variable of the AWS SDK, is the alias of MQTT_AWS_REGION', () => {
-    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
-    vi.stubEnv('AWS_REGION', 'eu-west-1');
     const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [testTool.source({ MQTT_AWS_ENDPOINT: ENDPOINT, AWS_REGION: 'eu-west-1' })],
+    });
     assert.equal(main.$leyyo.options().region, 'eu-west-1');
   });
 
   test('[mqtt-t47] an auth other than x509, sigv4 or none fails on the config', () => {
-    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
-    vi.stubEnv('MQTT_AWS_AUTH', 'basic');
     const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [testTool.source({ MQTT_AWS_ENDPOINT: ENDPOINT, MQTT_AWS_AUTH: 'basic' })],
+    });
     assert.throws(() => main.$leyyo.options(), ConfigLoadError);
   });
 
   test('[mqtt-t48] MQTT_AWS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
-    vi.stubEnv('MQTT_AWS_ENDPOINT', ENDPOINT);
-    vi.stubEnv('MQTT_AWS_TRUSTED_ENDPOINT', ENDPOINT);
-    vi.stubEnv('MQTT_AWS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
     const main = MqttAws.create().configure(MQTT_AWS_CONFIG).attach();
     const trusted = MqttAws.create('trusted').configure(MQTT_AWS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [
+        testTool.source({
+          MQTT_AWS_ENDPOINT: ENDPOINT,
+          MQTT_AWS_TRUSTED_ENDPOINT: ENDPOINT,
+          MQTT_AWS_TRUSTED_IS_BAGGAGE_TRUSTED: 'true',
+        }),
+      ],
+    });
     assert.equal(main.$leyyo.options().isBaggageTrusted, undefined);
     assert.equal(trusted.$leyyo.options().isBaggageTrusted, true);
   });

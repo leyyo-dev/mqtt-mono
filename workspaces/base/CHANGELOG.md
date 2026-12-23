@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.81 (2026-12-23)
+
+mqtt: both hosts use the core's attach watch and await a leftover source; config tests take only their own keys (record-39, mqtt-352)
+
 ## 2.0.80 (2026-12-23)
 
 the embedded MQTT broker attached after the host's bootstrap listens, is checked and closed; core pins onAttach of a provider area (record-39)

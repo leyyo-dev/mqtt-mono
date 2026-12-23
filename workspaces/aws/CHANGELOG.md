@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.42 (2026-12-23)
+
+mqtt: both hosts use the core's attach watch and await a leftover source; config tests take only their own keys (record-39, mqtt-352)
+
 ## 2.0.41 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

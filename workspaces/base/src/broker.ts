@@ -1,12 +1,13 @@
 import { isIP } from 'node:net';
 import {
+  type AttachWatch,
   type ConnectionDirection,
+  createAttachWatch,
   DeveloperError,
   provider,
   Provider,
   ProviderSetup,
 } from '@leyyo/core';
-import { mqttBrokerAttachWatch } from './broker-attach-watch.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 
 /** The largest remaining length MQTT can encode (four bytes of 7 bits). */
@@ -218,6 +219,17 @@ export abstract class MqttBrokerProvider<N = unknown> extends Provider<N> {
   /** Disconnects the clients and stops listening. */
   abstract close(): Promise<void>;
 }
+
+/**
+ * The watch of a broker attached after `MqttBrokerHost` started (`createAttachWatch` of
+ * `@leyyo/core`, record-39): the host is told of it, and the listen it begins is kept as late
+ * work, which the connections wait for before they open and the shutdown before it closes the
+ * broker (`pending()`). A test reset ends it: a host of an earlier test never starts what a later
+ * one attaches.
+ * @internal
+ */
+export const mqttBrokerAttachWatch: AttachWatch<MqttBrokerProvider> =
+  createAttachWatch<MqttBrokerProvider>('leyyo.mqtt.broker-attach-watch');
 
 provider.defineArea<MqttBrokerProvider>({
   area: 'mqtt-broker',

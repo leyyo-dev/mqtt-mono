@@ -17,17 +17,17 @@ import {
   provider,
   tasks,
 } from '@leyyo/core';
-import { mqttAttachWatch } from './attach-watch.ts';
-import { mqttBrokerAttachWatch } from './broker-attach-watch.ts';
 import type { MqttBase } from './base.ts';
 import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
-import { MqttBrokerProvider } from './broker.ts';
+import { mqttBrokerAttachWatch, MqttBrokerProvider } from './broker.ts';
 import { mqtts } from './pool.ts';
 import { mqttPublishers } from './publisher.ts';
 import { mqttSubscribers } from './subscriber.ts';
 import { mqttRelay } from './relay.ts';
 
 const log = logger.named('leyyo.mqtt.MqttHost');
+/** The watch of the pool (`createAttachWatch` of `@leyyo/core`): the connections attached late. */
+const watch = mqtts.$leyyo.watch;
 
 /**
  * Puts the broker of the process, when one is attached, into the lifecycle: it listens at
@@ -40,11 +40,6 @@ const log = logger.named('leyyo.mqtt.MqttHost');
  */
 @Injectable()
 export class MqttBrokerHost {
-  /** The listen of a broker attached after `start`, not waited for yet. */
-  private _late: Promise<unknown>[] = [];
-  /** Whether the start still waits for a late one (`connectLate` at `verify` has not run). */
-  private _isStarting = true;
-
   /**
    * Starts listening; never in an isolated worker, which only runs one call (common-1463). From
    * here to the shutdown a broker joins as it is attached (record-39).
@@ -55,12 +50,9 @@ export class MqttBrokerHost {
       return;
     }
     const broker = provider.find(MqttBrokerProvider);
-    this._late = [];
-    this._isStarting = true;
+    mqttBrokerAttachWatch.begin();
     // The area holds one broker: the watch is told only when none was attached in time.
-    mqttBrokerAttachWatch.watch((b) => {
-      this._startLate(b);
-    });
+    mqttBrokerAttachWatch.watch(this._startLate);
     if (broker === undefined) {
       return;
     }
@@ -82,20 +74,7 @@ export class MqttBrokerHost {
     if (mqttRelay.isActive) {
       return;
     }
-    try {
-      while (this._late.length > 0) {
-        const batch = this._late;
-        this._late = [];
-        const failed = (await Promise.allSettled(batch)).find((r) => r.status === 'rejected');
-        if (failed !== undefined) {
-          throw failed.reason;
-        }
-      }
-    } finally {
-      if (call?.stage !== 'ready') {
-        this._isStarting = false;
-      }
-    }
+    await mqttBrokerAttachWatch.settle(call?.stage !== 'ready');
   }
 
   /** Waits for a late listen still going on, then disconnects the clients and stops listening. */
@@ -103,7 +82,6 @@ export class MqttBrokerHost {
   async stop(): Promise<void> {
     const pending = mqttBrokerAttachWatch.pending();
     mqttBrokerAttachWatch.unwatch();
-    this._late = [];
     // A close in the middle of a listen would leave the port to whichever ends last.
     await pending;
     await provider.find(MqttBrokerProvider)?.close();
@@ -114,26 +92,19 @@ export class MqttBrokerHost {
    * check is registered and it starts listening at once, the one listen it gets (the area told
    * the host once, and `start` found no broker). The listen is noted for the connections, which
    * wait for it before they open, waited for by `connectLate` during the start and logged as an
-   * error after it.
+   * error after it. A field, so the same function is watched once however often the host starts.
    */
-  private _startLate(broker: MqttBrokerProvider): void {
+  private readonly _startLate = (broker: MqttBrokerProvider): void => {
     this._registerCheck(broker);
     // A listen that throws instead of rejecting fails the same way.
     const starting = (async (): Promise<unknown> => broker.listen())();
-    mqttBrokerAttachWatch.listening(starting);
-    if (this._isStarting) {
-      // `connectLate` reads the error; this copy keeps one nobody waits for from being unhandled.
-      starting.catch(() => undefined);
-      this._late.push(starting);
-      return;
-    }
-    starting.catch((e: unknown) => {
+    mqttBrokerAttachWatch.late(starting, (e) => {
       log.error('An MQTT broker attached after the start failed to listen', e, {
         broker: broker.name,
         driver: broker.tech,
       });
     });
-  }
+  };
 
   /** The non-critical health check of the broker, once per process. */
   private _registerCheck(broker: MqttBrokerProvider): void {
@@ -168,10 +139,6 @@ export class MqttHost {
    * whose server sends its queue as soon as it opens (common-1774).
    */
   private _deferred: ConnectionSpec[] = [];
-  /** The starts of the connections attached after `connect`, not waited for yet. */
-  private _late: Promise<unknown>[] = [];
-  /** Whether the start still waits for the late ones (`connectLate` at `verify` has not run). */
-  private _isStarting = true;
 
   /**
    * Reads the config of every attached connection (a wrong config stops the start, opened or not),
@@ -207,11 +174,8 @@ export class MqttHost {
     mqtts.$leyyo.verify();
     const list = mqtts.list();
     // From here on a connection joins as it is attached (record-39).
-    this._late = [];
-    this._isStarting = true;
-    mqttAttachWatch.watch((m) => {
-      this._startLate(m);
-    });
+    watch.begin();
+    watch.watch(this._startLate);
     // Read and checked at start, also for a connection that opens later.
     list.forEach((m) => m.$leyyo.options());
     const specs = list.map((m) => this._specOf(m));
@@ -260,49 +224,43 @@ export class MqttHost {
     if (mqttRelay.isActive) {
       return;
     }
-    try {
-      while (this._late.length > 0) {
-        const batch = this._late;
-        this._late = [];
-        const failed = (await Promise.allSettled(batch)).find((r) => r.status === 'rejected');
-        if (failed !== undefined) {
-          throw failed.reason;
-        }
-      }
-      if (call?.stage !== 'ready') {
-        this._assertAttached();
-      }
-    } finally {
-      if (call?.stage !== 'ready') {
-        this._isStarting = false;
-      }
+    if (call?.stage === 'ready') {
+      await watch.settle(false);
+      return;
     }
+    try {
+      await watch.settle(false);
+      // The check reads the pool, which attaches a setup left without `.attach()`: such a late
+      // one is waited for below, so its failure stops the start too (mqtt-t353).
+      this._assertAttached();
+    } catch (e) {
+      // The start ends on a failure too; what still opens is waited for, its error not thrown
+      // over the first one.
+      await watch.settle().catch(() => undefined);
+      throw e;
+    }
+    await watch.settle();
   }
 
   /**
    * Brings a connection attached after `connect` into the lifecycle: known to `connections` at
    * once, so its first publish opens it; the rest (`_joinLate`) in the background, waited for by
-   * `connectLate` during the start and logged as an error after it.
+   * `connectLate` during the start and logged as an error after it. A field, so the same function
+   * is watched once however often the host starts.
    */
-  private _startLate(mqtt: MqttBase): void {
+  private readonly _startLate = (mqtt: MqttBase): void => {
     const spec = this._specOf(mqtt, false);
     connections.register(spec);
     this._registerChecks([mqtt]);
     // After the code that attached it, as the rest of a setup written right after `.attach()`.
     const starting = Promise.resolve().then(() => this._joinLate(mqtt));
-    if (this._isStarting) {
-      // `connectLate` reads the error; this copy keeps one nobody waits for from being unhandled.
-      starting.catch(() => undefined);
-      this._late.push(starting);
-      return;
-    }
-    starting.catch((e: unknown) => {
+    watch.late(starting, (e) => {
       log.error('An MQTT connection attached after the start failed', e, {
         connection: mqtt.name,
         driver: mqtt.tech,
       });
     });
-  }
+  };
 
   /**
    * What `connect` does for a connection attached in time, for one attached late, in its order:
@@ -371,8 +329,7 @@ export class MqttHost {
   async close(call?: HookCall): Promise<void> {
     this._unserve?.();
     this._unserve = undefined;
-    mqttAttachWatch.unwatch();
-    this._late = [];
+    watch.unwatch();
     connections.stop('mqtt');
     const budget = call === undefined ? undefined : Math.max(1, Math.floor(call.timeoutMs / 2));
     // One failed close never stops the others, and it is logged, never swallowed.

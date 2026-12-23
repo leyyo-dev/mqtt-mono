@@ -26,15 +26,15 @@ own services go through pub/sub, work that must not be lost through a broker.
   and by the open, never in a constructor; `connect()` resolves them before it maps errors, so a config error stays one. A
   driver is per client library, never per broker: Mosquitto, EMQX, HiveMQ and the rest speak the
   same protocol.
-- A connection attached after the host's bootstrap hook (record-39): the pool's `onAdd` tells
-  `mqttAttachWatch` (`src/attach-watch.ts`), the host registers it with `connections` and its
+- A connection attached after the host's bootstrap hook (record-39): the pool tells its watch
+  (`mqtts.$leyyo.watch`, `createAttachWatch` of `@leyyo/core`), the host registers it with `connections` and its
   health check at once and runs the rest of bootstrap for it in the background (`_joinLate`:
   config, `mqttSubscribers.prepareLate`, `connections.start` or, for a persistent session with
   subscribers, the open at serve, `mqttPublishers.declare(container, name)`); `connectLate`
   (`ready`, `verify`) waits for it and refuses the subscribers and publishers whose connection is
   still missing (`docs/decisions.md`, 2026-12-23, record-39). Drivers need no code for it. The
   broker of the process joins the same way: `onAttach` of its area (`provider.defineArea`) tells
-  `mqttBrokerAttachWatch` (`src/broker-attach-watch.ts`), `MqttBrokerHost` registers its check and
+  `mqttBrokerAttachWatch` (`src/broker.ts`, a watch of the same helper), `MqttBrokerHost` registers its check and
   starts its one listen in the attach, its `connectLate` (`ready`, `verify`, before `MqttHost`'s)
   fails the start with the broker's error, and every open of a connection waits for a late listen
   still going on (`_open` of `MqttHost`).
@@ -302,8 +302,11 @@ to one of them is made in all four:
   every package are `guardSuite(...)`. Waits, recording transports and the keys of a server suite
   come from `testTool` of `@leyyo/core/testing`.
 - Every driver has a `config` describe: the main name reads `MQTT_{DRIVER}_*`, another name
-  `MQTT_{DRIVER}_<NAME>_*`, and the aliases (`vi.stubEnv`, `config.load({ sources: [envSource()] })`,
-  `$leyyo.options()`).
+  `MQTT_{DRIVER}_<NAME>_*`, and the aliases (`config.load({ sources: [testTool.source({...})] })`,
+  `$leyyo.options()`). Never `vi.stubEnv` with `envSource()`: it reads the whole process
+  environment, so the server keys of the machine (`MQTT_AWS_PORT`, `MQTT_AWS_AUTH`) change the
+  result of a unit test (mqtt-352, 2026-12-23). Only the suites gated on a real server read the
+  environment.
 
 ## Before committing
 

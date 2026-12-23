@@ -382,9 +382,9 @@ a connection attached after `MqttHost.connect` (its bootstrap hook) was never kn
 `@MqttPublisher` class that named it stopped the start with `leyyo.mqtt.not-found` at that hook,
 so attaching in an application's own hook needed `before: [MqttHost]`.
 
-1. **The watch.** The pool tells the host of every attach through `onAdd` and `mqttAttachWatch`
-   (`src/attach-watch.ts`, internal; watched from the moment the host took its list until its
-   shutdown hook, and forgotten by `mqtts.$testReset()`). In the attach itself the host registers
+1. **The watch.** The pool tells the host of every attach through its own watch
+   (`mqtts.$leyyo.watch`, `createAttachWatch` of `@leyyo/core`; watched from the moment the host
+   took its list until its shutdown hook, and forgotten by `mqtts.$testReset()`). In the attach itself the host registers
    the connection with `connections` (not eager yet, since its config is not read) and its health
    check, so its first publish opens it (`ensureOpen`, one shared open) whichever hook uses it
    first.
@@ -442,8 +442,8 @@ so attaching in an application's own hook needed `before: [MqttHost]`.
     overriding `MqttBrokerSetup.attach()` is refused by the attach guard
     (`leyyo.core.pool.attach-from-package`), and the provider's constructor is too early.
     - **The watch.** The area's `onAttach` tells `mqttBrokerAttachWatch`
-      (`src/broker-attach-watch.ts`, internal, the sibling of `mqttAttachWatch`; watched from the
-      host's bootstrap hook until its shutdown hook, forgotten by `testResets`). The area holds
+      (`src/broker.ts`, internal, a `createAttachWatch` of `@leyyo/core` as the pool's is; watched
+      from the host's bootstrap hook until its shutdown hook, forgotten by `testResets`). The area holds
       one broker, so the watch is told only when none was attached in time: one listen, either by
       `start` or by `_startLate`, never both (mqtt-t350).
     - **`_startLate`** runs in the attach: the health check is registered and `listen()` is
@@ -470,4 +470,33 @@ so attaching in an application's own hook needed `before: [MqttHost]`.
       keeps the provider in the pool, so the shutdown hook still closes it (common-t2057).
     - **Not verified on a real broker:** the tests use a fake provider; `AedesProvider` has no
       code of its own for this and its `listen()` is the one `start` calls.
-11. **Not done here:** the shared helper in `@leyyo/core` that record-39 names.
+11. **The shared helper** of `@leyyo/core` that record-39 names came the same day; see the next
+    section.
+
+## 2026-12-23: both hosts use the attach watch of `@leyyo/core` (record-39)
+
+The agent's own decisions. `@leyyo/core` 2.0.269 has the one helper (`createAttachWatch`), so the
+two copies of this repository are gone (`src/attach-watch.ts`, `src/broker-attach-watch.ts`), with
+the `_late` / `_isStarting` fields and the drain loops of both hosts; `@leyyo/mqtt` needs
+`@leyyo/core` `^2.0.269`.
+
+1. **`MqttHost`** watches the pool's own watch (`mqtts.$leyyo.watch`): `connect` does `begin()` and
+   `watch(...)`, `_startLate` hands the join to `late(...)` with the same log message, `connectLate`
+   is `settle(...)`, `close` unwatches. The pool tells its watch itself, and `mqtts.$testReset()`
+   puts it back, so the pool's `onAdd` line and its `$testReset` override went.
+2. **`MqttBrokerHost`** watches `mqttBrokerAttachWatch`, now a `createAttachWatch` made next to
+   the area (`src/broker.ts`, reset key `leyyo.mqtt.broker-attach-watch` as before). The listen of
+   a late broker is the watch's late work: `listening(promise)` became `late(promise, report)`,
+   and `pending()` is the helper's, which `_open` of `MqttHost` and the shutdown still wait for.
+   `pending()` now covers every late listen that has not ended, not only the last one noted; the
+   area holds one broker, so it is the same listen.
+3. **A defect fixed with it (mqtt-t353).** `connectLate` at `verify` drained the late work and
+   then ran its check of the named connections, which reads the pool; the read attaches a setup
+   left without `.attach()`, whose join was collected after the drain and never waited for, so
+   its wrong config or failed open was silent and the start passed. Now the check runs between
+   two `settle` calls: what it attaches is waited for and fails the start, and a failed check
+   still ends the start (the late work is waited for, its error not thrown over the first).
+4. **What differs from the copies:** a second `watch(...)` adds a listener instead of replacing
+   the one before, so both hosts watch with a field (the same function counts once, however often
+   a host starts); two host instances without a shutdown or a test reset between them would both
+   be told.

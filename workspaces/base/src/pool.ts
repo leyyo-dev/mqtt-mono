@@ -9,7 +9,6 @@ import {
   stereotypes,
   messagingCommandTool,
 } from '@leyyo/core';
-import { mqttAttachWatch } from './attach-watch.ts';
 import { MQTT_DEFAULT_NAME, MqttBase } from './base.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
 import { mqttRelay } from './relay.ts';
@@ -67,8 +66,6 @@ class MqttPoolImpl extends DataSourcePoolImpl<MqttBase, MqttHook> implements Mqt
       resetKey: 'leyyo.mqtt.mqtts',
       onAdd: (connection) => {
         stereotypes.$leyyo.mark(connection, 'mqtt', { sub: connection.tech });
-        // One attached after the host started joins the lifecycle too (record-39).
-        mqttAttachWatch.added(connection);
       },
       errors: {
         notFound: (name) =>
@@ -136,11 +133,6 @@ class MqttPoolImpl extends DataSourcePoolImpl<MqttBase, MqttHook> implements Mqt
     return ref === undefined || typeof ref === 'string'
       ? (ref ?? MQTT_DEFAULT_NAME)
       : this.of(ref, container).name;
-  }
-
-  override $testReset(): void {
-    mqttAttachWatch.unwatch();
-    super.$testReset();
   }
 }
 

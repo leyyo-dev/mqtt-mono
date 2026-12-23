@@ -272,6 +272,19 @@ describe('connections attached inside a bootstrap hook (record-39)', () => {
     }
   });
 
+  test('[mqtt-t353] a setup left without attach() in a bootstrap hook, attached by the check of the named connections at verify, fails the start with its wrong config', async () => {
+    load({ MQTT_LATE_MEMORY_MAX_PENDING: 'many' });
+    steps.bootstrap = () => {
+      // No `.attach()`: the host's own check at `verify` attaches it, after it waited for the others.
+      LateMemory.createLate('late').configure(LateMemoryConfig);
+    };
+    const lifecycle = testTool.lifecycle([MqttHost, AppSetup, LatePublisher]);
+    const error = (await testTool.rejectionOf(lifecycle.start())) as BaseError;
+    testMatch.like(error.params, { target: 'MqttHost', member: 'connectLate' });
+    assert.ok(error.$causes[0] instanceof ConfigLoadError, String(error.$causes[0]));
+    assert.equal(lifecycle.state, 'failed');
+  });
+
   test('[mqtt-t342] a connection attached while the application runs opens on its first publish and closes at shutdown; an eager one that cannot open is logged as an error', async () => {
     const infra = testTool.infra();
     load({ CONNECTIONS_START_TRIES: '1' });

@@ -3,7 +3,6 @@ import { strict as assert } from 'node:assert';
 import {
   config,
   ConfigLoadError,
-  envSource,
   logger,
   registry,
   Sealed,
@@ -48,7 +47,6 @@ afterEach(() => {
   mqtts.$testReset();
   config.$testReset();
   logger.$testReset();
-  vi.unstubAllEnvs();
 });
 
 describe('setup', () => {
@@ -148,16 +146,21 @@ describe('the server', () => {
 
 describe('config', () => {
   test('[mqtt-t156] the main connection reads MQTT_JS_*, another name MQTT_JS_<NAME>_*', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
-    vi.stubEnv('MQTT_JS_USERNAME', 'leyyo');
-    vi.stubEnv('MQTT_JS_PASSWORD', 'secret');
-    vi.stubEnv('MQTT_JS_PROTOCOL_VERSION', '4');
-    vi.stubEnv('MQTT_JS_DEVICES_URL', 'mqtts://devices:8883');
-    vi.stubEnv('MQTT_JS_DEVICES_CLIENT_ID', 'gateway');
-    vi.stubEnv('MQTT_JS_DEVICES_PREFIX', 'prod');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     const devices = MqttJs.create('devices').configure(MQTT_JS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [
+        testTool.source({
+          MQTT_JS_URL: 'mqtt://localhost:1883',
+          MQTT_JS_USERNAME: 'leyyo',
+          MQTT_JS_PASSWORD: 'secret',
+          MQTT_JS_PROTOCOL_VERSION: '4',
+          MQTT_JS_DEVICES_URL: 'mqtts://devices:8883',
+          MQTT_JS_DEVICES_CLIENT_ID: 'gateway',
+          MQTT_JS_DEVICES_PREFIX: 'prod',
+        }),
+      ],
+    });
     testMatch.like(main.$leyyo.options(), {
       url: 'mqtt://localhost:1883',
       username: 'leyyo',
@@ -174,23 +177,33 @@ describe('config', () => {
   });
 
   test('[mqtt-t157] MQTTJS_SOCKS_PROXY, the variable of MQTT.js, is the alias of MQTT_JS_SOCKS_PROXY', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
-    vi.stubEnv('MQTTJS_SOCKS_PROXY', 'socks5://proxy:1080');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [
+        testTool.source({
+          MQTT_JS_URL: 'mqtt://localhost:1883',
+          MQTTJS_SOCKS_PROXY: 'socks5://proxy:1080',
+        }),
+      ],
+    });
     assert.equal(main.$leyyo.options().socksProxy, 'socks5://proxy:1080');
   });
 
   test('[mqtt-t158] the token, the config class and an arrow returning it read the same section', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
-    vi.stubEnv('MQTT_JS_A_URL', 'mqtt://localhost:1884');
-    vi.stubEnv('MQTT_JS_B_URL', 'mqtt://localhost:1885');
     const main = MqttJs.create().configure(MqttJsConfig).attach();
     const a = MqttJs.create('a')
       .configure(() => MqttJsConfig)
       .attach();
     const b = MqttJs.create('b').configure(MQTT_JS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [
+        testTool.source({
+          MQTT_JS_URL: 'mqtt://localhost:1883',
+          MQTT_JS_A_URL: 'mqtt://localhost:1884',
+          MQTT_JS_B_URL: 'mqtt://localhost:1885',
+        }),
+      ],
+    });
     testMatch.same(
       [main, a, b].map((m) => m.$leyyo.options().url),
       ['mqtt://localhost:1883', 'mqtt://localhost:1884', 'mqtt://localhost:1885'],
@@ -198,31 +211,36 @@ describe('config', () => {
   });
 
   test('[mqtt-t159] a topic prefix of the config that is not kebab-case is a developer error', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
-    vi.stubEnv('MQTT_JS_PREFIX', 'a/b');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [testTool.source({ MQTT_JS_URL: 'mqtt://localhost:1883', MQTT_JS_PREFIX: 'a/b' })],
+    });
     assert.equal(
       mqttTesting.codeOf(() => main.$leyyo.options()),
       'leyyo.mqtt.invalid-prefix',
     );
   });
 
-  test('[mqtt-t160] the url is a secret: it may hold a password, so it leaves the environment after the load', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtts://leyyo:secret@devices:8883');
+  test('[mqtt-t160] the url is a secret: it may hold a password, so it is cleared from its source after the load', () => {
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    const source = testTool.source({ MQTT_JS_URL: 'mqtts://leyyo:secret@devices:8883' });
+    config.load({ sources: [source] });
     assert.equal(main.$leyyo.options().url, 'mqtts://leyyo:secret@devices:8883');
-    assert.equal(process.env['MQTT_JS_URL'], undefined);
+    testMatch.same(source.cleared, ['MQTT_JS_URL']);
   });
 
   test('[mqtt-t161] MQTT_JS_IS_BAGGAGE_TRUSTED turns the received baggage on; unset by default', () => {
-    vi.stubEnv('MQTT_JS_URL', 'mqtt://localhost:1883');
-    vi.stubEnv('MQTT_JS_TRUSTED_URL', 'mqtt://localhost:1886');
-    vi.stubEnv('MQTT_JS_TRUSTED_IS_BAGGAGE_TRUSTED', 'true');
     const main = MqttJs.create().configure(MQTT_JS_CONFIG).attach();
     const trusted = MqttJs.create('trusted').configure(MQTT_JS_CONFIG).attach();
-    config.load({ sources: [envSource()] });
+    config.load({
+      sources: [
+        testTool.source({
+          MQTT_JS_URL: 'mqtt://localhost:1883',
+          MQTT_JS_TRUSTED_URL: 'mqtt://localhost:1886',
+          MQTT_JS_TRUSTED_IS_BAGGAGE_TRUSTED: 'true',
+        }),
+      ],
+    });
     assert.equal(main.$leyyo.options().isBaggageTrusted, undefined);
     assert.equal(trusted.$leyyo.options().isBaggageTrusted, true);
   });
