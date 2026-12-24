@@ -14,6 +14,7 @@ import { Aedes, type AedesOptions } from 'aedes';
 import { createWebSocketStream, WebSocketServer } from 'ws';
 import type { AedesCluster, AedesClusterParts } from './aedes-cluster.ts';
 import { ConnackHold } from './connack-hold.ts';
+import { DuplicateWindow } from './duplicate-window.ts';
 import { PacketLimitStream } from './packet-limit.ts';
 import { Qos2Repair } from './qos2-repair.ts';
 
@@ -251,7 +252,9 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
         maxPacketBytes: this.maxPacketBytes,
       });
     });
-    ConnackHold.watch(this.native.handle(guarded), socket);
+    const client = this.native.handle(guarded);
+    DuplicateWindow.watch(client);
+    ConnackHold.watch(client, socket);
   }
 
   /** The address once it listens. */

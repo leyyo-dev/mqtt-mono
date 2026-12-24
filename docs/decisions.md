@@ -632,3 +632,49 @@ The agent's own decisions. `@leyyo/core` 2.0.271 keeps no endpoint while no hook
    (mqtt-t374). The map is not cleared at a close.
 4. **Not read:** a connection never attached to the pool, and the embedded broker
    (`MqttBrokerHost`), which reports no endpoint.
+
+## 2026-12-24: the clustered broker on Redis Sentinel, and two losses it brought to light (mqtt-324)
+
+Every point is decided by proposal (2026-12-24), none by the user yet. It replaces point 3 of
+"no durable store of Leyyo's, not ready without Redis, Sentinel refused": Sentinel was refused
+until it had been run, and it has been run now on `ly-redis-sentinel` of leyyo/docker-compose
+(a primary, a replica, three sentinels).
+
+1. **Sentinel is allowed; a Redis Cluster and a proxy stay refused**, for their reasons of
+   2026-12-23. What is still refused is a Sentinel setup the broker cannot run on
+   (`leyyo.mqtt.aedes-redis.sentinel-options`): no addresses, no name (ioredis throws a native
+   error for both, which came out as a 503), or the role of a replica.
+2. **`failoverDetector` is always on for the three connections.** Measured: after
+   `SENTINEL FAILOVER` the old primary stayed a writable primary for 11 seconds, and ioredis
+   without the detector stays on it until the sentinels cut its clients. Without it mqtt-t375
+   fails. `sentinelCommandTimeout` takes the command timeout when it is not set: ioredis has
+   none, and a sentinel that accepts and never answers held a connect for good (tried with a
+   socket that answers nothing: connected after 0.5 s with the timeout, never without).
+3. **One link means one server (`RedisLink`).** Each connection finds the primary on its own, so
+   they can end up on two servers that both call themselves the primary. The run ids of
+   `INFO server` are compared before the link is up; when they differ all three connect again.
+   The addresses were the other way: a name that resolves to two addresses would look like two
+   servers for good. Not asked without Sentinel.
+4. **A failover loses acknowledged writes, and the README says how many.** Redis replicates
+   asynchronously. Three runs each: ordered, up to a second of messages (also QoS 2 for a session
+   that is away); killed and frozen, no acknowledged QoS 2 message. `WAIT` was weighed and not
+   built: a round trip to a replica per write, and no guarantee. `min-replicas-to-write` is a
+   setting of the servers; measured, it saved the QoS 2 messages of an ordered failover at the
+   cost of 11 seconds of refused publishers with one replica.
+5. **A SUBSCRIBE with several filters of a persistent session was never answered
+   (`SubscriptionGuard`, mqtt-t377).** Found on a single Redis too. Aedes asks the persistence once per
+   filter, each time with all filters; the persistence keeps one waiter per client and first
+   filter, so the second ask replaced the waiter of the first, which never ended. Asks with the
+   same list are one now, the changes of a client run one after the other, and a change on its way
+   ends with the link (it waited without a limit for a message a lost Redis never gave back).
+6. **A connected subscriber lost QoS 1 and 2 messages with nothing failing (`DuplicateWindow` of
+   `@leyyo/mqtt-aedes`, mqtt-t378).** Found by the same measurement, without any failover: 0 to 22
+   of about 170 messages. Aedes drops what is not above the highest number it delivered to a
+   client, and the numbers of several publishers do not arrive in order when each waits for its
+   writes to the store. Each client has a window of its last 64 messages instead; four runs after
+   it lost none. The other way, one publish at a time per pod, would cost the throughput.
+7. **A connection left without an error is told too.** A failover closes the connections cleanly,
+   so "lost, reconnecting" (logged at an `error`) was silent; it is logged at `reconnecting` as
+   well.
+8. **Not run:** more than one replica, sentinels on machines of their own, a partition that leaves
+   some pods on the old primary, TLS to the sentinels.

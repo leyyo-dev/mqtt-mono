@@ -295,11 +295,12 @@ to one of them is made in all four:
   drivers run it against a real server on MQTT 5 when their own keys are set (`dsr.7.1`) and skip
   it otherwise. Their values are in the "Env" blocks of the leyyo catalog
   (`test-containers/README.md` of leyyo/docker-compose):
-  | Keys                                                                     | Local container |
-  | ------------------------------------------------------------------------ | --------------- |
-  | `MQTT_JS_URL`, `MQTT_JS_USERNAME`, `MQTT_JS_PASSWORD`                    | `ly-mosquitto`  |
-  | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD` | `ly-mosquitto`  |
-  | `CACHE_IOREDIS_URL` (`@leyyo/mqtt-aedes-redis`: two pods on one Redis)   | `ly-redis`      |
+  | Keys                                                                                                                                         | Local container     |
+  | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+  | `MQTT_JS_URL`, `MQTT_JS_USERNAME`, `MQTT_JS_PASSWORD`                                                                                        | `ly-mosquitto`      |
+  | `MQTT_AWS_ENDPOINT`, `_PORT`, `_AUTH` (`none`), `_USERNAME`, `_PASSWORD`                                                                     | `ly-mosquitto`      |
+  | `CACHE_IOREDIS_URL` (`@leyyo/mqtt-aedes-redis`: two pods on one Redis)                                                                       | `ly-redis`          |
+  | `CACHE_IOREDIS_SENTINEL_URL`, `CACHE_IOREDIS_SENTINELS`, `CACHE_IOREDIS_SENTINEL_NAME` (the same package over a failover; one run at a time) | `ly-redis-sentinel` |
 - The topics of a run start with a prefix of its own, so a shared server is fine.
 - A test of the broker waits on what the broker tells, never on a fixed time and never on the
   answer to another packet (the agent's decision, mqtt-358, 2026-12-23; `docs/decisions.md`):

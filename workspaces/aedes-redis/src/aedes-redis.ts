@@ -1,11 +1,12 @@
 import { cache } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
-import type { Redis } from '@leyyo/cache-ioredis/sdk';
+import type { Redis, RedisOptions } from '@leyyo/cache-ioredis/sdk';
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
 import { type MqttBrokerHealth, MqttUnavailableError } from '@leyyo/mqtt';
 import type { AedesCluster, AedesClusterParts } from '@leyyo/mqtt-aedes';
 import { ChannelPrefix } from './channel-prefix.ts';
 import { RedisLink } from './redis-link.ts';
+import { SubscriptionGuard } from './subscription-guard.ts';
 
 /** The options of `AedesRedis.create(...)`. */
 export interface AedesRedisOptions {
@@ -44,7 +45,9 @@ const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
  * other pods over Redis pub/sub. The Redis is the one of an attached `CacheIoredis`: its URL, TLS,
  * password and transport policy, with three connections of the broker's own made from it (the
  * store, the publishes and the subscriptions; a subscribing connection takes no other command).
- * One server; a Redis Cluster, a proxy and Sentinel are refused. The broker's health check asks
+ * One server, or a primary with Redis Sentinel (`sentinels` and `name` in `.native(...)` of the
+ * cache connection), whose failover the three connections follow together; a Redis Cluster and a
+ * proxy are refused. The broker's health check asks
  * the three connections (`check` of what `open` gives) and is critical: a pod whose broker lost
  * Redis refuses its publishers, so it is not ready (`DOWN`) and takes no traffic until Redis is
  * back; it is not restarted (decided by the user, 2026-12-23).
@@ -106,7 +109,8 @@ export class AedesRedis implements AedesCluster {
    * it and builds the persistence and the message queue on them.
    * @throws {DeveloperError} `leyyo.cache.unknown-connection` (of `@leyyo/cache`) when no cache
    * connection has the name, `leyyo.mqtt.aedes-redis.not-ioredis` when it is not a `CacheIoredis`,
-   * `leyyo.mqtt.aedes-redis.topology` for a Redis Cluster, a proxy or Sentinel.
+   * `leyyo.mqtt.aedes-redis.topology` for a Redis Cluster or a proxy,
+   * `leyyo.mqtt.aedes-redis.sentinel-options` for a Sentinel setup the broker cannot run on.
    * @throws {MqttUnavailableError} When the Redis cannot be reached, by the cache connection or by
    * the broker's own; a Leyyo error of the cache connection (its config) stays as it is.
    */
@@ -136,7 +140,9 @@ export class AedesRedis implements AedesCluster {
     // the time a (P)SUBSCRIBE fails, so the command must still reach Redis when it is back
     // (mqtt-t327); a queued command ends for its caller at the command timeout of the cache
     // connection.
+    const sentinel = this._sentinelOptions(root);
     const strict = {
+      ...sentinel,
       lazyConnect: true,
       enableOfflineQueue: false,
       autoResendUnfulfilledCommands: false,
@@ -144,7 +150,7 @@ export class AedesRedis implements AedesCluster {
     const clients = {
       store: root.duplicate({ ...strict, keyPrefix: prefix }),
       publish: root.duplicate(strict),
-      subscribe: root.duplicate({ lazyConnect: true, enableOfflineQueue: true }),
+      subscribe: root.duplicate({ ...sentinel, lazyConnect: true, enableOfflineQueue: true }),
     };
     const all = Object.entries(clients);
     all.forEach(([role, client]) => {
@@ -160,7 +166,15 @@ export class AedesRedis implements AedesCluster {
       throw MqttUnavailableError.from(failed.reason, unavailable);
     }
     // The three as one link: the pod takes messages only while all of them are back (mqtt-358).
-    const link = new RedisLink(clients, { connection: connection.name, driver: 'aedes-redis' });
+    const params = { connection: connection.name, driver: 'aedes-redis' };
+    const link = new RedisLink(clients, params, { isFailingOver: sentinel !== undefined });
+    // A pod that starts in the middle of a failover may have opened them on two servers.
+    if (sentinel !== undefined && !(await link.isOneServer())) {
+      all.forEach(([, client]) => {
+        client.disconnect();
+      });
+      throw new MqttUnavailableError(unavailable);
+    }
     const ttl = this._packetTtlSeconds;
     const persistence = persistenceOf({
       conn: clients.store,
@@ -169,6 +183,7 @@ export class AedesRedis implements AedesCluster {
         : { maxSessionDelivery: this._maxSessionDelivery }),
       ...(ttl === undefined ? {} : { packetTTL: () => ttl }),
     });
+    new SubscriptionGuard(link, params).protect(persistence);
     const mq = emitterOf({
       pubConn: new ChannelPrefix(clients.publish, prefix).asRedis(),
       subConn: new ChannelPrefix(clients.subscribe, prefix).asRedis(),
@@ -226,7 +241,8 @@ export class AedesRedis implements AedesCluster {
 
   /**
    * The attached cache connection of the name.
-   * @throws {DeveloperError} `leyyo.mqtt.aedes-redis.not-ioredis`, `leyyo.mqtt.aedes-redis.topology`.
+   * @throws {DeveloperError} `leyyo.mqtt.aedes-redis.not-ioredis`,
+   * `leyyo.mqtt.aedes-redis.topology`, `leyyo.mqtt.aedes-redis.sentinel-options`.
    */
   private _connection(): CacheIoredis {
     const connection = cache.get(this._cache);
@@ -250,33 +266,77 @@ export class AedesRedis implements AedesCluster {
           cache: this._cache,
           topology: connection.topology,
           hint: 'A proxy such as Twemproxy has no pub/sub, which carries the messages between the pods. On a Redis Cluster the persistence looks for the retained messages of a filter with a wildcard by scanning every node itself, and the prefix of the keys does not reach that scan: a new subscriber of such a filter would get no retained message (tried on six nodes, 2026-12-23).',
-          fix: 'Point the broker at a single Redis: a CacheIoredis set up without .cluster() and .proxy().',
+          fix: 'Point the broker at a single Redis or a primary with Redis Sentinel: a CacheIoredis set up without .cluster() and .proxy().',
         },
       );
     }
-    // Sentinel is `standalone` for the cache connection: ioredis takes it from `sentinels` of
-    // `.native(...)`, and `duplicate()` would hand it to the three connections.
-    const sentinels = (connection.$leyyo.library as { sentinels?: unknown } | undefined)?.sentinels;
-    if (sentinels !== undefined && sentinels !== null) {
-      throw new DeveloperError(
-        'leyyo.mqtt.aedes-redis.topology',
-        `The clustered MQTT broker cannot run on the cache connection "${this._cache}": it is set up for Redis Sentinel`,
-        {
-          cache: this._cache,
-          topology: 'sentinel',
-          hint: 'The broker was never run on Sentinel: what its three connections, their subscriptions and the QoS 2 messages in flight do during a failover is not known, and a replica promoted behind the acknowledged writes loses sessions and queued messages. It is refused until it has been run (decided 2026-12-23).',
-          fix: 'Point the broker at a single Redis: a CacheIoredis without sentinels in .native(...). For a Redis that fails over, use one address that follows the primary (a managed Redis with a primary endpoint, a Service in front of the primary), or a broker of its own (Mosquitto, EMQX, HiveMQ) with @leyyo/mqtt-js as its client.',
-        },
-      );
-    }
+    this._checkSentinel(connection);
     return connection;
+  }
+
+  /**
+   * Sentinel is `standalone` for the cache connection: ioredis takes it from `sentinels` of
+   * `.native(...)`. Without an address or the name of the primary ioredis throws an error of its
+   * own, which would look like a Redis that is away; a connection to a replica cannot write.
+   * @throws {DeveloperError} `leyyo.mqtt.aedes-redis.sentinel-options`.
+   */
+  private _checkSentinel(connection: CacheIoredis): void {
+    const library = connection.$leyyo.library as Partial<RedisOptions> | undefined;
+    const sentinels = library?.sentinels;
+    if (!Array.isArray(sentinels)) {
+      return;
+    }
+    const role = library?.role ?? 'master';
+    const option =
+      sentinels.length === 0
+        ? 'sentinels'
+        : (library?.name ?? '') === ''
+          ? 'name'
+          : role === 'master'
+            ? undefined
+            : 'role';
+    if (option === undefined) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.mqtt.aedes-redis.sentinel-options',
+      `The clustered MQTT broker cannot run on the cache connection "${this._cache}": the option ${option} of its Redis Sentinel setup is missing or wrong`,
+      {
+        cache: this._cache,
+        option,
+        hint: 'ioredis finds the primary by asking the sentinels for its name, and the broker writes its sessions, retained and queued messages, so it needs the primary and never a replica.',
+        fix: "Give the cache connection the addresses of the sentinels and the name of the primary: .native({ sentinels: [{ host, port }], name: 'mymaster' }), without role.",
+      },
+    );
+  }
+
+  /**
+   * What the three connections need to follow a failover; `undefined` without Sentinel.
+   * - `failoverDetector`: a failover ordered by hand (`SENTINEL FAILOVER`) leaves the old primary
+   *   alive, and it takes writes for about ten more seconds before the sentinels make it a
+   *   replica and drop them. The connections leave it when the sentinels tell the switch.
+   * - `sentinelCommandTimeout`: ioredis has none, so a sentinel that takes the connection and
+   *   never answers (frozen with the primary on the same machine) would hold the reconnect for
+   *   good; with one the next sentinel is asked.
+   */
+  private _sentinelOptions(root: Redis): Partial<RedisOptions> | undefined {
+    const { sentinels, sentinelCommandTimeout, commandTimeout } = root.options;
+    // `null` without Sentinel, which the types of ioredis leave out.
+    if (!Array.isArray(sentinels)) {
+      return undefined;
+    }
+    const timeout = sentinelCommandTimeout ?? commandTimeout;
+    return {
+      failoverDetector: true,
+      ...(timeout === undefined ? {} : { sentinelCommandTimeout: timeout }),
+    };
   }
 
   /** Tells the loss and the return of a connection once each; ioredis reconnects on its own. */
   private _watch(role: string, client: Redis): void {
     let isLost = false;
     let hasBeenReady = false;
-    client.on('error', (e: unknown) => {
+    const lost = (e?: unknown): void => {
       if (hasBeenReady && client.status !== 'ready' && !isLost) {
         isLost = true;
         log.warn(
@@ -285,6 +345,11 @@ export class AedesRedis implements AedesCluster {
           { role },
         );
       }
+    };
+    client.on('error', lost);
+    // A connection left because of a failover, or closed by the server, ends without an error.
+    client.on('reconnecting', () => {
+      lost();
     });
     client.on('ready', () => {
       hasBeenReady = true;

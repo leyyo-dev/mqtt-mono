@@ -5,7 +5,7 @@ import { strict as assert } from 'node:assert';
 import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
-import type { Redis } from '@leyyo/cache-ioredis/sdk';
+import { Redis } from '@leyyo/cache-ioredis/sdk';
 import { DeveloperError, logger, provider, ServiceUnavailableError, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { MqttBrokerHost, MqttUnavailableError } from '@leyyo/mqtt';
@@ -17,7 +17,15 @@ import { vitestKit } from '@leyyo/test/vitest';
 // The tests with two pods run when CACHE_IOREDIS_URL is set (`ly-redis` of the leyyo catalog:
 // `test-containers/README.md` of leyyo/docker-compose); skipped otherwise. Every test has a cache
 // prefix of its own, so a shared server is fine; its keys are removed at the end.
-const url = testTool.envOf('CACHE_IOREDIS')['url'];
+const {
+  url,
+  // The tests of a failover run when CACHE_IOREDIS_SENTINELS is set (`ly-redis-sentinel` of the
+  // same catalog, with CACHE_IOREDIS_SENTINEL_URL and CACHE_IOREDIS_SENTINEL_NAME); skipped
+  // otherwise. They fail its primary over, so nothing else may use it meanwhile.
+  sentinelUrl,
+  sentinels,
+  sentinelName = 'mymaster',
+} = testTool.envOf('CACHE_IOREDIS');
 
 /** A port nothing listens on. */
 const NOWHERE = 'redis://127.0.0.1:1';
@@ -319,13 +327,174 @@ class Outage {
   }
 }
 
-/** Matches the refusal of Sentinel for a cache connection of the name. */
-function refusedOf(name: string): (e: unknown) => boolean {
-  return (e) =>
-    e instanceof DeveloperError &&
-    e.code === 'leyyo.mqtt.aedes-redis.topology' &&
-    e.params['topology'] === 'sentinel' &&
-    e.params['cache'] === name;
+/** The connections a broker makes from its cache connection: store, publish and subscribe per pod. */
+function duplicatesOf(connection: CacheIoredis): Redis[] {
+  const made: Redis[] = [];
+  const root = redisOf(connection);
+  const duplicate = root.duplicate.bind(root);
+  vi.spyOn(root, 'duplicate').mockImplementation((override?: object) => {
+    const copy = duplicate(override);
+    made.push(copy);
+    return copy;
+  });
+  return made;
+}
+
+/** A Redis server or a sentinel of the catalog's Sentinel set. */
+interface Address {
+  readonly host: string;
+  readonly port: number;
+}
+
+/**
+ * The Sentinel set of the catalog: a primary, a replica and three sentinels, whose primary the
+ * tests fail over by an order (`order`), by ending it (`end`) or by freezing it (`freeze`: it
+ * keeps its connections and answers nobody, like a machine that hangs).
+ */
+class Sentinels {
+  private readonly _auth = new URL(sentinelUrl ?? NOWHERE);
+  readonly addresses: readonly Address[] = (sentinels ?? '').split(',').map((s) => {
+    const [host = '', port] = s.split(':');
+    return { host, port: Number(port) };
+  });
+
+  /** The cache connection `store` of a test, through the sentinels; the set is whole by then. */
+  async store(): Promise<CacheIoredis> {
+    await this.whole();
+    run += 1;
+    const connection = CacheIoredis.create('store')
+      .configure({
+        url: sentinelUrl ?? '',
+        prefix: `mqtt-t-${String(process.pid)}-${String(run)}`,
+        commandTimeoutMs: COMMAND_TIMEOUT_MS,
+      })
+      .native({
+        sentinels: [...this.addresses],
+        name: sentinelName,
+        sentinelPassword: this._password,
+        // The cache connection does not set it itself: idle, it would stay on a frozen primary.
+        failoverDetector: true,
+      })
+      .attach();
+    onTestFinished(async () => {
+      if (connection.isConnected) {
+        await connection.deleteByPrefix('pods');
+      }
+      await connection.close();
+    });
+    await connection.connect();
+    return connection;
+  }
+
+  /** The primary, as the first sentinel names it. */
+  async primary(): Promise<Address> {
+    const [first] = this.addresses;
+    assert.ok(first !== undefined);
+    const [host, port] = (await this._ask(first, [
+      'sentinel',
+      'get-master-addr-by-name',
+      sentinelName,
+    ])) as string[];
+    return { host: host ?? '', port: Number(port) };
+  }
+
+  /** Until all sentinels name one primary, agree, and its replica follows it. */
+  async whole(): Promise<void> {
+    await vi.waitFor(
+      async () => {
+        const at = await this.primary();
+        for (const sentinel of this.addresses) {
+          const told = await this._ask(sentinel, [
+            'sentinel',
+            'get-master-addr-by-name',
+            sentinelName,
+          ]);
+          testMatch.same(told, [at.host, String(at.port)]);
+          const [replica] = (await this._ask(sentinel, [
+            'sentinel',
+            'replicas',
+            sentinelName,
+          ])) as string[][];
+          assert.equal(replica?.[replica.indexOf('flags') + 1], 'slave');
+          assert.match(
+            String(await this._ask(sentinel, ['sentinel', 'ckquorum', sentinelName])),
+            /^OK/,
+          );
+        }
+        const info = String(await this._ask(at, ['info', 'replication'], true));
+        assert.match(info, /^role:master/m);
+        assert.match(info, /state=online/);
+      },
+      { timeout: 30_000, interval: 200 },
+    );
+  }
+
+  /** What a server says of itself: `master` or `slave`. */
+  async roleOf(at: Address): Promise<string | undefined> {
+    return /^role:(\w+)/m.exec(String(await this._ask(at, ['info', 'replication'], true)))?.[1];
+  }
+
+  /** `SENTINEL FAILOVER`: the old primary stays alive. */
+  async order(): Promise<void> {
+    const [first] = this.addresses;
+    assert.ok(first !== undefined);
+    await this._ask(first, ['sentinel', 'failover', sentinelName]);
+  }
+
+  /** Ends the process of the primary without a word to its replica; the container starts it again. */
+  async end(): Promise<void> {
+    const at = await this.primary();
+    // The server closes the connection instead of an answer.
+    await this._ask(at, ['shutdown', 'nosave', 'now', 'force'], true).catch(() => undefined);
+  }
+
+  /** The primary answers no client for 8 seconds, the sentinels included. */
+  async freeze(): Promise<void> {
+    await this._ask(await this.primary(), ['client', 'pause', '8000', 'all'], true);
+  }
+
+  private get _password(): string {
+    return decodeURIComponent(this._auth.password);
+  }
+
+  /** One command on a connection of its own. */
+  private async _ask(
+    at: Address,
+    [name = '', ...args]: readonly string[],
+    isServer = false,
+  ): Promise<unknown> {
+    const one = new Redis({
+      ...at,
+      ...(isServer ? { username: decodeURIComponent(this._auth.username) } : {}),
+      password: this._password,
+      lazyConnect: true,
+      enableReadyCheck: false,
+      disableClientInfo: true,
+      protocol: 2,
+      commandTimeout: 1000,
+      retryStrategy: () => null,
+    });
+    one.on('error', () => undefined);
+    try {
+      await one.connect();
+      return await one.call(name, ...args);
+    } finally {
+      one.disconnect();
+    }
+  }
+}
+
+/** Until the pods told that often that their three connections are one link again. */
+async function linked(
+  lines: readonly { readonly message: string }[],
+  count: number,
+): Promise<void> {
+  await vi.waitFor(
+    () => {
+      assert.ok(lines.filter((l) => l.message === LINKED).length >= count);
+    },
+    { timeout: 30_000 },
+  );
 }
 
 /** The texts a client got, in order. */
@@ -414,44 +583,41 @@ describe('the options and the connection of a clustered broker', () => {
     await host.stop();
   });
 
-  test('[mqtt-t368] a cache connection set up for Redis Sentinel is refused by name when the broker starts, before any connection opens, and leaves no listening port', async () => {
+  test('[mqtt-t368] a cache connection set up for Redis Sentinel without addresses, without the name of the primary or for a replica is refused by the option before a connection opens; sentinels that do not answer fail the start with a 503', async () => {
     const sentinels = [{ host: '127.0.0.1', port: 1 }];
-    CacheIoredis.create('guarded')
-      .configure({ url: NOWHERE, prefix: 't' })
-      .native({ sentinels, name: 'mymaster' })
-      .attach();
-    const refused = (e: unknown): boolean => {
-      assert.ok(e instanceof DeveloperError);
-      assert.equal(e.code, 'leyyo.mqtt.aedes-redis.topology');
-      assert.equal(e.params['topology'], 'sentinel');
-      assert.equal(e.params['cache'], 'guarded');
-      assert.match(e.message, /Redis Sentinel/);
-      assert.match(String(e.params['hint']), /never run on Sentinel/);
-      assert.match(String(e.params['fix']), /without sentinels/);
-      return true;
-    };
-    await assert.rejects(AedesRedis.create({ cache: 'guarded' }).open(), refused);
-    assert.equal(cache.get('guarded').isConnected, false);
-    const broker = AedesProvider.create()
-      .cluster(AedesRedis.create({ cache: 'guarded' }))
-      .broker({ port: 0 })
-      .attach();
-    onTestFinished(() => broker.close());
-    await assert.rejects(broker.listen(), refused);
-    assert.equal(broker.address, undefined);
-    // An empty list is Sentinel for ioredis too; other options of the library pass.
-    CacheIoredis.create('empty')
-      .configure({ url: NOWHERE, prefix: 't' })
-      .native({ sentinels: [] })
-      .attach();
-    await assert.rejects(AedesRedis.create({ cache: 'empty' }).open(), refusedOf('empty'));
-    const plain = CacheIoredis.create('plain')
+    const wrong = [
+      ['sentinels', { sentinels: [], name: 'mymaster' }],
+      ['name', { sentinels }],
+      ['role', { sentinels, name: 'mymaster', role: 'slave' }],
+    ] as const;
+    for (const [option, library] of wrong) {
+      CacheIoredis.create(`no-${option}`)
+        .configure({ url: NOWHERE, prefix: 't' })
+        .native({ ...library, sentinels: [...library.sentinels] })
+        .attach();
+      const broker = AedesProvider.create(`no-${option}`)
+        .cluster(AedesRedis.create({ cache: `no-${option}` }))
+        .broker({ port: 0 })
+        .attach();
+      provider.$testClear('mqtt-broker');
+      onTestFinished(() => broker.close());
+      await assert.rejects(broker.listen(), (e: unknown) => {
+        assert.ok(e instanceof DeveloperError);
+        assert.equal(e.code, 'leyyo.mqtt.aedes-redis.sentinel-options');
+        assert.equal(e.params['option'], option);
+        assert.equal(e.params['cache'], `no-${option}`);
+        return true;
+      });
+      assert.equal(broker.address, undefined);
+      assert.equal(cache.get(`no-${option}`).isConnected, false);
+    }
+    const away = CacheIoredis.create('away')
       .configure({ url: NOWHERE, prefix: 't', commandTimeoutMs: 500 })
-      .native({ connectionName: 'broker' })
+      .native({ sentinels, name: 'mymaster', sentinelRetryStrategy: () => null })
       .attach();
-    onTestFinished(() => plain.close());
+    onTestFinished(() => away.close());
     await assert.rejects(
-      AedesRedis.create({ cache: 'plain' }).open(),
+      AedesRedis.create({ cache: 'away' }).open(),
       (e: unknown) => e instanceof MqttUnavailableError,
     );
   });
@@ -665,6 +831,44 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     assert.ok(Date.now() - started < 4000);
     assert.equal(a.address, undefined);
   }, 30_000);
+
+  test('[mqtt-t377] a persistent session that subscribes to several filters in one packet gets its SUBACK and all of them; a subscribe whose change is lost on its way through Redis ends when a connection is lost, and the client is closed', async () => {
+    const connection = await store();
+    const made = duplicatesOf(connection);
+    const [a, b] = [await pod('a'), await pod('b')];
+    const device = await settled(a, { clientId: 'device-5', clean: false });
+    const granted = await device.client.subscribeAsync({
+      'one/#': { qos: 1 },
+      'two/#': { qos: 2 },
+      'three/#': { qos: 0 },
+    });
+    testMatch.same(
+      granted.map((g) => g.qos),
+      [1, 2, 0],
+    );
+    await device.client.unsubscribeAsync(['one/#', 'three/#']);
+    const writer = await client(b, { clientId: 'writer' });
+    await writer.client.publishAsync('one/1', 'no', { qos: 1 });
+    await writer.client.publishAsync('two/1', 'yes', { qos: 2 });
+    await received(device, 1);
+    testMatch.same(texts(device), ['yes']);
+    // Redis takes the change and the pod never gets it back, as when the server dies right then.
+    const [, publishing, subscribing] = made;
+    assert.ok(publishing !== undefined && subscribing !== undefined);
+    const swallowed = new Promise<void>((resolve) => {
+      vi.spyOn(publishing, 'publish').mockImplementationOnce(() => {
+        resolve();
+        return Promise.resolve(1);
+      });
+    });
+    const gone = closed(device);
+    const asked = device.client.subscribeAsync('four/#', { qos: 1 }).catch(() => 'closed');
+    await swallowed;
+    subscribing.disconnect(true);
+    await gone;
+    device.client.end(true);
+    assert.equal(await Promise.race([asked, gone.then(() => 'closed')]), 'closed');
+  });
 });
 
 describe.skipIf(url === undefined)('a clustered broker while Redis is away', () => {
@@ -883,3 +1087,150 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     );
   }, 30_000);
 });
+
+describe.skipIf(sentinels === undefined || sentinelUrl === undefined)(
+  'a clustered broker on Redis Sentinel',
+  () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/mqtt-aedes-redis',
+      target: 'Redis 8 with Sentinel (redis:8)',
+      kind: 'container',
+    });
+
+    test('[mqtt-t375] over a failover ordered by hand every connection of the pods moves to the new primary, and retained messages, sessions, queued QoS 1 and 2 messages, subscriptions and wills are there; a pod whose connections are on two servers takes messages only once they are on one', async () => {
+      const set = new Sentinels();
+      const connection = await set.store();
+      const made = duplicatesOf(connection);
+      const [a, b] = [await pod('a'), await pod('b')];
+      const reader = await settled(b, { clientId: 'reader' });
+      await reader.client.subscribeAsync({ 'line/#': { qos: 2 }, 'gone/#': { qos: 1 } });
+      const device = await settled(a, { clientId: 'device-6', clean: false });
+      await device.client.subscribeAsync('commands/#', { qos: 2 });
+      await device.client.endAsync();
+      const mortal = await settled(a, {
+        clientId: 'mortal',
+        will: { topic: 'gone/mortal', payload: Buffer.from('lost'), qos: 1, retain: false },
+      });
+      const writer = await settled(b, { clientId: 'writer' });
+      for (const [topic, text, qos, retain] of [
+        ['state/lamp', 'on', 1, true],
+        ['commands/1', 'c1', 1, false],
+        ['commands/2', 'c2', 2, false],
+      ] as const) {
+        const done = published(b, topic);
+        await writer.client.publishAsync(topic, text, { qos, retain });
+        await done;
+      }
+      // What the replica has not got yet at a failover is lost; here it has everything.
+      assert.equal(await redisOf(connection).wait(1, 5000), 1);
+      const old = await set.primary();
+      const lines = logger.$testCapture();
+      await set.order();
+      await linked(lines, 2);
+      // The old primary still takes writes; the pods left it when the sentinels told the switch.
+      assert.equal(await set.roleOf(old), 'master');
+      const now = await set.primary();
+      assert.notEqual(now.port, old.port);
+      assert.equal(made.length, 6);
+      testMatch.same(
+        made.map((m) => m.stream.remotePort),
+        made.map(() => now.port),
+      );
+      assert.equal((await a.checkHealth())?.status, 'UP');
+      const fresh = await client(a, { clientId: 'fresh' });
+      await fresh.client.subscribeAsync('state/#', { qos: 1 });
+      await received(fresh, 1);
+      testMatch.same(texts(fresh), ['on']);
+      const back = await client(b, { clientId: 'device-6', clean: false });
+      assert.equal(back.hasSession, true);
+      await received(back, 2);
+      testMatch.same(texts(back), ['c1', 'c2']);
+      const other = await settled(a, { clientId: 'other' });
+      await other.client.publishAsync('line/0', 'q0', { qos: 0 });
+      await other.client.publishAsync('line/1', 'q1', { qos: 1 });
+      await other.client.publishAsync('line/2', 'q2', { qos: 2 });
+      await received(reader, 3);
+      mortal.client.stream.destroy();
+      await received(reader, 4);
+      testMatch.same(texts(reader).sort(), ['lost', 'q0', 'q1', 'q2']);
+      // The subscribing connection of `a` comes back and answers as another server, once.
+      const subscribing = made[2];
+      assert.ok(subscribing !== undefined);
+      // ioredis asks `INFO` with a callback when it connects, the link asks `INFO server`.
+      const info = subscribing.info.bind(subscribing) as (...args: unknown[]) => Promise<string>;
+      const elsewhere = vi
+        .spyOn(subscribing, 'info')
+        .mockImplementation((...args: unknown[]) =>
+          args[0] === 'server' ? Promise.resolve('run_id:0ld') : info(...args),
+        );
+      const closes = made.slice(0, 2).map((m) => once(m, 'close'));
+      lines.length = 0;
+      subscribing.disconnect(true);
+      // All three connect again, and the pod takes nothing meanwhile.
+      await Promise.all(closes);
+      assert.equal((await a.checkHealth())?.status, 'DOWN');
+      assert.equal(lines.filter((l) => l.message === LINKED).length, 0);
+      elsewhere.mockRestore();
+      await linked(lines, 1);
+      assert.equal((await a.checkHealth())?.status, 'UP');
+    }, 90_000);
+
+    test.each(['end', 'freeze'] as const)(
+      '[mqtt-t376] when the primary is lost (%s) the pod is DOWN and closes who connects, a QoS 2 publish gets no PUBREC and is delivered once after the failover, and the session, its subscription and the retained message are there on the new primary',
+      async (loss) => {
+        const set = new Sentinels();
+        const connection = await set.store();
+        const a = await pod('a');
+        const local = await settled(a, { clientId: 'local' });
+        await local.client.subscribeAsync('line/#', { qos: 2 });
+        const device = await settled(a, { clientId: 'device-7', clean: false });
+        await device.client.subscribeAsync('commands/#', { qos: 1 });
+        await device.client.endAsync();
+        const two = await settled(a, { clientId: 'two', clean: false, reconnectPeriod: 200 });
+        const stored = published(a, 'state/lamp');
+        await two.client.publishAsync('state/lamp', 'on', { qos: 1, retain: true });
+        await stored;
+        assert.equal(await redisOf(connection).wait(1, 5000), 1);
+        const old = await set.primary();
+        const answers: string[] = [];
+        two.client.on('packetreceive', (packet) => answers.push(packet.cmd));
+        const lines = logger.$testCapture();
+        assert.equal((await a.checkHealth())?.status, 'UP');
+        await set[loss]();
+        await vi.waitFor(
+          async () => {
+            assert.equal((await a.checkHealth())?.status, 'DOWN');
+          },
+          { timeout: 5000 },
+        );
+        const gone = closed(two);
+        const sent = two.client.publishAsync('line/2', 'q2', { qos: 2 });
+        assert.equal(await attempt(a, { clientId: 'fresh' }), 'closed');
+        await gone;
+        testMatch.same(answers, []);
+        await linked(lines, 1);
+        assert.notEqual((await set.primary()).port, old.port);
+        assert.equal((await a.checkHealth())?.status, 'UP');
+        // MQTT.js connects again and sends the message of its session again.
+        await sent;
+        await received(local, 1);
+        testMatch.same(
+          local.got.map((g) => [g.topic, g.text, g.qos]),
+          [['line/2', 'q2', 2]],
+        );
+        const queued = published(a, 'commands/1');
+        await two.client.publishAsync('commands/1', 'reboot', { qos: 1 });
+        await queued;
+        const back = await client(a, { clientId: 'device-7', clean: false });
+        assert.equal(back.hasSession, true);
+        await received(back, 1);
+        testMatch.same(texts(back), ['reboot']);
+        const late = await client(a, { clientId: 'late' });
+        await late.client.subscribeAsync('state/#', { qos: 1 });
+        await received(late, 1);
+        testMatch.same(texts(late), ['on']);
+      },
+      90_000,
+    );
+  },
+);

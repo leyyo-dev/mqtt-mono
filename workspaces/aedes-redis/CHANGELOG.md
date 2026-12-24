@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.7 (2026-12-24)
+
+the clustered embedded broker runs on Redis Sentinel; a SUBSCRIBE of several filters is answered and a connected subscriber loses no QoS 1/2 message that came out of order (mqtt-324)
+
 ## 2.0.6 (2026-12-23)
 
 decided items: a clustered broker without Redis is not ready, Sentinel refused; number fields of a secret as text, read limits of the cloud stores; schema registry second round (mqtt-324, app-275, broker-11)

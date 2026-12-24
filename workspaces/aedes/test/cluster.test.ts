@@ -248,4 +248,48 @@ describe('a clustered Aedes broker', () => {
     assert.equal(socket.destroyed, false);
     assert.equal(broker.native.connectedClients, 1);
   });
+
+  test('[mqtt-t378] a message that another one overtook between its number and its delivery reaches a connected subscriber, and the copies of one message for overlapping filters do not', async () => {
+    const cluster = new MemoryCluster();
+    const broker = AedesProvider.create().cluster(cluster).broker({ port: 0 }).attach();
+    onTestFinished(() => broker.close());
+    const { port } = await broker.listen();
+    const socket = connect(port, '127.0.0.1');
+    onTestFinished(() => {
+      socket.destroy();
+    });
+    let answer = '';
+    socket.on('data', (data: Buffer) => {
+      answer += data.toString('latin1');
+    });
+    socket.write(CONNECT);
+    await vi.waitFor(() => {
+      assert.equal(answer.length, 4);
+    });
+    socket.write(SUBSCRIBE);
+    await vi.waitFor(() => {
+      assert.equal(answer.length, 9);
+    });
+    const mq = cluster.last?.mq as { emit(packet: object, done: () => void): void };
+    const forward = (brokerId: string, brokerCounter: number, text: string): Promise<void> =>
+      new Promise((resolve) => {
+        const payload = Buffer.from(text);
+        mq.emit(
+          { cmd: 'publish', topic: 'state/a', payload, qos: 0, brokerId, brokerCounter },
+          resolve,
+        );
+      });
+    // The numbers of a pod come as its publishers finish, not in their order.
+    await forward('pod-1', 7, '<seven>');
+    await forward('pod-1', 5, '<five>');
+    await forward('pod-2', 5, '<other>');
+    // Handed over again, below and at the highest number.
+    await forward('pod-1', 5, '<five>');
+    await forward('pod-1', 7, '<seven>');
+    await forward('pod-1', 8, '<eight>');
+    await vi.waitFor(() => {
+      assert.match(answer, /<eight>/);
+    });
+    testMatch.same(answer.match(/<\w+>/g), ['<seven>', '<five>', '<other>', '<eight>']);
+  });
 });

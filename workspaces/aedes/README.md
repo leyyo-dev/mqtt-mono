@@ -103,5 +103,11 @@ AedesProvider.create()
   the stored copy is removed, or, when the store fails too, remembered by the pod (a warning, at
   most 10000 messages), so it is published then. A client that comes back on another pod after
   both failed is not covered (mqtt-t361, mqtt-t362).
+- A message that another one overtook reaches a connected subscriber. Aedes numbers the messages of
+  a broker and drops for each client what is not above the highest number it delivered, to send a
+  message once to a client whose filters overlap. With a store on a server, messages of several
+  publishers finish in another order than their numbers, and the later ones were dropped: a
+  connected subscriber lost QoS 1 and 2 messages in normal operation. The broker remembers the
+  last 64 messages of each client instead and drops only a real copy (mqtt-t378).
 - Aedes has no shared subscriptions (`$share/...` is a plain filter in MQTT 3.1.1), on one pod and
   on several.
