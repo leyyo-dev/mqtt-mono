@@ -182,7 +182,8 @@ CacheIoredis.create('mqtt')
   .attach();
 ```
 
-- An empty `sentinels`, a missing `name` or `role: 'slave'` is refused at the start
+- An empty `sentinels` or a missing `name` is refused by the cache connection when it is attached
+  (`leyyo.cache.ioredis.sentinel-options`), `role: 'slave'` by the broker at the start
   (`leyyo.mqtt.aedes-redis.sentinel-options`, mqtt-t368).
 - The three connections of the broker ask the sentinels for the primary and listen to them
   (`failoverDetector`). It matters for a failover ordered by hand: the old primary stays alive and

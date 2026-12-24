@@ -275,61 +275,37 @@ export class AedesRedis implements AedesCluster {
   }
 
   /**
-   * Sentinel is `standalone` for the cache connection: ioredis takes it from `sentinels` of
-   * `.native(...)`. Without an address or the name of the primary ioredis throws an error of its
-   * own, which would look like a Redis that is away; a connection to a replica cannot write.
+   * Sentinel is `standalone` for the cache connection, which refuses a setup without an address or
+   * the name of the primary itself; a connection to a replica cannot write.
    * @throws {DeveloperError} `leyyo.mqtt.aedes-redis.sentinel-options`.
    */
   private _checkSentinel(connection: CacheIoredis): void {
     const library = connection.$leyyo.library as Partial<RedisOptions> | undefined;
-    const sentinels = library?.sentinels;
-    if (!Array.isArray(sentinels)) {
-      return;
-    }
-    const role = library?.role ?? 'master';
-    const option =
-      sentinels.length === 0
-        ? 'sentinels'
-        : (library?.name ?? '') === ''
-          ? 'name'
-          : role === 'master'
-            ? undefined
-            : 'role';
-    if (option === undefined) {
+    if (!Array.isArray(library?.sentinels) || (library.role ?? 'master') === 'master') {
       return;
     }
     throw new DeveloperError(
       'leyyo.mqtt.aedes-redis.sentinel-options',
-      `The clustered MQTT broker cannot run on the cache connection "${this._cache}": the option ${option} of its Redis Sentinel setup is missing or wrong`,
+      `The clustered MQTT broker cannot run on the cache connection "${this._cache}": its Redis Sentinel setup asks for a replica`,
       {
         cache: this._cache,
-        option,
-        hint: 'ioredis finds the primary by asking the sentinels for its name, and the broker writes its sessions, retained and queued messages, so it needs the primary and never a replica.',
-        fix: "Give the cache connection the addresses of the sentinels and the name of the primary: .native({ sentinels: [{ host, port }], name: 'mymaster' }), without role.",
+        option: 'role',
+        hint: 'The broker writes its sessions, retained and queued messages, so it needs the primary and never a replica.',
+        fix: "Leave role out of the options of the cache connection: .native({ sentinels: [{ host, port }], name: 'mymaster' }).",
       },
     );
   }
 
   /**
-   * What the three connections need to follow a failover; `undefined` without Sentinel.
-   * - `failoverDetector`: a failover ordered by hand (`SENTINEL FAILOVER`) leaves the old primary
-   *   alive, and it takes writes for about ten more seconds before the sentinels make it a
-   *   replica and drop them. The connections leave it when the sentinels tell the switch.
-   * - `sentinelCommandTimeout`: ioredis has none, so a sentinel that takes the connection and
-   *   never answers (frozen with the primary on the same machine) would hold the reconnect for
-   *   good; with one the next sentinel is asked.
+   * What the three connections need to follow a failover; `undefined` without Sentinel. The cache
+   * connection turns the detector on by itself, but there the application may turn it off; the
+   * broker may not run without it: a failover ordered by hand (`SENTINEL FAILOVER`) leaves the old
+   * primary alive, and it takes writes for about ten more seconds before the sentinels make it a
+   * replica and drop them. The connections leave it when the sentinels tell the switch.
    */
   private _sentinelOptions(root: Redis): Partial<RedisOptions> | undefined {
-    const { sentinels, sentinelCommandTimeout, commandTimeout } = root.options;
     // `null` without Sentinel, which the types of ioredis leave out.
-    if (!Array.isArray(sentinels)) {
-      return undefined;
-    }
-    const timeout = sentinelCommandTimeout ?? commandTimeout;
-    return {
-      failoverDetector: true,
-      ...(timeout === undefined ? {} : { sentinelCommandTimeout: timeout }),
-    };
+    return Array.isArray(root.options.sentinels) ? { failoverDetector: true } : undefined;
   }
 
   /** Tells the loss and the return of a connection once each; ioredis reconnects on its own. */

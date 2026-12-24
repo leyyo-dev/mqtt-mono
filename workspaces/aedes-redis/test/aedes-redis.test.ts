@@ -6,7 +6,7 @@ import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import { Redis } from '@leyyo/cache-ioredis/sdk';
-import { DeveloperError, logger, provider, ServiceUnavailableError, testResets } from '@leyyo/core';
+import { logger, provider, ServiceUnavailableError, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { MqttBrokerHost, MqttUnavailableError } from '@leyyo/mqtt';
 import { AedesProvider } from '@leyyo/mqtt-aedes';
@@ -583,34 +583,27 @@ describe('the options and the connection of a clustered broker', () => {
     await host.stop();
   });
 
-  test('[mqtt-t368] a cache connection set up for Redis Sentinel without addresses, without the name of the primary or for a replica is refused by the option before a connection opens; sentinels that do not answer fail the start with a 503', async () => {
+  test('[mqtt-t368] a cache connection set up for Redis Sentinel for a replica is refused before a connection opens; sentinels that do not answer fail the start with a 503', async () => {
     const sentinels = [{ host: '127.0.0.1', port: 1 }];
-    const wrong = [
-      ['sentinels', { sentinels: [], name: 'mymaster' }],
-      ['name', { sentinels }],
-      ['role', { sentinels, name: 'mymaster', role: 'slave' }],
-    ] as const;
-    for (const [option, library] of wrong) {
-      CacheIoredis.create(`no-${option}`)
-        .configure({ url: NOWHERE, prefix: 't' })
-        .native({ ...library, sentinels: [...library.sentinels] })
-        .attach();
-      const broker = AedesProvider.create(`no-${option}`)
-        .cluster(AedesRedis.create({ cache: `no-${option}` }))
-        .broker({ port: 0 })
-        .attach();
-      provider.$testClear('mqtt-broker');
-      onTestFinished(() => broker.close());
-      await assert.rejects(broker.listen(), (e: unknown) => {
-        assert.ok(e instanceof DeveloperError);
-        assert.equal(e.code, 'leyyo.mqtt.aedes-redis.sentinel-options');
-        assert.equal(e.params['option'], option);
-        assert.equal(e.params['cache'], `no-${option}`);
-        return true;
-      });
-      assert.equal(broker.address, undefined);
-      assert.equal(cache.get(`no-${option}`).isConnected, false);
-    }
+    CacheIoredis.create('replica')
+      .configure({ url: NOWHERE, prefix: 't' })
+      .native({ sentinels, name: 'mymaster', role: 'slave' })
+      .attach();
+    const broker = AedesProvider.create('replica')
+      .cluster(AedesRedis.create({ cache: 'replica' }))
+      .broker({ port: 0 })
+      .attach();
+    provider.$testClear('mqtt-broker');
+    onTestFinished(() => broker.close());
+    await assert.rejects(
+      broker.listen(),
+      testMatch.error({
+        code: 'leyyo.mqtt.aedes-redis.sentinel-options',
+        params: { option: 'role', cache: 'replica' },
+      }),
+    );
+    assert.equal(broker.address, undefined);
+    assert.equal(cache.get('replica').isConnected, false);
     const away = CacheIoredis.create('away')
       .configure({ url: NOWHERE, prefix: 't', commandTimeoutMs: 500 })
       .native({ sentinels, name: 'mymaster', sentinelRetryStrategy: () => null })

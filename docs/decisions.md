@@ -678,3 +678,6 @@ until it had been run, and it has been run now on `ly-redis-sentinel` of leyyo/d
    well.
 8. **Not run:** more than one replica, sentinels on machines of their own, a partition that leaves
    some pods on the old primary, TLS to the sentinels.
+9. **Since `@leyyo/cache-ioredis` 2.0.31** the cache connection checks the addresses and the name
+   itself and sets `sentinelCommandTimeout`; the broker keeps only the check of `role` and turns
+   the detector on whatever the connection says, since a pod without it loses messages.
