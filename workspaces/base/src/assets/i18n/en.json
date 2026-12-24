@@ -10,9 +10,9 @@
     "down": "Down"
   },
   "leyyo.mqtt.error": {
-    "MqttMessageTooLargeError": "A message of {{bytes}} bytes is over the limit of {{limitBytes}} bytes of {{connection}}",
+    "MqttMessageTooLargeError": "MQTT {{connection}} refused a message of {{bytes}} bytes: the limit is {{limitBytes}} bytes",
     "MqttPublishRefusedError": "MQTT {{connection}} refused a message",
-    "MqttSubscriptionRefusedError": "MQTT {{connection}} refused the subscription to {{filter}}",
+    "MqttSubscriptionRefusedError": "MQTT {{connection}} refused the subscription to the {{filter}} topic filter",
     "MqttQuotaError": "MQTT {{connection}} refused the call: a limit was reached ({{op}})",
     "MqttTimeoutError": "MQTT {{connection}} did not finish the call in time ({{op}})",
     "MqttUnavailableError": "MQTT {{connection}} is unavailable ({{op}})",

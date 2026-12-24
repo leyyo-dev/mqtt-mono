@@ -1,5 +1,6 @@
 import { BaseError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { MQTT_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The MQTT server refused the credentials or a grant the service needs (a bad user name or
@@ -9,5 +10,6 @@ import { FQN } from '../namespace.ts';
 @ErrorDef({
   message: 'MQTT {{connection}} refused the credentials or a grant ({{op}})',
   fqn: FQN.of('MqttAuthenticationError'),
+  internalParams: MQTT_INTERNAL_PARAMS,
 })
 export class MqttAuthenticationError extends BaseError {}
