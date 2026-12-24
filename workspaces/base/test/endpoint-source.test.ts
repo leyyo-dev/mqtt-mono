@@ -10,7 +10,7 @@ import {
   type MessagingHook,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { mqtts, type MqttBase } from '@leyyo/mqtt';
+import { mqtts, type MqttBase, type MqttHook } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
 const EARLY = 'leyyo.core.hub.endpoints.early';
@@ -198,5 +198,76 @@ describe('endpoints read again for a late hook (leyyo/common-mono docs/hooks.md,
     );
     await subscription.stop();
     await db.close();
+  });
+
+  test('[mqtt-t380] a late hook of one connection only is told what that connection does from then on, never what another one did or does; a later hook of the area learns the others alone', async () => {
+    const lines = logger.$testCapture();
+    const handler = (): Promise<void> => Promise.resolve();
+    /** What a hook was told, each time: the event, the connection and the target. */
+    const noted = (into: string[]): MqttHook => ({
+      opened: (e) => void into.push(`opened ${e.name}`),
+      closed: (e) => void into.push(`closed ${e.name}`),
+      endpointDeclared: (e) => void into.push(`declared ${e.source} ${e.role} ${e.target}`),
+      endpointObserved: (e) => void into.push(`observed ${e.source} ${e.role} ${e.target}`),
+    });
+    // The first connection works before anything takes its events.
+    const plain = await openMemory('plain');
+    const before = await plain.subscribe({ filters: 'alerts/fire', handler });
+    plain.declare('fleet/reboot');
+    await plain.publish('alerts/fire', { data: 1, template: 'alerts/fire' });
+    await plain.drain();
+    const reads = countReads(plain);
+
+    const own: string[] = [];
+    const hooked = MqttMemory.create('hooked').configure({}).hook(noted(own)).attach();
+    await testTool.settle();
+    // Its attach reads no other connection again, and there is nothing of its own to tell yet.
+    assert.equal(reads.count, 0);
+    testMatch.same(own, []);
+
+    await hooked.connect();
+    const flood = await hooked.subscribe({ filters: 'alerts/flood', handler });
+    hooked.declare('fleet/update');
+    await hooked.publish('alerts/flood', { data: 1, template: 'alerts/flood' });
+    // The other connection goes on: a new subscriber, a new topic, a message on an old one.
+    const smoke = await plain.subscribe({ filters: 'alerts/smoke', handler });
+    plain.declare('fleet/status');
+    await plain.publish('alerts/fire', { data: 2, template: 'alerts/fire' });
+    await Promise.all([hooked.drain(), plain.drain()]);
+    await testTool.settle();
+    const told = [
+      'declared hooked reader alerts/flood',
+      'declared hooked writer fleet/update',
+      'observed hooked reader alerts/flood',
+      'observed hooked writer alerts/flood',
+      'opened hooked',
+    ];
+    testMatch.same([...own].sort(), told);
+
+    // The area's hook comes last: it learns the connection without hooks of its own, and the
+    // endpoints of the other one are not told a second time.
+    const area: string[] = [];
+    mqtts.hook(noted(area));
+    await testTool.settle();
+    testMatch.same([...area].sort(), [
+      'declared plain reader alerts/fire',
+      'declared plain reader alerts/smoke',
+      'declared plain writer fleet/reboot',
+      'declared plain writer fleet/status',
+    ]);
+    testMatch.same([...own].sort(), told);
+    testMatch.same(
+      lines.filter((l) => l.error?.code === EARLY),
+      [],
+    );
+
+    area.length = 0;
+    own.length = 0;
+    await Promise.all([before.stop(), smoke.stop(), flood.stop()]);
+    await plain.close();
+    await hooked.close();
+    await testTool.settle();
+    testMatch.same(area, ['closed plain']);
+    testMatch.same(own, ['closed hooked']);
   });
 });

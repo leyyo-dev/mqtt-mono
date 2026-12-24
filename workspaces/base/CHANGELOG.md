@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.84 (2026-12-24)
+
+a hook attached late, tested in the driver suite and for one connection only (mqtt-t379, mqtt-t380)
+
 ## 2.0.83 (2026-12-23)
 
 a hook attached late reads the endpoints again from the pool; a reopened connection gives its declared writers again (prd.11)

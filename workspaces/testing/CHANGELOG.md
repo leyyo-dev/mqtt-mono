@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.11 (2026-12-24)
+
+a hook attached late, tested in the driver suite and for one connection only (mqtt-t379, mqtt-t380)
+
 ## 2.0.10 (2026-12-19)
 
 mqtt: a deadline per message, a late message is not handled (server-441)

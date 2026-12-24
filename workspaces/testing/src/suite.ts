@@ -1,7 +1,16 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { asl, callDeadline, callHandler, DeveloperError, messaging } from '@leyyo/core';
+import {
+  asl,
+  callDeadline,
+  callHandler,
+  DeveloperError,
+  messaging,
+  messagingHookTool,
+  sourceHooks,
+  type MessagingEndpoint,
+} from '@leyyo/core';
 import { mqttCall, MqttUnavailableError, type MqttBase, type MqttMessage } from '@leyyo/mqtt';
 
 /** A connected MQTT connection for the suite, with how to clean up afterwards. */
@@ -443,6 +452,82 @@ export function mqttSuite(_file: number, create: MqttSuiteFactory, waitMs = 5000
         ['live'],
       );
       await subLater.stop();
+    });
+  });
+
+  describe(`a hook attached late`, () => {
+    test(`[mqtt-t379] a hook attached after the subscribers started learns their filters and the declared topics once, and what is subscribed, read and published from then on`, async () => {
+      const got: string[] = [];
+      const handler = (m: MqttMessage): Promise<void> => {
+        got.push(m.filter);
+        return Promise.resolve();
+      };
+      const telemetry = topic('late/+/telemetry');
+      const template = topic('late/{deviceId}/telemetry');
+      const commands = topic('late/{deviceId}/commands');
+      const alerts = topic('late/alerts');
+      const early = await mqtt.subscribe({
+        filters: telemetry,
+        reason: 'stores the readings',
+        handler,
+      });
+      mqtt.declare(commands);
+      try {
+        /** What the hook was told of this connection, each time: `role target`. */
+        const declared: string[] = [];
+        const observed: string[] = [];
+        const events: MessagingEndpoint[] = [];
+        const note = (into: string[]) => (e: MessagingEndpoint) => {
+          if (e.source === mqtt.name) {
+            into.push(`${e.role} ${e.target}`);
+            events.push(e);
+          }
+        };
+        // The endpoints declared before it are read again from the connection.
+        sourceHooks.hook({ endpointDeclared: note(declared), endpointObserved: note(observed) });
+        const before = [`reader ${telemetry}`, `writer ${commands}`];
+        await testTool.until(() => declared.length >= 2, { timeoutMs: waitMs, intervalMs: 20 });
+        testMatch.same([...declared].sort(), before);
+        testMatch.like(
+          events.find((e) => e.role === 'reader'),
+          {
+            area: 'mqtt',
+            tech: mqtt.tech,
+            isPattern: true,
+            mode: 'broadcast',
+            reason: 'stores the readings',
+            kind: 'declared',
+          },
+        );
+        testMatch.same(observed, []);
+        const late = await mqtt.subscribe({ filters: alerts, handler });
+        try {
+          for (const device of ['a1', 'b2']) {
+            await mqtt.publish(topic(`late/${device}/telemetry`), { data: 1, template });
+          }
+          await mqtt.publish(alerts, { data: 1, template: alerts });
+          await testTool.until(() => got.length === 3, { timeoutMs: waitMs, intervalMs: 20 });
+          await testTool.settle(50);
+        } finally {
+          await late.stop();
+        }
+        // Each once, however often it is used.
+        testMatch.same([...declared].sort(), [...before, `reader ${alerts}`].sort());
+        testMatch.same(
+          [...observed].sort(),
+          [
+            `reader ${telemetry}`,
+            `reader ${alerts}`,
+            `writer ${template}`,
+            `writer ${alerts}`,
+          ].sort(),
+        );
+        testMatch.same([...got].sort(), [telemetry, telemetry, alerts].sort());
+      } finally {
+        sourceHooks.$testReset();
+        messagingHookTool.$testReset();
+        await early.stop();
+      }
     });
   });
 

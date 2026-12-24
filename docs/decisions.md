@@ -633,6 +633,10 @@ The agent's own decisions. `@leyyo/core` 2.0.271 keeps no endpoint while no hook
 4. **Not read:** a connection never attached to the pool, and the embedded broker
    (`MqttBrokerHost`), which reports no endpoint.
 
+Tested on real servers too (2026-12-24, common-2069): the case is part of `mqttSuite` (mqtt-t379),
+so MQTT.js and aws-crt run it on Mosquitto, and MQTT.js on Aedes. A hook of one connection only,
+attached late, is mqtt-t380.
+
 ## 2026-12-24: the clustered broker on Redis Sentinel, and two losses it brought to light (mqtt-324)
 
 Every point is decided by proposal (2026-12-24), none by the user yet. It replaces point 3 of
