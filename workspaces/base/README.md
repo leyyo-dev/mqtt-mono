@@ -648,6 +648,9 @@ export class FirmwareSubscriber {
   subscriber `leyyo.mqtt.lazy-not-a-subscriber`.
 - The handler's signal (its `handlerTimeoutMs`, a stop of the subscriber, a close of the
   connection) aborts the worker thread's signal (`isolated.signal`).
+  **Behaviour change (2026-12-25):** a stop only tells the worker thread: `isolated.signal` aborts, but
+  the handler may end its work within the stop's wait and is then done, and the calls it makes are not cut
+  (mqtt-t408). Before, a deploy ended it at once. The timeout still ends it.
 - An error of the handler is revived as its class, with the worker's stack, and fails the message
   as a failing handler on the main thread does: logged (`an MQTT message could not be handled`)
   and acknowledged for QoS 1 and 2.

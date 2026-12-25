@@ -147,4 +147,26 @@ describe('a subscriber of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
       await host.close();
     }
   });
+
+  test('[mqtt-t408] a message whose handler ends its work after the stop is done, and the calls it makes are not cut', async () => {
+    config.load({ sources: [testTool.source()] });
+    register();
+    const lines = logger.$testCapture();
+    const main = MqttMemory.create().configure({}).attach();
+    const host = new MqttHost();
+    await host.connect();
+    await host.serve();
+    try {
+      await main.publish('isolated/d-3/telemetry', { data: 'finish' });
+      await testTool.until(() => lines.some((l) => l.message === 'message waiting'), {
+        timeoutMs: 20_000,
+      });
+      await mqttSubscribers.stop();
+      // The stop waited for the rest of the work.
+      testMatch.like(lines.find((l) => l.message === 'message finished')?.fields, { isCut: false });
+      assert.equal(lines.filter((l) => l.level === 'error').length, 0);
+    } finally {
+      await host.close();
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import {
   asl,
+  callSignal,
   Fqn,
   type HandlerContext,
   Input,
@@ -29,7 +30,7 @@ export class IsolatedTelemetrySubscriber {
     if (data === 'missing') {
       throw new NotFoundError({ entity: 'device', id: message.topic });
     }
-    if (data === 'wait') {
+    if (data === 'wait' || data === 'finish') {
       const signal = isolated.signal;
       log.info('message waiting');
       await new Promise<void>((resolve) => {
@@ -38,6 +39,11 @@ export class IsolatedTelemetrySubscriber {
           resolve();
         });
       });
+      if (data === 'finish') {
+        // The rest of the work, after the stop: its calls are not cut.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        log.info('message finished', { isCut: callSignal.signal?.aborted ?? 'none' });
+      }
       return;
     }
     // The topic is personal data (`mqttCall.topic` is `pii`): the line masks it, so it says in

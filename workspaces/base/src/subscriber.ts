@@ -1076,7 +1076,13 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
       isRetained: message.isRetained,
       isDuplicate: message.isDuplicate,
     };
-    await isolated.run(target, message.filter, [carried], { invoker: MESSAGE_INVOKER, signal });
+    // Only the timeout ends the call; a stop is told to the worker thread, whose
+    // method may finish early, as one that is loaded here (common-t2228).
+    const cut = callSignal.signal;
+    await isolated.run(target, message.filter, [carried], {
+      invoker: MESSAGE_INVOKER,
+      ...(cut === undefined ? { signal } : { signal: cut, stopSignal: signal }),
+    });
   }
 
   /**
