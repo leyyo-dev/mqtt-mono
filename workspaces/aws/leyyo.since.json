@@ -24,5 +24,6 @@
   "leyyo.mqtt.aws.MqttAwsConfig.prefix": "2.0.0",
   "leyyo.mqtt.aws.MqttAwsConfig.region": "2.0.0",
   "leyyo.mqtt.aws.MqttAwsConfig.region#AWS_REGION": "2.0.0",
+  "leyyo.mqtt.aws.MqttAwsConfig.retiredFilters": "2.0.0",
   "leyyo.mqtt.aws.MqttAwsConfig.username": "2.0.0"
 }

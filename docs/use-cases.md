@@ -831,8 +831,8 @@ each connection. The check of a clustered broker is critical: the pod is not rea
 new connection until Redis is back, and it is not restarted (the user, 2026-12-23; the broker of
 one pod stays non-critical). While Redis is away a publish is refused by closing
 its publisher at once, nothing is written late, a subscribe is answered and works when Redis is
-back, and a connect is closed without a CONNACK. The README says each case, with the one that
-costs a message: Aedes acknowledges QoS 1 before it publishes.
+back, and a connect is closed without a CONNACK. The README says each case. A QoS 1 or 2
+message is acknowledged only once it was published, so a refused one is sent again by its client.
 
 **What it brings.**
 

@@ -685,3 +685,47 @@ until it had been run, and it has been run now on `ly-redis-sentinel` of leyyo/d
 9. **Since `@leyyo/cache-ioredis` 2.0.31** the cache connection checks the addresses and the name
    itself and sets `sentinelCommandTimeout`; the broker keeps only the check of `role` and turns
    the detector on whatever the connection says, since a pod without it loses messages.
+
+## 2026-12-24: a message the server closes the connection on
+
+1. **The defect.** The size check of `@leyyo/mqtt-js` measured the payload, a server counts the
+   whole packet; on MQTT 3.1.1 nothing was checked. MQTT.js keeps a QoS 1 or 2 message until it is
+   acknowledged and sends it first after every reconnect, so one message over the limit closed the
+   connection again and again, and nothing else got through.
+2. **The size.** The whole packet is measured, against the smaller of the server's limit (MQTT 5)
+   and `maxPacketBytes`. It has no default: the limits of servers differ, and a guess would refuse
+   messages that go through today.
+3. **Giving up.** After five connections in a row that the server accepted and closed on the same
+   stored message, it leaves the store with an error log. MQTT.js sends stored messages one at a
+   time, so the message is known for certain. The rule covers a refused topic too (Aedes closes the
+   connection for it).
+4. **Not done:** taking a message out of the store when its caller's `callTimeoutMs` ends. In an
+   outage it still goes out after the reconnect, as before.
+
+## 2026-12-25: messages acknowledged and lost, and an open that could not be given up
+
+1. **QoS 1 is acknowledged after its publish (`Qos1Repair` of `@leyyo/mqtt-aedes`).** Aedes writes
+   the PUBACK and publishes after it; with Redis away 20 of 20 acknowledged messages were lost. The
+   publish now runs as the last step of the authorization, the only step before the PUBACK. This
+   replaces "Aedes's order, not changed here" of 2026-12-23. Cutting the connections while the link
+   is down was the other way; it leaves the messages already read, and closes idle clients.
+   What the publish delivers to the publisher itself waits for the PUBACK (`OwnHold`): MQTT.js
+   reads one packet after another, so its own handler came before the PUBACK and a slow one was a
+   false timeout. The publish ends for Aedes only when the client's own messages are written
+   (mqtt-t399), so the hold keeps Aedes's back-pressure; in a cluster it adds one Aedes lacks, since
+   `mqemitter-redis` never waits for a delivery (mqtt-t401). That holds for QoS 1 publishes only.
+   Giving up a message the server closes on takes two minutes besides the five
+   closes (`KEEP_SUSPECT_MS` of `@leyyo/mqtt-js`), since the broker now closes on a good message
+   while its Redis is away. aws-crt has no such rule: it keeps a message until it is acknowledged.
+2. **A message for no subscriber is told, not refused.** Left without an acknowledgement it would
+   stay in the session and hold the receive window. MQTT cannot list a session's subscriptions,
+   so the old filters are named by hand in `retiredFilters`; unsubscribing on a resumed session
+   without knowing them is not possible.
+3. **The whole packet is measured in every driver** (`publishBytesOf`, moved from `@leyyo/mqtt-js`
+   to `@leyyo/mqtt`). aws-crt refuses such a packet itself, so nothing looped there; the error was
+   the wrong one.
+4. **`connect` takes the signal of a shared open.** Without it a hanging driver held every later
+   call until `callTimeoutMs`.
+5. **The calls a handler makes follow a second signal (`callSignal`), the owner's decision.** The
+   time limit cuts them, a stop never does, so a deploy does not cut a payment in flight. The
+   handler's own `signal` aborts at a stop too, so it could not be the one.

@@ -158,6 +158,7 @@ describe('config', () => {
           MQTT_JS_DEVICES_URL: 'mqtts://devices:8883',
           MQTT_JS_DEVICES_CLIENT_ID: 'gateway',
           MQTT_JS_DEVICES_PREFIX: 'prod',
+          MQTT_JS_DEVICES_RETIRED_FILTERS: '$share/workers/prod/jobs/+;prod/old/#',
         }),
       ],
     });
@@ -172,6 +173,7 @@ describe('config', () => {
       url: 'mqtts://devices:8883',
       clientId: 'gateway',
       prefix: 'prod',
+      retiredFilters: ['$share/workers/prod/jobs/+', 'prod/old/#'],
     });
     assert.equal(devices.$leyyo.options().username, undefined);
   });

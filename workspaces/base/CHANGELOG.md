@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.86 (2026-12-25)
+
+mqtt: acknowledgements, reconnects and suspects hold; outgoing calls end with the message's time
+
 ## 2.0.84 (2026-12-24)
 
 a hook attached late, tested in the driver suite and for one connection only (mqtt-t379, mqtt-t380)

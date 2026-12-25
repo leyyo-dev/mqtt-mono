@@ -176,3 +176,39 @@ describe('connections opened on their first use', () => {
     );
   });
 });
+
+describe('an aborted open', () => {
+  test('[mqtt-t388] an open its caller aborts fails at once, so the next connect opens again; the late client is closed', async () => {
+    const mqtt = FlakyMqtt.flaky('aborted').configure({}).attach();
+    let release = (): void => undefined;
+    mqtt.openGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const controller = new AbortController();
+    const connecting = mqtt.connect(controller.signal);
+    await testTool.settle(1);
+    controller.abort();
+    await assert.rejects(connecting, MqttUnavailableError);
+    // Aborted before it begins: nothing is opened.
+    await assert.rejects(mqtt.connect(controller.signal), MqttUnavailableError);
+    assert.equal(mqtt.isConnected, false);
+    release();
+    await testTool.settle(5);
+    assert.equal(mqtt.isConnected, false);
+    await mqtt.connect(new AbortController().signal);
+    assert.equal(mqtt.isConnected, true);
+    await mqtt.close();
+  });
+
+  test('[mqtt-t389] a first open past CONNECTIONS_OPEN_TIMEOUT_MS is given up; the next publish opens again', async () => {
+    config.load({ sources: [testTool.source({ CONNECTIONS_OPEN_TIMEOUT_MS: '30' })] });
+    const mqtt = FlakyMqtt.flaky('stuck').configure({ eager: false }).attach();
+    const host = new MqttHost();
+    await startHost(host);
+    mqtt.openGate = new Promise(() => undefined);
+    await assert.rejects(mqtt.publish('orders/created', { data: 1 }));
+    await mqtt.publish('orders/created', { data: 2 });
+    assert.equal(mqtt.native.published.get('orders/created')?.length, 1);
+    await host.close();
+  });
+});

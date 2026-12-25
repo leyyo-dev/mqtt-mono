@@ -16,6 +16,8 @@ import type { AedesCluster, AedesClusterParts } from './aedes-cluster.ts';
 import { ConnackHold } from './connack-hold.ts';
 import { DuplicateWindow } from './duplicate-window.ts';
 import { PacketLimitStream } from './packet-limit.ts';
+import { OwnHold } from './own-hold.ts';
+import { Qos1Repair } from './qos1-repair.ts';
 import { Qos2Repair } from './qos2-repair.ts';
 
 /** Options an Aedes setup collects, by setup method. */
@@ -254,6 +256,7 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
     });
     const client = this.native.handle(guarded);
     DuplicateWindow.watch(client);
+    OwnHold.watch(client);
     ConnackHold.watch(client, socket);
   }
 
@@ -305,6 +308,7 @@ export class AedesProvider extends MqttBrokerProvider<Aedes> {
       }
       await this.native.listen();
       // Aedes has its persistence from its listen on.
+      Qos1Repair.attach(this.native);
       Qos2Repair.attach(this.native);
     } catch (e) {
       await this._stopResources().catch((failure: unknown) => {

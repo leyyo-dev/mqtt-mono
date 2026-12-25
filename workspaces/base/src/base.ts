@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  callSignal,
   asl,
   callDeadline,
   callHandler,
@@ -38,7 +39,7 @@ import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import { MqttConfig } from './config/mqtt.config.ts';
 import type { MqttConnectionScope } from './mqtt-connection-scope.ts';
 import { mqttHooks, type MqttHook } from './hooks.ts';
-import { DIRECT_TOPIC, mqttMetrics, type MqttReceiveResult } from './metrics.ts';
+import { DIRECT_TOPIC, mqttMetrics, UNMATCHED_FILTER, type MqttReceiveResult } from './metrics.ts';
 import { mqttCall } from './mqtt-call.ctx.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import type { CloudEventsMode } from './cloud-events-mode.ts';
@@ -115,6 +116,14 @@ export interface MqttOptions {
    * which delivers every message at once.
    */
   readonly maxPending?: number | undefined;
+  /**
+   * The filters an earlier deploy subscribed that this one no longer has, exactly as they went to
+   * the server (the prefix and the shared group included: `$share/workers/prod/jobs/#`). A
+   * persistent session keeps them on the server, which goes on sending their messages, for a
+   * shared group instead of to its other members. The connection unsubscribes them each time it
+   * opens a persistent session; remove them once every pod ran with it.
+   */
+  readonly retiredFilters?: readonly string[] | undefined;
   /**
    * Whether the connection opens at start also without subscribers. Off by default (on for the
    * memory driver): a connection with a subscriber opens at start, one without opens on its first
@@ -315,7 +324,8 @@ export interface MqttSubscribeOptions<D = unknown> {
    * `data-version` is not a positive integer. `signal` aborts with `HandlerTimeoutError` when the
    * handler took longer than its `handlerTimeoutMs`, and with `MqttUnavailableError`
    * (`op: 'stop'`) when the subscription stops or the connection closes (not when this handler
-   * stops it or closes it itself).
+   * stops it or closes it itself). The calls the handler makes without a signal follow another one
+   * (`callSignal`, `ctx.signal` of a subscriber): aborted at the timeout, never by a stop.
    */
   readonly handler: (message: MqttMessage<D>, signal: AbortSignal) => Promise<void>;
 }
@@ -474,6 +484,11 @@ interface Turn {
   readonly running: Running;
 }
 
+/** How long the last messages of a stopped filter may still come without a warning. */
+const STOPPED_GRACE_MS = 10_000;
+/** The time between two warnings about messages no subscriber has a filter for. */
+const UNMATCHED_EVERY_MS = 60_000;
+
 /** The most messages a paused subscriber keeps for its resume; more are dropped, with a warning. */
 const MAX_HELD = 1000;
 /** The largest subscription identifier of MQTT 5 (§3.8.2.1.2); the smallest is 1. */
@@ -583,6 +598,8 @@ export abstract class MqttBase<
   private _isClosing = false;
   /** When the connection opened, epoch milliseconds, for the `closed` hook; none while closed. */
   private _mqttOpenedAt: number | undefined;
+  /** Whether it was open since the last close (`isReopening`). */
+  private _mqttIsReopening = false;
   /** Set by `close`, cleared by the next open: a closed connection gives no endpoint. */
   private _mqttIsClosed = false;
   /** The publisher sides, one per topic template (`DIRECT_TOPIC` without one) or declared topic. */
@@ -598,6 +615,10 @@ export abstract class MqttBase<
    * touches the state of a newer connection.
    */
   private _mqttGeneration = 0;
+  /** The filters stopped lately, and when: their last messages may still be on the way. */
+  private readonly _stopped = new Map<string, number>();
+  /** The messages no subscriber had a filter for since the last warning, and when that was. */
+  private readonly _unmatched = { count: 0, toldAt: -Infinity };
   /** Ends the background tries of the last `resubscribe`: a new session or a close. */
   private _resubscribing: AbortController | undefined;
 
@@ -875,9 +896,16 @@ export abstract class MqttBase<
    * @throws {MqttUnavailableError} When the first attempt fails, and the errors of the driver.
    * @throws {MqttTimeoutError} When the open takes longer than `callTimeoutMs`; an open that ends
    * later leaves the connection open.
+   * @param signal aborts the open (the deadline of a shared first open, `CONNECTIONS_OPEN_TIMEOUT_MS`
+   * of `@leyyo/core`): it fails at once, so the next call opens again, and a client that opens
+   * anyway is closed. An open another call began is only no longer waited for.
    */
-  async connect(): Promise<void> {
-    if (this._isClosing || this._mqttOpenAbort?.signal.aborted) {
+  async connect(signal?: AbortSignal): Promise<void> {
+    if (
+      this._isClosing ||
+      signal?.aborted === true ||
+      this._mqttOpenAbort?.signal.aborted === true
+    ) {
       throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
     }
     if (this.isConnected) {
@@ -886,8 +914,23 @@ export abstract class MqttBase<
     // A missing or wrong config is the config's error, never one of the server.
     this.resolved();
     const epoch = this._mqttEpoch;
-    await this.bounded('connect', () => {
-      if (epoch !== this._mqttEpoch || this._isClosing) {
+    const given = Promise.withResolvers<never>();
+    let begun: Promise<void> | undefined;
+    const onAbort = (): void => {
+      const error = new MqttUnavailableError({
+        connection: this.name,
+        driver: this.tech,
+        op: 'connect',
+      });
+      given.reject(error);
+      if (begun !== undefined && begun === this._mqttOpening) {
+        this._mqttOpenAbort?.abort(error);
+        this._abandonOpen();
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const opened = this.bounded('connect', () => {
+      if (epoch !== this._mqttEpoch || this._isClosing || signal?.aborted === true) {
         throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
       }
       if (this._mqttOpening === undefined) {
@@ -902,14 +945,20 @@ export abstract class MqttBase<
           },
         );
         this._mqttOpening = opening;
+        begun = opening;
       }
       return this._mqttOpening;
     });
+    try {
+      await Promise.race([opened, given.promise]);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   /**
-   * Opens the driver, then tells the hooks. A connection closed meanwhile (`epoch`) is closed
-   * again, within `callTimeoutMs`: a late open must not leave a connection behind. When a newer
+   * Opens the driver, then tells the hooks. A connection closed meanwhile (`epoch`), or whose
+   * open was aborted (`signal`), is closed again, within `callTimeoutMs`: a late open must not leave a connection behind. When a newer
    * open started or opened since the close gave this one up (`generation`), the late end is left
    * alone with a warning: closing the driver now would close that newer connection.
    */
@@ -926,7 +975,7 @@ export abstract class MqttBase<
         op: 'connect',
       });
     }
-    if (epoch !== this._mqttEpoch) {
+    if (epoch !== this._mqttEpoch || signal.aborted) {
       if (this._isOwnLateOpen(generation)) {
         await this._disconnectWithin(undefined);
       } else {
@@ -938,7 +987,9 @@ export abstract class MqttBase<
       throw new MqttUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
     }
     this._mqttOpenedAt = Date.now();
+    this._mqttIsReopening = true;
     this._mqttIsClosed = false;
+    this._dropRetired();
     sourceHookTool.opened(mqttHooks, {
       area: 'mqtt',
       tech: this.tech,
@@ -1024,6 +1075,7 @@ export abstract class MqttBase<
       });
       this._running.clear();
       this._paused.clear();
+      this._mqttIsReopening = false;
       closing = this._disconnectWithin(deadline).finally(finish);
     } catch (e) {
       finish();
@@ -1450,6 +1502,7 @@ export abstract class MqttBase<
         if (!isOwn && (this._paused.has(running) || this._running.has(running))) {
           this._stopTurns(running);
         }
+        this._noteStopped(running.filters);
         if (this._paused.delete(running)) {
           this._dropHeld(running, 'stopped');
           if (!isOwn) {
@@ -1487,6 +1540,7 @@ export abstract class MqttBase<
         }
       },
       cancel: () => {
+        this._noteStopped(running.filters);
         this._running.delete(running);
         this._paused.delete(running);
       },
@@ -1504,10 +1558,12 @@ export abstract class MqttBase<
     }
     const prefix = this._wirePrefix();
     if (!wire.topic.startsWith(prefix)) {
+      this._tellUnmatched(wire.topic);
       return Promise.resolve();
     }
     const topic = wire.topic.slice(prefix.length);
     const handled: Promise<void>[] = [];
+    let isMatched = false;
     const ids = this._namedIdsOf(wire.subscriptionIds, topic);
     // A message the server sent before it took the unsubscribe of a pause is kept for the resume,
     // never dropped. It is acknowledged now: a client that holds a message unacknowledged (MQTT.js
@@ -1518,6 +1574,7 @@ export abstract class MqttBase<
       }
       const filter = running.filters.find((f) => mqttTopic.matches(f, topic));
       if (filter !== undefined) {
+        isMatched = true;
         if (running.held.length < MAX_HELD) {
           running.held.push({ topic, filter, wire });
         } else {
@@ -1537,6 +1594,7 @@ export abstract class MqttBase<
       }
       const filter = running.filters.find((f) => mqttTopic.matches(f, topic));
       if (filter !== undefined) {
+        isMatched = true;
         running.readers.get(filter)?.();
         if (running.pending >= (this.resolved().maxPending ?? DEFAULT_MAX_PENDING)) {
           this._dropFull(running, filter);
@@ -1545,7 +1603,80 @@ export abstract class MqttBase<
         handled.push(this._enqueue(running, topic, filter, wire));
       }
     }
+    if (!isMatched) {
+      this._tellUnmatched(topic);
+    }
     return Promise.all(handled).then(() => undefined);
+  }
+
+  /**
+   * Counts a message no subscriber has a filter for, and warns: at once, then at most once a
+   * minute. It is acknowledged and lost, since a message left without an acknowledgement would
+   * hold the connection. A persistent session does this after a deploy that removed or changed a
+   * filter, its prefix or its group: the server still has the old subscription. The last messages
+   * of a filter stopped just now are left out.
+   */
+  private _tellUnmatched(topic: string): void {
+    const now = performance.now();
+    for (const [filter, at] of this._stopped) {
+      if (now - at < STOPPED_GRACE_MS && mqttTopic.matches(filter, topic)) {
+        return;
+      }
+    }
+    mqttMetrics.received(this.name, UNMATCHED_FILTER, 'unmatched');
+    this._unmatched.count++;
+    if (now - this._unmatched.toldAt < UNMATCHED_EVERY_MS) {
+      return;
+    }
+    const { count } = this._unmatched;
+    this._unmatched.count = 0;
+    this._unmatched.toldAt = now;
+    log.warn('MQTT messages came for no subscriber and were lost', {
+      mqtt: this.name,
+      driver: this.tech,
+      count,
+      topic,
+      hint: 'A persistent session keeps the subscriptions of an earlier deploy: a filter, its prefix or its group was removed or changed, and the server still sends its messages here.',
+      fix: "Name the old filter as the server has it in retiredFilters of the connection, e.g. retiredFilters: ['$share/workers/jobs/#']; the next open unsubscribes it.",
+    });
+  }
+
+  /** Remembers the filters of a subscriber that stops, and forgets those stopped before long. */
+  private _noteStopped(filters: readonly string[]): void {
+    const now = performance.now();
+    for (const [filter, at] of this._stopped) {
+      if (now - at >= STOPPED_GRACE_MS) {
+        this._stopped.delete(filter);
+      }
+    }
+    filters.forEach((f) => this._stopped.set(f, now));
+  }
+
+  /**
+   * Unsubscribes `retiredFilters` from a persistent session; a filter subscribed now stays. Not
+   * waited for: the server's answer comes behind the messages the session queued.
+   */
+  private _dropRetired(): void {
+    const current = new Set(
+      [...this._running, ...this._paused].flatMap((r) => r.wire.map((w) => w.filter)),
+    );
+    const retired = (this.resolved().retiredFilters ?? []).filter((f) => !current.has(f));
+    if (retired.length === 0 || !this.hasPersistentSession()) {
+      return;
+    }
+    this.bounded('unsubscribe', () =>
+      this.unsubscribeWire(retired.map((filter) => ({ filter, qos: 0 }))),
+    ).then(
+      () => {
+        log.info('retired MQTT filters were unsubscribed', { mqtt: this.name, filters: retired });
+      },
+      (e: unknown) => {
+        log.warn('retired MQTT filters could not be unsubscribed; the next open tries again', e, {
+          mqtt: this.name,
+          filters: retired,
+        });
+      },
+    );
   }
 
   /**
@@ -1800,6 +1931,15 @@ export abstract class MqttBase<
         running.resuming = undefined;
       }
     });
+  }
+
+  /**
+   * Whether the connection was open before, since its last close: the client `open` made then
+   * replaces a lost one, also when a failed try in between gave that one up already, so the server
+   * may know none of the running subscribers and the driver calls `resubscribe`.
+   */
+  protected get isReopening(): boolean {
+    return this._mqttIsReopening;
   }
 
   /**
@@ -2456,6 +2596,9 @@ export abstract class MqttBase<
       return false;
     }
     const controller = new AbortController();
+    // What the handler's calls follow (`callSignal`): the time limit, never a stop, so a deploy
+    // does not cut a payment in flight. It belongs to this message alone.
+    const cut = new AbortController();
     const { stopping } = running;
     const onStop = (): void => {
       controller.abort(stopping.signal.reason);
@@ -2470,10 +2613,13 @@ export abstract class MqttBase<
     try {
       const handled = this._turns.run(turn, () =>
         inMessage(`process ${filter}`, () =>
-          asl.fork('mqtt', () => running.handler(message, controller.signal)),
+          asl.fork('mqtt', () => {
+            callSignal.set(cut.signal);
+            return running.handler(message, controller.signal);
+          }),
         ),
       );
-      await this._timed(handled, timeoutMs, graceMs, controller, filter);
+      await this._timed(handled, timeoutMs, graceMs, [controller, cut], filter);
     } catch (e) {
       if (stopping.signal.aborted) {
         // Its subscriber stopped or the connection closes and aborted it.
@@ -2550,7 +2696,7 @@ export abstract class MqttBase<
   }
 
   /**
-   * Waits for a handler, at most `ms`: then its signal aborts, the subscriber waits up to `graceMs`
+   * Waits for a handler, at most `ms`: then its signals abort, the subscriber waits up to `graceMs`
    * more for it to end, and the wait fails with `HandlerTimeoutError`, so the message is settled. A
    * handler still running after the grace is logged and goes on until it ends.
    */
@@ -2558,7 +2704,7 @@ export abstract class MqttBase<
     work: Promise<void>,
     ms: number,
     graceMs: number,
-    controller: AbortController,
+    controllers: readonly AbortController[],
     filter: string,
   ): Promise<void> {
     const ended = work.then(
@@ -2570,7 +2716,9 @@ export abstract class MqttBase<
       return;
     }
     const error = new HandlerTimeoutError({ timeoutMs: ms });
-    controller.abort(error);
+    for (const controller of controllers) {
+      controller.abort(error);
+    }
     if (graceMs > 0 && (await this._within(ended, graceMs))) {
       log.error(
         'a timed-out MQTT handler did not end within its grace; the subscriber takes the next message while it runs',

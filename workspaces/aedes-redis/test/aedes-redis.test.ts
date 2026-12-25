@@ -224,9 +224,8 @@ function ready(broker: AedesProvider, clientId: string): Promise<void> {
 
 /**
  * Resolves when a pod finished a publish to the topic: the message is queued for the sessions
- * that are away and handed to Redis. Asked before the publish is sent; neither the PUBACK (Aedes
- * sends it first) nor the answer to a later packet (Aedes handles the packets of a client side by
- * side) says it.
+ * that are away and handed to Redis. Asked before the publish is sent; the answer to a later packet (Aedes handles the packets of a client side by
+ * side) does not say it.
  */
 function published(broker: AedesProvider, topic: string): Promise<void> {
   return new Promise((resolve) => {
@@ -687,7 +686,6 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     await store();
     const [a, b] = [await pod('a'), await pod('b')];
     const writer = await client(a, { clientId: 'writer' });
-    // The PUBACK comes before the pod stored the message; `publish` of the pod comes after.
     const stored = published(a, 'state/lamp');
     await writer.client.publishAsync('state/lamp', 'on', { qos: 1, retain: true });
     await stored;
@@ -717,7 +715,6 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     await before.client.subscribeAsync('commands/device-1', { qos: 1 });
     await before.client.endAsync();
     const writer = await client(b, { clientId: 'writer' });
-    // The PUBACK comes before the pod queued the message; `publish` of the pod comes after.
     const queued = published(b, 'commands/device-1');
     await writer.client.publishAsync('commands/device-1', 'reboot', { qos: 1 });
     await queued;
@@ -862,6 +859,37 @@ describe.skipIf(url === undefined)('two pods of a broker on one Redis', () => {
     device.client.end(true);
     assert.equal(await Promise.race([asked, gone.then(() => 'closed')]), 'closed');
   });
+
+  test('[mqtt-t401] a client that never reads the messages it publishes to itself is read from no more, with a clean and a persistent session; it gets them all once it reads', async () => {
+    await store();
+    const broker = await pod('unread');
+    for (const clean of [true, false]) {
+      const own = await settled(broker, { clientId: `own-${String(clean)}`, clean, keepalive: 0 });
+      await own.client.subscribeAsync('jobs/#', { qos: 1 });
+      let taken = 0;
+      const count = (packet: { topic: string }): void => {
+        taken += packet.topic === 'jobs/1' ? 1 : 0;
+      };
+      events(broker).on('publish', count);
+      own.client.stream.pause();
+      const total = 1500;
+      for (let n = 0; n < total; n++) {
+        own.client.publish('jobs/1', `${String(n)}:`.padEnd(20_000, '.'), { qos: 1 }, () => {
+          // Acknowledged once it reads.
+        });
+      }
+      await testTool.settle(2000);
+      assert.ok(taken < total / 4, `clean ${String(clean)}: took ${String(taken)}`);
+      own.client.stream.resume();
+      await received(own, total);
+      testMatch.same(
+        own.got.map((g) => Number(g.text.split(':')[0])).toSorted((a, b) => a - b),
+        Array.from({ length: total }, (_v, n) => n),
+      );
+      events(broker).off('publish', count);
+      await own.client.endAsync();
+    }
+  }, 60_000);
 });
 
 describe.skipIf(url === undefined)('a clustered broker while Redis is away', () => {
@@ -870,7 +898,7 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     target: 'Redis 8 (redis:8)',
     kind: 'container',
   });
-  test('[mqtt-t325] while Redis is away a QoS 0 publish is taken and a QoS 1 publish is acknowledged, neither reaches a subscriber, not even on the same pod, and the publisher is closed', async () => {
+  test('[mqtt-t325] while Redis is away a QoS 0 publish is taken and reaches no subscriber, not even on the same pod, a QoS 1 publish gets no PUBACK, and their publishers are closed', async () => {
     const outage = await Outage.open('a');
     const [a] = outage.pods as [AedesProvider];
     const local = await settled(a, { clientId: 'local' });
@@ -880,15 +908,34 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     await outage.away();
     const gone = Promise.all([closed(zero), closed(one)]);
     await zero.client.publishAsync('line/0', 'q0', { qos: 0 });
-    // Aedes answers PUBACK before it publishes: the acknowledgement says nothing here.
-    const acknowledged = await one.client.publishAsync('line/1', 'q1', { qos: 1 });
-    assert.equal(acknowledged?.cmd, 'publish');
-    assert.equal(one.client.connected, true);
+    const answers: string[] = [];
+    one.client.on('packetreceive', (packet) => answers.push(packet.cmd));
+    one.client.publish('line/1', 'q1', { qos: 1 });
     await gone;
+    testMatch.same(answers, []);
     testMatch.same(texts(local), []);
     // A client that sent nothing stays.
     assert.equal(local.client.connected, true);
     assert.equal(a.native.connectedClients, 1);
+  }, 30_000);
+
+  test('[mqtt-t392] every QoS 1 message sent while Redis is away reaches the subscriber once Redis is back, sent again by a client that got no PUBACK', async () => {
+    const outage = await Outage.open('a');
+    const [a] = outage.pods as [AedesProvider];
+    const local = await settled(a, { clientId: 'local' });
+    await local.client.subscribeAsync('line/#', { qos: 1 });
+    const one = await settled(a, { clientId: 'one', clean: false, reconnectPeriod: 200 });
+    await outage.away();
+    const gone = closed(one);
+    const sent = Array.from({ length: 20 }, (_, index) =>
+      one.client.publishAsync('line/1', String(index), { qos: 1 }),
+    );
+    await gone;
+    await outage.back();
+    await Promise.all(sent);
+    await vi.waitFor(() => {
+      assert.equal(new Set(texts(local)).size, 20);
+    });
   }, 30_000);
 
   test('[mqtt-t326] while Redis is away a QoS 2 publish gets no PUBREC and its publisher is closed; sent again in its session once Redis is back, it is delivered once', async () => {
@@ -952,7 +999,6 @@ describe.skipIf(url === undefined)('a clustered broker while Redis is away', () 
     assert.equal(a.native.connectedClients, 0);
     await outage.back();
     const writer = await client(a, { clientId: 'writer' });
-    // Aedes answers PUBACK first; `publish` of the pod says the message is queued for the session.
     const queued = published(a, 'commands/device-4');
     await writer.client.publishAsync('commands/device-4', 'reboot', { qos: 1 });
     await queued;

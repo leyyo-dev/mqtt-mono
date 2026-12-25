@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.9 (2026-12-25)
+
+mqtt: acknowledgements, reconnects and suspects hold; outgoing calls end with the message's time
+
 ## 2.0.8 (2026-12-24)
 
 mqtt-aedes-redis: the cache connection checks its Sentinel setup itself (cache-ioredis 2.0.31)

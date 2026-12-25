@@ -87,12 +87,17 @@ MqttAws.create('things')
 - The first connect fails with `MqttUnavailableError`; after that the client reconnects on its
   own. After a reconnect into a new session (`sessionPresent` false: the session is clean by
   default) every subscriber is subscribed again, since aws-crt does not do it. An open while the
-  client reconnects (the host's probe) ends that client first and subscribes on the new one.
+  client reconnects (the host's probe) ends that client first and subscribes on the new one, also
+  when tries in between failed (mqtt-t395).
 - A message the policy refuses is a `MqttPublishRefusedError` (with the reason code), a refused
   filter a `MqttSubscriptionRefusedError`, a message over the negotiated packet size a
   `MqttMessageTooLargeError`. A publish or a filter refused for a quota (reason code 0x97) is a
   `MqttQuotaError` (429), an operation whose acknowledgement did not come in time
   (`AWS_ERROR_MQTT…TIMEOUT`) a `MqttTimeoutError` (504); neither marks the connection down.
+- **Behaviour change (2026-12-25):** the packet size compared with the server's limit is the whole
+  packet (topic, properties and payload), as the server counts it. A message whose payload fitted
+  and whose packet did not was a `MqttUnavailableError`, which marks the connection down; it is a
+  `MqttMessageTooLargeError` now (mqtt-t393).
 - aws-crt ships native binaries for macOS, Linux (glibc and musl) and Windows; its install script
   only builds from source when none fits, so it stays off (`allowScripts`).
 - `native` is the aws-crt client; before the connection is open it throws `leyyo.mqtt.not-open`.
@@ -143,6 +148,7 @@ the user name and the password of the CONNECT in plain text) to any host.
 | `MQTT_AWS_HANDLER_GRACE_MS`   | `handlerGraceMs`   | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
 | `MQTT_AWS_CALL_TIMEOUT_MS`    | `callTimeoutMs`    | the longest one call may take; 120 000 by default, 0 turns it off                           |
 | `MQTT_AWS_MAX_PENDING`        | `maxPending`       | the most messages one subscriber holds; 1000 by default                                     |
+| `MQTT_AWS_RETIRED_FILTERS`    | `retiredFilters`   | filters of an earlier deploy to unsubscribe from a persistent session, split by `;`         |
 | `MQTT_AWS_EAGER`              | `eager`            | opens at bootstrap also without subscribers; off by default; `MQTT_EAGER` wins              |
 | `MQTT_AWS_LISTENERS`          | `listeners`        | `off` holds its subscribers back until `mqttSubscribers.start(...)`; `MQTT_LISTENERS` wins  |
 | `MQTT_AWS_INSECURE_REASON`    | `insecure.reason`  | the exception from the transport policy                                                     |

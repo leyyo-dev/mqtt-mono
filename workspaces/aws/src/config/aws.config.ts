@@ -134,6 +134,13 @@ export class MqttAwsConfig implements MqttAwsConf {
   @Field('leyyo.core.Integer | undefined')
   maxPending: number | undefined;
   /**
+   * `MQTT_AWS_RETIRED_FILTERS`: the filters an earlier deploy subscribed that this one no longer has, as
+   * they went to the server (`$share/<group>/<prefix>/...`), separated by `;`; unsubscribed when
+   * a persistent session opens.
+   */
+  @Field('List<leyyo.core.PlainText> | undefined')
+  retiredFilters: string[] | undefined;
+  /**
    * `MQTT_AWS_EAGER`: the connection opens at start also without subscribers; off when missing (it
    * opens on its first publish). `MQTT_EAGER` wins over it.
    */

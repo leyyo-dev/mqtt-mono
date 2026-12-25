@@ -50,6 +50,14 @@ export interface MqttJsOptions extends MqttOptions {
   readonly connectTimeoutMs?: number | undefined;
   /** The wait between two reconnects; 1000 by default, 0 for none. */
   readonly reconnectPeriodMs?: number | undefined;
+  /**
+   * The largest packet the server takes, in bytes (header, topic, properties and payload); none by
+   * default. A larger message fails with `MqttMessageTooLargeError` before it is sent. An MQTT 5
+   * server announces its limit, and the smaller of the two holds; on MQTT 3.1.1 a server cannot,
+   * and closes the connection instead, so set it there (`maxPacketBytes` of `@leyyo/mqtt-aedes`,
+   * `max_packet_size` of Mosquitto).
+   */
+  readonly maxPacketBytes?: number | undefined;
   /** A SOCKS proxy, `socks5://host:1080`; none by default. */
   readonly socksProxy?: string | undefined;
   /**
@@ -113,6 +121,12 @@ export class MqttJsConfig implements MqttJsOptions {
   /** `MQTT_JS_RECONNECT_PERIOD_MS`: the wait between two reconnects, 0 for none. */
   @Field('leyyo.core.Integer | undefined')
   reconnectPeriodMs: number | undefined;
+  /**
+   * `MQTT_JS_MAX_PACKET_BYTES`: the largest packet the server takes; for a server on MQTT 3.1.1,
+   * which cannot announce it. Read at every publish.
+   */
+  @Field('leyyo.core.Integer | undefined')
+  maxPacketBytes: number | undefined;
   /** `MQTT_JS_SOCKS_PROXY`, or `MQTTJS_SOCKS_PROXY`: a SOCKS proxy. */
   @Field('leyyo.core.PlainText | undefined')
   @Alias('MQTTJS_SOCKS_PROXY')
@@ -140,6 +154,13 @@ export class MqttJsConfig implements MqttJsOptions {
   /** `MQTT_JS_MAX_PENDING`: the most messages one subscriber holds; 1000 by default. */
   @Field('leyyo.core.Integer | undefined')
   maxPending: number | undefined;
+  /**
+   * `MQTT_JS_RETIRED_FILTERS`: the filters an earlier deploy subscribed that this one no longer has, as
+   * they went to the server (`$share/<group>/<prefix>/...`), separated by `;`; unsubscribed when
+   * a persistent session opens.
+   */
+  @Field('List<leyyo.core.PlainText> | undefined')
+  retiredFilters: string[] | undefined;
   /**
    * `MQTT_JS_EAGER`: the connection opens at start also without subscribers; off when missing (it
    * opens on its first publish). `MQTT_EAGER` wins over it.

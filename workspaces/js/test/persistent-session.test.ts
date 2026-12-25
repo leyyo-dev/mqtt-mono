@@ -1,6 +1,15 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, connections, Injectable, Input, OnVerify, Output, testResets } from '@leyyo/core';
+import {
+  config,
+  connections,
+  Injectable,
+  Input,
+  OnVerify,
+  Output,
+  provider,
+  testResets,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   MqttHost,
@@ -298,4 +307,114 @@ describe('held-back listeners', () => {
     testMatch.same(mqttSubscribers.held('kept'), ['KeptSubscriber']);
     await clean.close();
   });
+});
+
+/**
+ * Two members of a shared group on persistent sessions; the subscriber of one is gone after a
+ * deploy. Resolves with the messages the other got and the warnings of the first.
+ */
+async function lostByGoneMember(
+  server: Partial<MqttJsOptions> & { url: string },
+  isRetired: boolean,
+): Promise<{ handled: number; warnings: number }> {
+  const prefix = `rf${String(process.pid)}x${String(Date.now())}${isRetired ? 'r' : ''}`;
+  const connection = (name: string, options: Partial<MqttJsOptions> = {}): MqttJs =>
+    MqttJs.create(`${name}${isRetired ? '-r' : ''}`)
+      .configure({
+        ...server,
+        prefix,
+        clientId: `${prefix}-${name}`,
+        clean: false,
+        sessionExpirySeconds: 60,
+        ...options,
+      })
+      .attach();
+  const share = { filters: 'jobs/+', group: 'workers' };
+  const before = connection('member');
+  await before.connect();
+  await before.subscribe({ ...share, handler: () => Promise.resolve() });
+  await before.close();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const after = connection('after', {
+    clientId: `${prefix}-member`,
+    ...(isRetired ? { retiredFilters: [`$share/workers/${prefix}/jobs/+`] } : {}),
+  });
+  const stays = connection('stays');
+  let handled = 0;
+  try {
+    await stays.connect();
+    await stays.subscribe({
+      ...share,
+      handler: () => {
+        handled++;
+        return Promise.resolve();
+      },
+    });
+    await after.connect();
+    await testTool.settle(100);
+    for (let index = 0; index < 20; index++) {
+      await stays.publish(`jobs/${String(index)}`, { data: index, qos: 1 });
+    }
+    await testTool.settle(200);
+    return {
+      handled,
+      warnings: warn.mock.calls.filter((c) => String(c[0]).includes('came for no subscriber'))
+        .length,
+    };
+  } finally {
+    warn.mockRestore();
+    await after.close();
+    await stays.close();
+  }
+}
+
+describe('a filter an earlier deploy subscribed', () => {
+  test('[mqtt-t390] on aedes, a persistent session that still has it warns of the messages it loses; retiredFilters unsubscribes it', async () => {
+    const broker = AedesProvider.create().broker({ port: 0, host: '127.0.0.1' }).attach();
+    const { port } = await broker.listen();
+    const server = { url: `mqtt://127.0.0.1:${String(port)}`, protocolVersion: 4 } as const;
+    const base = { ...server, clientId: 'old', clean: false, prefix: 'old' } as const;
+    try {
+      // Aedes has no shared groups: the messages of a plain filter.
+      const before = MqttJs.create('before').configure(base).attach();
+      await before.connect();
+      await before.subscribe({ filters: 'jobs/+', handler: () => Promise.resolve() });
+      await before.close();
+      const sender = MqttJs.create('sender').configure(server).attach();
+      await sender.connect();
+      const lost = async (name: string, retiredFilters: string[]): Promise<number> => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const mqtt = MqttJs.create(name)
+          .configure({ ...base, retiredFilters })
+          .attach();
+        await mqtt.connect();
+        await testTool.settle(50);
+        await sender.publish('old/jobs/1', { data: 1, qos: 1 });
+        await sender.publish('old/jobs/2', { data: 2, qos: 1 });
+        await testTool.settle(50);
+        await mqtt.close();
+        const lines = warn.mock.calls.filter((c) => String(c[0]).includes('for no subscriber'));
+        warn.mockRestore();
+        return lines.length;
+      };
+      // One warning for both messages.
+      assert.equal(await lost('without', []), 1);
+      assert.equal(await lost('retired', ['old/jobs/+']), 0);
+      await sender.close();
+    } finally {
+      await broker.close();
+      provider.$testReset();
+    }
+  });
+
+  test.skipIf(url === undefined)(
+    '[mqtt-t391] on a server on MQTT 5, a gone member of a shared group loses its share with a warning; with retiredFilters the other members get every message',
+    async () => {
+      const server = { url: url ?? '', username: env['username'], password: env['password'] };
+      const gone = await lostByGoneMember(server, false);
+      assert.ok(gone.handled < 20, String(gone.handled));
+      assert.equal(gone.warnings, 1);
+      testMatch.same(await lostByGoneMember(server, true), { handled: 20, warnings: 0 });
+    },
+  );
 });

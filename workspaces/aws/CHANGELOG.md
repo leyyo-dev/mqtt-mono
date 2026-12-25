@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.43 (2026-12-25)
+
+mqtt: acknowledgements, reconnects and suspects hold; outgoing calls end with the message's time
+
 ## 2.0.42 (2026-12-23)
 
 mqtt: both hosts use the core's attach watch and await a leftover source; config tests take only their own keys (record-39, mqtt-352)

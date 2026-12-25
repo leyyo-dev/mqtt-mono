@@ -1,4 +1,5 @@
 import {
+  callSignal,
   asl,
   builtin,
   compileHandler,
@@ -1124,8 +1125,13 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
     // The plan joins an `mqtt` context forked from the one the connection opened, with its
     // correlation id and messaging fields; the message itself stays in the handler context
     // (ctx.6.2). As an `mqtt` call its writes are checked against the field rules.
+    // Read before the plan makes its own context the source: the time limit of the message.
+    const cut = callSignal.signal;
     const result = await asl.fork(MQTT_CONTEXT, () =>
       plan.invoke(message.data, (ctx) => {
+        if (cut !== undefined) {
+          ctx.$leyyo.follow(cut);
+        }
         ctx.setLocal(MQTT_MESSAGE, message);
       }),
     );

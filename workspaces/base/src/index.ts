@@ -40,7 +40,14 @@ export {
   type MqttWireIncoming,
   type MqttWireOutgoing,
 } from './base.ts';
-export { DIRECT_TOPIC, mqttMetrics, type MqttMetrics, type MqttReceiveResult } from './metrics.ts';
+export {
+  DIRECT_TOPIC,
+  mqttMetrics,
+  UNMATCHED_FILTER,
+  type MqttMetrics,
+  type MqttReceiveResult,
+} from './metrics.ts';
+export { publishBytesOf } from './packet-size.ts';
 export { mqttCall, type MqttCallFields } from './mqtt-call.ctx.ts';
 export { MqttFormatItems, type MqttFormat } from './mqtt-format.ts';
 export { CloudEventsModeItems, type CloudEventsMode } from './cloud-events-mode.ts';

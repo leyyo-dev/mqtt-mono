@@ -66,6 +66,8 @@ MqttJs.create('devices')
   MQTT 3.1.1 has no expiry: the server keeps a persistent session as long as it wants.
   With `listeners: false` the start refuses it (`leyyo.mqtt.persistent-held-back`): its queue
   would come before the held-back subscribers.
+  The server keeps the filters of an earlier deploy too: see "A filter a deploy removed" in the
+  README of `@leyyo/mqtt`.
 - A publish or a filter the server refused for a quota (MQTT 5 reason code 0x97) is a
   `MqttQuotaError` (429), which does not mark the connection down; other refusals are
   `MqttPublishRefusedError` / `MqttSubscriptionRefusedError`.
@@ -85,7 +87,25 @@ MqttJs.create('devices')
   refusal that comes later is logged as an error instead of thrown. Calls from outside a handler
   wait for the server.
 - A refused filter is a `MqttSubscriptionRefusedError`; a message over the server's maximum packet
-  size a `MqttMessageTooLargeError`.
+  size a `MqttMessageTooLargeError`, before it is sent. The whole packet counts (header, topic,
+  properties and payload), not the payload alone. An MQTT 5 server announces its limit; on
+  MQTT 3.1.1 it cannot and closes the connection instead, so give it as `maxPacketBytes`
+  (`MQTT_JS_MAX_PACKET_BYTES`), e.g. 1048576 for a broker of `@leyyo/mqtt-aedes` with its default,
+  or `max_packet_size` of Mosquitto (mqtt-t385, mqtt-t386).
+- A stored QoS 1 or 2 message on which the server closed five connections in a row, over at least
+  two minutes (too large, or a topic it does not allow), is given up: an error is logged, its publish, when still awaited,
+  fails with `MqttPublishRefusedError`, and the messages behind it go out (mqtt-t384). An outage
+  never counts: only a connection the server accepted and then closed on that message does.
+  Until then the message is kept and the ones behind it wait; the fifth close logs a warning.
+
+  **Behaviour change (2026-12-25):** the two minutes are new. A server whose own store is away for
+  a few seconds closes on a good message too, which was given up within a second (mqtt-t396). A
+  message that is really too large now holds the connection for two minutes and its publish ends
+  with `MqttTimeoutError` at `callTimeoutMs`; set `maxPacketBytes`, so it fails before it is sent.
+
+  **Behaviour change (2026-12-24):** before, only the payload was measured, and MQTT.js sent such
+  a message again after every reconnect without end, so nothing else got through the connection.
+
 - `native` is the MQTT.js client; before the connection is open it throws `leyyo.mqtt.not-open`.
   Await `connect()` before reading it, read it after a publish, or make the connection eager.
 - MQTT.js is re-exported as `mqttjs` from the `/sdk` entry only, for its types and what Leyyo does
@@ -130,6 +150,7 @@ password of the CONNECT in plain text) went as they were.
 | `MQTT_JS_SESSION_EXPIRY_SECONDS` | `sessionExpirySeconds` | how long a persistent session outlives its connection (MQTT 5); one day (86 400) by default |
 | `MQTT_JS_CONNECT_TIMEOUT_MS`     | `connectTimeoutMs`     | 30 000 by default                                                                           |
 | `MQTT_JS_RECONNECT_PERIOD_MS`    | `reconnectPeriodMs`    | 1000 by default, 0 for none                                                                 |
+| `MQTT_JS_MAX_PACKET_BYTES`       | `maxPacketBytes`       | the largest packet the server takes; needed on MQTT 3.1.1; no limit by default              |
 | `MQTT_JS_SOCKS_PROXY`            | `socksProxy`           | alias `MQTTJS_SOCKS_PROXY` of MQTT.js                                                       |
 | `MQTT_JS_PREFIX`                 | `prefix`               | a first topic segment on the wire                                                           |
 | `MQTT_JS_IS_BAGGAGE_TRUSTED`     | `isBaggageTrusted`     | received baggage enters the context; unset leaves it to `PROPAGATION_TRUSTED_KINDS`         |
@@ -137,6 +158,7 @@ password of the CONNECT in plain text) went as they were.
 | `MQTT_JS_HANDLER_GRACE_MS`       | `handlerGraceMs`       | how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) by default |
 | `MQTT_JS_CALL_TIMEOUT_MS`        | `callTimeoutMs`        | the longest one call may take; 120 000 by default, 0 turns it off                           |
 | `MQTT_JS_MAX_PENDING`            | `maxPending`           | the most messages one subscriber holds; 1000 by default                                     |
+| `MQTT_JS_RETIRED_FILTERS`        | `retiredFilters`       | filters of an earlier deploy to unsubscribe from a persistent session, split by `;`         |
 | `MQTT_JS_EAGER`                  | `eager`                | opens at bootstrap also without subscribers; off by default; `MQTT_EAGER` wins              |
 | `MQTT_JS_LISTENERS`              | `listeners`            | `off` holds its subscribers back until `mqttSubscribers.start(...)`; `MQTT_LISTENERS` wins  |
 | `MQTT_JS_INSECURE_REASON`        | `insecure.reason`      | the exception from the transport policy                                                     |

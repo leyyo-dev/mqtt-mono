@@ -374,7 +374,7 @@ export class MqttHost {
     return {
       area: 'mqtt',
       name: mqtt.name,
-      open: () => this._open(mqtt),
+      open: (signal?: AbortSignal) => this._open(mqtt, signal),
       probe: () => connections.probe(mqtt),
       restore: () => this._restore(mqtt.name),
       unavailable: () =>
@@ -389,9 +389,11 @@ export class MqttHost {
    * connection to it attached with it, or used first in the same turn, finds its port. Without
    * such a listen going on it opens at once.
    */
-  private _open(mqtt: MqttBase): Promise<void> {
+  private _open(mqtt: MqttBase, signal?: AbortSignal): Promise<void> {
     const listening = mqttBrokerAttachWatch.pending();
-    return listening === undefined ? mqtt.connect() : listening.then(() => mqtt.connect());
+    return listening === undefined
+      ? mqtt.connect(signal)
+      : listening.then(() => mqtt.connect(signal));
   }
 
   /** The subscribers held back on a connection, for its check; `undefined` without any. */

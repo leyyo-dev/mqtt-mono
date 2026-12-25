@@ -22,6 +22,7 @@ import {
   type MqttWireFilter,
   type MqttWireOutgoing,
   type MqttHook,
+  publishBytesOf,
 } from '@leyyo/mqtt';
 import type * as AwsCrtModule from 'aws-crt';
 import type { iot, mqtt5 } from 'aws-crt';
@@ -189,8 +190,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
     signal?.throwIfAborted();
     // A client that lost its connection may still be trying to reconnect: it is ended first, so
     // there is never a second client (two sessions with one client id throw each other out).
-    const isReplacing = this._client !== undefined;
-    if (isReplacing) {
+    if (this._client !== undefined) {
       await this.disconnect(signal);
     }
     // Loaded on the first open: an application whose connection never opens never loads aws-crt.
@@ -294,7 +294,7 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
       signal?.removeEventListener('abort', onAbort);
     }
     this._client = client;
-    if (isReplacing) {
+    if (this.isReopening) {
       await this.resubscribe();
     }
   }
@@ -346,7 +346,8 @@ export class MqttAws extends MqttBase<mqtt5.Mqtt5Client, MqttAwsOptions, MqttAws
 
   protected async send(topic: string, message: MqttWireOutgoing): Promise<void> {
     const limitBytes = this._limitBytes;
-    const bytes = message.payload.byteLength;
+    // As the server counts: the whole packet, not the payload.
+    const bytes = publishBytesOf(topic, message, true);
     if (limitBytes !== undefined && bytes > limitBytes) {
       throw new MqttMessageTooLargeError({
         connection: this.name,

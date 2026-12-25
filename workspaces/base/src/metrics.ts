@@ -2,10 +2,14 @@ import { metricFactory, testResets, type MetricCounter, type MetricHistogram } f
 
 /**
  * How a received message ended: handled, failed in its handler, a payload it could not read,
- * dropped because its subscriber held `maxPending` messages already, or expired: received after
- * its deadline (`deadline` of `publish`) and not handled.
+ * dropped because its subscriber held `maxPending` messages already, expired: received after
+ * its deadline (`deadline` of `publish`) and not handled, or unmatched: no subscriber of the
+ * connection has a filter for it (`UNMATCHED_FILTER`).
  */
-export type MqttReceiveResult = 'ok' | 'failed' | 'invalid' | 'dropped' | 'expired';
+export type MqttReceiveResult = 'ok' | 'failed' | 'invalid' | 'dropped' | 'expired' | 'unmatched';
+
+/** The `filter` label of a received message that no subscriber has a filter for. */
+export const UNMATCHED_FILTER = '(none)';
 
 /** The `topic` label of a message published without a template. */
 export const DIRECT_TOPIC = '(direct)';

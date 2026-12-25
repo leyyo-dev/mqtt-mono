@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.32 (2026-12-25)
+
+mqtt: acknowledgements, reconnects and suspects hold; outgoing calls end with the message's time
+
 ## 2.0.31 (2026-12-24)
 
 the clustered embedded broker runs on Redis Sentinel; a SUBSCRIBE of several filters is answered and a connected subscriber loses no QoS 1/2 message that came out of order (mqtt-324)

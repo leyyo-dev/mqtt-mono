@@ -66,6 +66,33 @@ change with their order. A message whose identifier names no subscriber that mat
 changed by the deploy, or such a collision) goes to every subscriber whose filter matches, never
 acknowledged without a handler (mqtt-t239, mqtt-t240); a server that sent it a copy per
 subscription may then deliver it twice to one, as at-least-once allows (see `limits.md`).
+
+### A filter a deploy removed
+
+A persistent session keeps its subscriptions on the server. When a deploy removes a subscriber, or
+changes its filter, group or `prefix`, the server goes on sending the messages of the old filter to
+this connection; for a shared group it takes them from the members that would handle them. The
+connection has no subscriber for them, so they are acknowledged and lost. MQTT has no question that
+lists the subscriptions of a session, so the connection cannot find them itself.
+
+- **Behaviour change (2026-12-25):** such a message is no longer silent. The connection warns
+  (`MQTT messages came for no subscriber and were lost`, at most once a minute, with their count and
+  the last topic) and counts it as `unmatched` in `mqtt_messages_received_total`, with the filter
+  `(none)` (mqtt-t390).
+- Name the old filter in `retiredFilters` (`MQTT_JS_RETIRED_FILTERS`), as the server has it, with
+  the group and the prefix: `retiredFilters: ['$share/workers/prod/jobs/+']`. The connection
+  unsubscribes it each time it opens a persistent session; a filter that is subscribed now stays.
+  Remove the entry once every pod ran with it (mqtt-t390, mqtt-t391).
+
+### An open that is given up
+
+**Behaviour change (2026-12-25):** `connect(signal?)` takes an abort signal, and the shared first
+open gives its own (`CONNECTIONS_OPEN_TIMEOUT_MS` of `@leyyo/core`). An open that is aborted fails
+at once with `MqttUnavailableError`, the next call opens again instead of waiting for the one that
+hangs, and a client that opens late is closed (mqtt-t388, mqtt-t389).
+
+### In a task
+
 In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the publishers are declared, but no
 subscriber is subscribed, so a connection opens on the task's first publish (an eager one at
 bootstrap); the in-process broker of
@@ -137,6 +164,16 @@ await devices.subscribe({
   subscriber whose handler closes. A message whose handler fails once aborted is counted `dropped`
   and is not acknowledged, so the server sends it again to the next session; one whose handler
   ends well is acknowledged.
+- **Behaviour change (2026-12-25):** an outgoing call made in a handler without a signal of its own
+  (`@leyyo/http`, and whatever reads `callSignal.signal` or a subscriber's `ctx.signal`) is cut with
+  `HandlerTimeoutError` when `handlerTimeoutMs` is over; before, nothing cut it. A stop or a close
+  does **not** cut it, so a deploy never cuts a payment in flight; a handler that passes its own
+  `signal` argument on sees no difference, that one aborts at a stop too. Once the budget of a
+  shutdown is over the call still runs, until its own time limit or the end of the process; its
+  message was not acknowledged, so the server sends it again (QoS 1 and 2) and the handler must be
+  idempotent. Each message has a signal of its own, which nothing aborts once its handler ended. The
+  calls of an `@Isolated()` subscriber end with its worker thread, at a stop too (mqtt-t402,
+  mqtt-t403, mqtt-t404).
 - A pause of the hub (see "Pausing subscribers") aborts no signal: the messages already received
   are handled and acknowledged, and none comes again.
 - `drain()` and `close()` called from a handler do not wait for that handler's own subscriber
@@ -857,7 +894,8 @@ mqtt-t288, mqtt-t289).
 Labels never carry a filled topic, which may hold ids without bound (mqtt-t105). `topic` is the template of
 `@PublishTopic` (`devices/{deviceId}/commands`), or the `template` given to `publish`; a plain
 `publish(topic, ...)` without one is labelled `(direct)` (`DIRECT_TOPIC`). `clearRetained` is not
-counted. `filter` is the filter of the subscription that matched (`devices/+/telemetry`). `result`
+counted. `filter` is the filter of the subscription that matched (`devices/+/telemetry`), or `(none)` for a
+message no subscriber has a filter for (`unmatched`). `result`
 is `ok`, `failed` (the handler threw, `@Input` included), `invalid` (a payload the format cannot
 read, e.g. not JSON; it has no duration), `dropped` (its subscriber held `maxPending` messages, or a stop or a close aborted its
 handler) or `expired` (received after the `deadline` it was published with and not handled; no

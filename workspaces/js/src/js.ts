@@ -18,6 +18,7 @@ import {
   MqttSubscriptionRefusedError,
   MqttUnavailableError,
   type MqttSettings,
+  publishBytesOf,
   type MqttWireFilter,
   type MqttWireOutgoing,
   type MqttHook,
@@ -52,6 +53,20 @@ const URL_KEYS: readonly string[] = ['host', 'hostname', 'port', 'protocol', 'pa
  * neither the options nor `.native(...)` say: one day.
  */
 const SESSION_EXPIRY_SECONDS = 86_400;
+
+/**
+ * How many connections in a row may close on the same stored message, sent again and never
+ * acknowledged, before it is given up. MQTT.js sends the stored messages one at a time after a
+ * CONNACK, so the message that was out when the connection closed is the one the server closes on.
+ */
+const MAX_REDELIVERIES = 5;
+/**
+ * How long the server must have closed on it before that. A server whose own store is away for a
+ * moment closes on a good message too, and a fast reconnect reaches the count within a second.
+ */
+const KEEP_SUSPECT_MS = 120_000;
+/** The error MQTT.js fails the publish of a removed message with. */
+const REMOVED = 'Message removed';
 
 /** The reason code of a refused subscription in a SUBACK. */
 const REFUSED = 0x80;
@@ -107,6 +122,7 @@ function headersOf(packet: IPublishPacket): Record<string, string> {
 export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
   private readonly _library: MqttJsNative;
   private _client: MqttClient | undefined;
+  /** The largest packet the server takes, as it said (MQTT 5). */
   private _limitBytes: number | undefined;
   /** Set while a received message of this connection is handled; MQTT.js reads nothing meanwhile. */
   private readonly _handling = new AsyncLocalStorage<true>();
@@ -243,8 +259,7 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     ]) as IClientOptions;
     // A client that lost its connection may still be reconnecting: it is ended first, so there is
     // never a second client (two sessions with one client id throw each other out).
-    const isReplacing = this._client !== undefined;
-    if (isReplacing) {
+    if (this._client !== undefined) {
       await this.disconnect(signal);
     }
     // Loaded on the first open: an application whose connection never opens never loads MQTT.js.
@@ -299,6 +314,7 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       // The largest packet the server takes, when it says (MQTT 5).
       this._limitBytes = connack.properties?.maximumPacketSize;
     });
+    this._watchRedelivery(client);
     await new Promise<void>((resolve, reject) => {
       const cleanup = (): void => {
         client.off('connect', onConnect);
@@ -337,10 +353,102 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
       signal.throwIfAborted();
     }
     this._client = client;
-    if (isReplacing) {
+    if (this.isReopening) {
       // A new client: the server knows the subscriptions only when it kept the session.
       await this.resubscribe();
     }
+  }
+
+  /**
+   * Gives up a stored QoS 1 or 2 message the server closes the connection on (over its maximum
+   * packet size, which MQTT 3.1.1 cannot announce, or not allowed): MQTT.js would send it again
+   * after every reconnect, and the connection would never carry anything else. `connect` comes only
+   * once every stored message was acknowledged, so what is sent between the CONNACK and it is sent
+   * again. An outage never counts: without a CONNACK nothing is sent, and the time starts anew
+   * after it. Until `KEEP_SUSPECT_MS` passed the message is kept, with one warning.
+   */
+  private _watchRedelivery(client: MqttClient): void {
+    let isRedelivering = false;
+    let sentId: number | undefined;
+    let suspect: { readonly id: number; readonly sinceMs: number; closes: number } | undefined;
+    client.on('packetreceive', (packet) => {
+      if (packet.cmd === 'connack') {
+        isRedelivering = true;
+        sentId = undefined;
+      } else if (
+        (packet.cmd === 'puback' || packet.cmd === 'pubrec') &&
+        packet.messageId === sentId
+      ) {
+        sentId = undefined;
+      }
+    });
+    client.on('packetsend', (packet) => {
+      if (isRedelivering && packet.cmd === 'publish' && packet.qos > 0) {
+        sentId = packet.messageId;
+      }
+    });
+    client.on('connect', () => {
+      isRedelivering = false;
+      suspect = undefined;
+    });
+    client.on('close', () => {
+      const wasAccepted = isRedelivering;
+      const id = sentId;
+      isRedelivering = false;
+      sentId = undefined;
+      if (!wasAccepted) {
+        suspect = undefined;
+        return;
+      }
+      if (id === undefined) {
+        return;
+      }
+      if (suspect?.id !== id) {
+        suspect = { id, sinceMs: performance.now(), closes: 0 };
+      }
+      const { closes } = suspect;
+      suspect.closes = closes + 1;
+      if (closes + 1 === MAX_REDELIVERIES) {
+        this._warnSuspect(id);
+      }
+      if (
+        closes + 1 >= MAX_REDELIVERIES &&
+        performance.now() - suspect.sinceMs >= KEEP_SUSPECT_MS
+      ) {
+        suspect = undefined;
+        // After every listener of this event: MQTT.js still reads its store in one of them.
+        queueMicrotask(() => {
+          this._giveUp(client, id, closes + 1);
+        });
+      }
+    });
+  }
+
+  /** Tells of a message that keeps the later ones waiting. */
+  private _warnSuspect(messageId: number): void {
+    log.warn('the MQTT server closes the connection each time a message is sent; it is kept', {
+      mqtt: this.name,
+      messageId,
+      closes: MAX_REDELIVERIES,
+      keepMs: KEEP_SUSPECT_MS,
+      hint: 'The store of the server is away, or the message is over its maximum packet size or on a topic it does not allow; the messages behind it wait.',
+    });
+  }
+
+  /** Takes a message out of the outgoing store; its publish, when still awaited, fails. */
+  private _giveUp(client: MqttClient, messageId: number, closes: number): void {
+    log.error(
+      'an MQTT message was given up: the server closed the connection each time it was sent',
+      undefined,
+      {
+        mqtt: this.name,
+        messageId,
+        closes,
+        hint: 'The message is likely over the maximum packet size of the server, or its topic is not allowed.',
+        fix: 'Set maxPacketBytes (MQTT_JS_MAX_PACKET_BYTES) to the limit of the server, so a larger message fails before it is sent.',
+      },
+    );
+    client.removeOutgoingMessage(messageId);
   }
 
   /**
@@ -450,8 +558,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
 
   protected async send(topic: string, message: MqttWireOutgoing): Promise<void> {
     const client = this._ready();
-    const limitBytes = this._limitBytes;
-    const bytes = message.payload.byteLength;
+    const limitBytes = this._packetLimit();
+    const bytes = publishBytesOf(topic, message, this.hasProperties);
     if (limitBytes !== undefined && bytes > limitBytes) {
       throw new MqttMessageTooLargeError({
         connection: this.name,
@@ -482,7 +590,7 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     // mqtt.js takes a Buffer; a view over the same bytes, without a copy.
     const payload = Buffer.isBuffer(message.payload)
       ? message.payload
-      : Buffer.from(message.payload.buffer, message.payload.byteOffset, bytes);
+      : Buffer.from(message.payload.buffer, message.payload.byteOffset, message.payload.byteLength);
     try {
       await (message.qos > 0 && this._isHandling()
         ? this._publishTaken(client, topic, payload, options)
@@ -490,6 +598,14 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
     } catch (e) {
       throw e instanceof Error ? this._publishError(e, topic) : e;
     }
+  }
+
+  /** The largest packet to send: the smaller of the server's limit and `maxPacketBytes`. */
+  private _packetLimit(): number | undefined {
+    const limits = [this._limitBytes, this.resolved().maxPacketBytes].filter(
+      (l) => l !== undefined,
+    );
+    return limits.length === 0 ? undefined : Math.min(...limits);
   }
 
   protected async subscribeWire(filters: readonly MqttWireFilter[], id: number): Promise<void> {
@@ -571,7 +687,9 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
             }
           },
         },
-        (e) => {
+        // MQTT.js gives `null` for an acknowledged message.
+        (given: Error | null | undefined) => {
+          const e = given ?? undefined;
           if (!isSettled) {
             isSettled = true;
             if (e === undefined) {
@@ -629,7 +747,8 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
 
   /**
    * The error of a failed publish: a PUBACK (MQTT 5) refused for a quota as `MqttQuotaError` (it
-   * does not mark the connection down), any other refused one as `MqttPublishRefusedError`.
+   * does not mark the connection down), any other refused one, and a message given up (`_giveUp`),
+   * as `MqttPublishRefusedError`.
    */
   private _publishError(e: Error, topic: string): Error {
     // MQTT.js fails the call with the reason code of a refused PUBACK (MQTT 5).
@@ -646,6 +765,13 @@ export class MqttJs extends MqttBase<MqttClient, MqttJsOptions> {
         connection: this.name,
         driver: this.tech,
         reasonCode: e.code,
+        $sensitive: { topic },
+      });
+    }
+    if (e.message === REMOVED) {
+      return MqttPublishRefusedError.from(e, {
+        connection: this.name,
+        driver: this.tech,
         $sensitive: { topic },
       });
     }
