@@ -1,6 +1,7 @@
 import type { Redis } from '@leyyo/cache-ioredis/sdk';
 import { logger } from '@leyyo/core';
 import { MqttUnavailableError } from '@leyyo/mqtt';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The three connections of a clustered broker. */
 export interface RedisLinkClients {
@@ -12,7 +13,7 @@ export interface RedisLinkClients {
 /** The commands that pass while the link is down. */
 const PROBES: ReadonlySet<string> = new Set(['ping', 'info']);
 
-const log = logger.named('leyyo.mqtt.AedesRedis');
+const log = logger.named(FQN.of('AedesRedis'));
 
 /**
  * The three Redis connections of a clustered broker as one link: the pod takes a message only

@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { AedesProvider, AedesSetup, type AedesSetupOptions } from './aedes.ts';
 export type { AedesCluster, AedesClusterParts } from './aedes-cluster.ts';

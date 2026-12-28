@@ -11,9 +11,10 @@ import {
 import type { MqttOptions } from '@leyyo/mqtt';
 import type { auth } from 'aws-crt';
 import type { MqttAwsAuth } from '../mqtt-aws-auth.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `MqttAwsConfig`, its token in `.configure(...)`. */
-export const MQTT_AWS_CONFIG = 'leyyo.mqtt.aws.MqttAwsConfig';
+export const MQTT_AWS_CONFIG = FQN.of('MqttAwsConfig');
 
 /** What the environment can carry of an AWS IoT connection: `MqttAwsConfig` implements it. */
 export interface MqttAwsConf extends MqttOptions {

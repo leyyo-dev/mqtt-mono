@@ -3,7 +3,7 @@
 import { defineLiteral } from '@leyyo/core';
 import { CloudEventsModeItems } from './cloud-events-mode.ts';
 import { MqttConnectionScopeItems } from './mqtt-connection-scope.ts';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 import { MqttFormatItems } from './mqtt-format.ts';
 import { SubscriberStatusItems } from './subscriber-status.ts';
 

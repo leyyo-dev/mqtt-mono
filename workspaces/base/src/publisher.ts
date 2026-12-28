@@ -21,7 +21,7 @@ import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts, type MqttRef } from './pool.ts';
 import { mqttRelay } from './relay.ts';
 import { mqttTopic } from './topic.ts';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** Options of `@MqttPublisher`. */
 export interface MqttPublisherOptions {
@@ -122,7 +122,7 @@ const publishTopicDef = builtin(FQN.of('PublishTopic'), () =>
  * ```
  */
 export const MqttPublisher = publisherDef.factory(
-  (options?: MqttPublisherOptions): UniversalDecorator =>
+  (options?: MqttPublisherOptions): UniversalDecorator<'class'> =>
     (value, context) => {
       publisherDef.decorate(options)(value, context);
       context.addInitializer(function (this: unknown) {

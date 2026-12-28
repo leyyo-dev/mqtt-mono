@@ -41,9 +41,9 @@ import { MqttUnavailableError } from './errors/mqtt-unavailable.error.ts';
 import type { MqttFormat } from './mqtt-format.ts';
 import { mqtts, type MqttRef } from './pool.ts';
 import { mqttTopic } from './topic.ts';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.mqtt.MqttSubscriberPool');
+const log = logger.named(FQN.of('MqttSubscriberPool'));
 
 /**
  * A subscriber method: prepared for `mount`, or of an optional connection that is down, subscribed

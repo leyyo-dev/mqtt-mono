@@ -46,6 +46,7 @@ import type { CloudEventsMode } from './cloud-events-mode.ts';
 import { mqttRelay } from './relay.ts';
 import type { SubscriberStatus } from './subscriber-status.ts';
 import { mqttTopic } from './topic.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** A `data-version` header: a positive integer without leading zeros. */
 const DATA_VERSION = /^[1-9][0-9]*$/;
@@ -422,7 +423,7 @@ const CONTENT_TYPES: Readonly<Record<MqttFormat, string>> = {
   binary: 'application/octet-stream',
 };
 
-const log = logger.named('leyyo.mqtt.MqttBase');
+const log = logger.named(FQN.of('MqttBase'));
 
 /** How a subscriber of the pod is doing: an entry of `MqttBase.subscribers()`. */
 export interface MqttSubscriberState {

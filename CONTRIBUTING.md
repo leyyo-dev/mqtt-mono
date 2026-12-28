@@ -176,7 +176,7 @@ standard TC39 decorators, `@leyyo/core` imported first.
   The base gives it as `own` to `sourceHookTool.opened` and `closed`; `mqtts.hook(...)` takes
   `HookAddOptions` (`override`). A new driver forwards `hooks` the same way. The broker
   providers (`@leyyo/mqtt-aedes`) are not data sources and have no `.hook(...)`.
-- Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
+- Every package registers itself with `packageGuard` in `src/leyyo/guard.ts`, the first import of its
   `index.ts`.
 
 ## Rules shared by the messaging areas

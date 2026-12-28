@@ -24,8 +24,9 @@ import { mqtts } from './pool.ts';
 import { mqttPublishers } from './publisher.ts';
 import { mqttSubscribers } from './subscriber.ts';
 import { mqttRelay } from './relay.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.mqtt.MqttHost');
+const log = logger.named(FQN.of('MqttHost'));
 /** The watch of the pool (`createAttachWatch` of `@leyyo/core`): the connections attached late. */
 const watch = mqtts.$leyyo.watch;
 

@@ -1,8 +1,9 @@
 import { Config, Field } from '@leyyo/core';
 import type { CloudEventsMode } from '../cloud-events-mode.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `MqttConfig`. */
-export const MQTT_CONFIG = 'leyyo.mqtt.MqttConfig';
+export const MQTT_CONFIG = FQN.of('MqttConfig');
 
 /**
  * The settings of every MQTT connection of the process, `MQTT_*`: operations force an open or hold

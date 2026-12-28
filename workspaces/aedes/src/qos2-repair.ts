@@ -1,5 +1,6 @@
 import { logger } from '@leyyo/core';
 import type { Aedes } from 'aedes';
+import { FQN } from './leyyo/namespace.ts';
 
 /** A client and a packet of Aedes, as far as they are used here. */
 interface Sender {
@@ -19,7 +20,7 @@ interface IncomingStore {
 type Done = (error?: unknown) => void;
 type Publish = (packet: Sent, client: Sender | Done | null, done?: Done) => void;
 
-const log = logger.named('leyyo.mqtt.AedesProvider');
+const log = logger.named(FQN.of('AedesProvider'));
 
 /** The most QoS 2 messages remembered as stored but not published; the oldest goes first. */
 const MAX_UNPUBLISHED = 10_000;

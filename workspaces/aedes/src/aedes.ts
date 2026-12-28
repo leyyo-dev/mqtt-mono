@@ -19,6 +19,7 @@ import { PacketLimitStream } from './packet-limit.ts';
 import { OwnHold } from './own-hold.ts';
 import { Qos1Repair } from './qos1-repair.ts';
 import { Qos2Repair } from './qos2-repair.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** Options an Aedes setup collects, by setup method. */
 export interface AedesSetupOptions extends MqttBrokerSetupOptions {
@@ -52,7 +53,7 @@ export class AedesSetup extends MqttBrokerSetup<AedesProvider, AedesSetupOptions
  */
 const CLUSTER_CLOSE_MS = 5000;
 
-const log = logger.named('leyyo.mqtt.AedesProvider');
+const log = logger.named(FQN.of('AedesProvider'));
 
 /** The subprotocols of MQTT over WebSocket: 3.1.1 (and 5), then 3.1. */
 const WS_PROTOCOLS = ['mqtt', 'mqttv3.1'] as const;

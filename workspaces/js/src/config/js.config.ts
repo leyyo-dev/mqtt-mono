@@ -9,9 +9,10 @@ import {
   type TransportInsecure,
 } from '@leyyo/core';
 import type { MqttOptions } from '@leyyo/mqtt';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `MqttJsConfig`, its token in `.configure(...)`. */
-export const MQTT_JS_CONFIG = 'leyyo.mqtt.js.MqttJsConfig';
+export const MQTT_JS_CONFIG = FQN.of('MqttJsConfig');
 
 /** The MQTT version of a connection: 3 (3.1), 4 (3.1.1) or 5 (the default). */
 export type MqttJsProtocolVersion = 3 | 4 | 5;

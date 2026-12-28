@@ -1,5 +1,5 @@
 import { ErrorDef, TooManyRequestsError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 import { MQTT_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
@@ -7,9 +7,8 @@ import { MQTT_INTERNAL_PARAMS } from './internal-params.ts';
  * or a SUBACK), throttling. Retrying later or slower may help (429, `dsr.10.2`); the connection
  * stays up.
  */
-@ErrorDef({
+@ErrorDef(FQN, {
   message: 'MQTT {{connection}} refused the call: a limit was reached ({{op}})',
-  fqn: FQN.of('MqttQuotaError'),
   internalParams: MQTT_INTERNAL_PARAMS,
 })
 export class MqttQuotaError extends TooManyRequestsError {}

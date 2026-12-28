@@ -7,6 +7,7 @@ import type { AedesCluster, AedesClusterParts } from '@leyyo/mqtt-aedes';
 import { ChannelPrefix } from './channel-prefix.ts';
 import { RedisLink } from './redis-link.ts';
 import { SubscriptionGuard } from './subscription-guard.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The options of `AedesRedis.create(...)`. */
 export interface AedesRedisOptions {
@@ -33,7 +34,7 @@ interface StatefulEmitter {
   readonly state: { on(event: 'error', listener: (e: unknown) => void): unknown };
 }
 
-const log = logger.named('leyyo.mqtt.AedesRedis');
+const log = logger.named(FQN.of('AedesRedis'));
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
