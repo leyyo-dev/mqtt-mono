@@ -1,4 +1,4 @@
-import { cache } from '@leyyo/cache';
+import { cache, CacheUnavailableError } from '@leyyo/cache';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import type { Redis, RedisOptions } from '@leyyo/cache-ioredis/sdk';
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
@@ -121,9 +121,11 @@ export class AedesRedis implements AedesCluster {
     try {
       await connection.connect();
     } catch (e) {
-      // A config or developer error stays one; a failure of the library (ioredis's own error for
-      // a server that is away) becomes the 503 of the area.
-      throw e instanceof BaseError ? e : MqttUnavailableError.from(e, unavailable);
+      // A config or developer error stays one; a server that is away (the cache's own 503, or a raw
+      // failure of the library) becomes the 503 of the area.
+      throw e instanceof BaseError && !(e instanceof CacheUnavailableError)
+        ? e
+        : MqttUnavailableError.from(e, unavailable);
     }
     // Not a Cluster: the topology was checked.
     const root = connection.native as Redis;

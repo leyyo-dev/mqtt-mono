@@ -9,6 +9,11 @@
     "paused": "Paused",
     "down": "Down"
   },
+  "leyyo.mqtt.CloudEventsMode": {
+    "off": "Off",
+    "binary": "Attributes in headers",
+    "structured": "Whole event in the body"
+  },
   "leyyo.mqtt.error": {
     "MqttMessageTooLargeError": "MQTT {{connection}} refused a message of {{bytes}} bytes: the limit is {{limitBytes}} bytes",
     "MqttPublishRefusedError": "MQTT {{connection}} refused a message",

@@ -114,7 +114,7 @@ leyyo/pubsub-mono):
 A class marked `@Lazy()` of `@leyyo/core` (common-1475) keeps its declaration on its class, as
 `@Lazy()` listeners of leyyo/broker-mono do:
 
-1. **The record is read at start.** `leyyo gen` writes the arguments of `@MqttSubscriber` and of
+1. **The record is read at start.** `leyyo extract` writes the arguments of `@MqttSubscriber` and of
    each `@OnTopic` as written (`@OnTopic` keeps them with `lazyRecords.keepArgs`, so the loaded
    class compares alike), and the start subscribes from them without importing the class.
 2. **One subscription per method.** A recorded subscriber subscribes as an eager class does, each
@@ -127,7 +127,7 @@ A class marked `@Lazy()` of `@leyyo/core` (common-1475) keeps its declaration on
 4. **Inherited handlers count.** The record holds the `@OnTopic` methods of the class and of the
    classes of the package it extends, as `lazyRecords.hostDataOf` reads the loaded class: a
    decorated override replaces the base's handler, an undecorated one keeps it. A base outside the
-   package is a `leyyo gen` problem, since its decorators cannot be read from the source.
+   package is a `leyyo extract` problem, since its decorators cannot be read from the source.
 
 ## 2026-11-28: publishers in an isolated worker
 

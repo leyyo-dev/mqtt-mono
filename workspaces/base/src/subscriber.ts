@@ -78,7 +78,7 @@ interface CompiledMethod {
 
 /**
  * A lazy subscriber, its class loaded on its first message: declared with `mqttSubscribers.lazy`,
- * or a class of `@Lazy()` known from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`).
+ * or a class of `@Lazy()` known from its record (`src/leyyo/gen/lazy.ts` of `leyyo extract`).
  */
 interface LazySubscriber {
   readonly options: MqttLazySubscriberOptions;
@@ -270,7 +270,7 @@ export interface MqttSubscriberPool {
    * and the checks of a filter.
    *
    * A class of `@Lazy()` with a record (`lazyRecords.of('mqtt-subscriber')`, registered by
-   * `src/leyyo.lazy.gen.ts`) subscribes from the record, importing nothing, one subscription per
+   * `src/leyyo/gen/lazy.ts`) subscribes from the record, importing nothing, one subscription per
    * `@OnTopic` method with its options as a decorated class does, and loads on its first message;
    * its class is compared with the record then (`lazyRecords.verify`: a stale record is a developer
    * warning, and a message of a recorded filter its class no longer handles fails like any handler
@@ -440,7 +440,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
           {
             subscriber: record.fqn,
             file: record.file,
-            hint: 'A subscriber is known by its FQN and subscribes once, so it has one declaration: the record leyyo gen wrote of its @Lazy() class, or mqttSubscribers.lazy.',
+            hint: 'A subscriber is known by its FQN and subscribes once, so it has one declaration: the record leyyo extract wrote of its @Lazy() class, or mqttSubscribers.lazy.',
             fix: `Keep @Lazy() on the class and remove mqttSubscribers.lazy('${record.fqn}', { ... }), or the other way round.`,
           },
         );
@@ -708,8 +708,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
           {
             subscriber: fqn,
             filter: message.filter,
-            hint: 'The subscriber subscribed at start to the filters of its record; its class, loaded since, has no @OnTopic method of this one, so leyyo gen was not run after the class changed.',
-            fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again.',
+            hint: 'The subscriber subscribed at start to the filters of its record; its class, loaded since, has no @OnTopic method of this one, so leyyo extract was not run after the class changed.',
+            fix: 'Run leyyo extract (npm run dev keeps it fresh) and start again.',
           },
         );
       }
@@ -833,7 +833,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
 
   /**
    * A lazy subscriber from the record of its `@Lazy()` class: the options of its `@MqttSubscriber`
-   * and its `@OnTopic` methods, as `leyyo gen` read them and as `@OnTopic` reads its arguments
+   * and its `@OnTopic` methods, as `leyyo extract` read them and as `@OnTopic` reads its arguments
    * (with the checks of a filter).
    * @throws {DeveloperError} `leyyo.mqtt.no-filters` for a record without a filter, the checks of
    * a filter.
@@ -856,7 +856,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
           subscriber: record.fqn,
           file: record.file,
           hint: 'A lazy subscriber is subscribed at start to the filters of the @OnTopic methods its record lists, before its class is loaded; without one it would receive nothing.',
-          fix: 'Give the class an @OnTopic method and run leyyo gen; never edit src/leyyo.lazy.gen.ts by hand.',
+          fix: 'Give the class an @OnTopic method and run leyyo extract; never edit src/leyyo/gen/lazy.ts by hand.',
         },
       );
     }
@@ -878,7 +878,7 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
 
   /**
    * The declaration of a subscriber class in the shape of its record, so `lazyRecords.verify`
-   * compares the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo gen`.
+   * compares the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo extract`.
    */
   private _recordDataOf(cls: AnyClass): LazyHostData {
     return lazyRecords.hostDataOf(cls, { host: subscriberDef, method: onTopicDef });
@@ -1117,8 +1117,8 @@ class MqttSubscriberPoolImpl implements MqttSubscriberPool {
         {
           subscriber: fqn,
           filter,
-          hint: 'The subscriber subscribed at start to the filters of its record; its class has no @OnTopic method of this one, so leyyo gen was not run after the class changed.',
-          fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again.',
+          hint: 'The subscriber subscribed at start to the filters of its record; its class has no @OnTopic method of this one, so leyyo extract was not run after the class changed.',
+          fix: 'Run leyyo extract (npm run dev keeps it fresh) and start again.',
         },
       );
     }

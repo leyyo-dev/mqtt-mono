@@ -1,6 +1,6 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { errorTexts } from '@leyyo/core';
+import { errorI18n } from '@leyyo/core';
 import {
   MqttAuthenticationError,
   MqttFormatItems,
@@ -52,7 +52,7 @@ describe('en texts', () => {
     const json = error.toPublicJSON();
     assert.deepEqual(json.params, { reasonCode: 135 });
     assert.equal(json.message, 'MQTT refused the subscription to the topic filter');
-    assert.equal(errorTexts.localize(error), json.message);
+    assert.equal(errorI18n.localize(error), json.message);
   });
 
   test('[mqtt-t383] every error class of the package keeps the connection, driver, topic and filter out of an answer', () => {
@@ -81,7 +81,7 @@ describe('en texts', () => {
         cls.name,
       );
       assert.equal(error.params['topic'], 'devices/7/state', cls.name);
-      const message = errorTexts.localize(error);
+      const message = errorI18n.localize(error);
       for (const value of ['main', 'mqtt-js', 'devices/']) {
         assert.ok(!message.includes(value), `${cls.name}: ${message}`);
       }
@@ -93,7 +93,7 @@ describe('en texts', () => {
       );
     }
     assert.equal(
-      errorTexts.localize(new MqttMessageTooLargeError(params)),
+      errorI18n.localize(new MqttMessageTooLargeError(params)),
       'MQTT refused a message of 9000 bytes: the limit is 8000 bytes',
     );
   });

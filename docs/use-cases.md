@@ -656,9 +656,9 @@ places to keep in step, and one QoS and group for all the filters of the class.
 method of a controller loaded with its module; `LazyModuleLoader` loads a module only from code
 that calls it.
 
-**What Leyyo offers.** `@Lazy()` on an `@MqttSubscriber` class. `leyyo gen` reads the class and
+**What Leyyo offers.** `@Lazy()` on an `@MqttSubscriber` class. `leyyo extract` reads the class and
 writes its record (the options of `@MqttSubscriber`, and each `@OnTopic` method with its filters
-and options) into `src/leyyo.lazy.gen.ts`, which `main.ts` imports first. At start each method is
+and options) into `src/leyyo/gen/lazy.ts`, which `main.ts` imports first. At start each method is
 subscribed from the record with its own options, as an eager class is, without importing the
 file; the `@OnTopic` methods it inherits from classes of the package count as its own (an
 override with `@OnTopic` replaces the base's). The class loads on its first message and is
@@ -687,7 +687,7 @@ export class DeviceSubscriber {
   per method.
 - The start still imports nothing of the class; its subscriptions and shared groups are there from
   the start.
-- A forgotten `leyyo gen` shows as a warning and a failed message with the filter named.
+- A forgotten `leyyo extract` shows as a warning and a failed message with the filter named.
 - Tests load every lazy class at start with one variable.
 
 **mqtt-u218** mqtt-t215, mqtt-t216

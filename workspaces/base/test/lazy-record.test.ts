@@ -71,7 +71,7 @@ const defineSubscriber = (fqn: string, { telemetry, statuses }: Declaration): An
   return TelemetrySubscriber;
 };
 
-/** The `data` of a subscriber's record, as `leyyo gen` writes it: `@OnTopic`'s arguments. */
+/** The `data` of a subscriber's record, as `leyyo extract` writes it: `@OnTopic`'s arguments. */
 const dataOf = ({ telemetry, statuses }: Declaration): LazyRecord['data'] => ({
   options: {},
   methods: [
@@ -90,8 +90,8 @@ interface RecordedSubscriber {
 let sequence = 0;
 
 /**
- * Registers the record of a `@Lazy()` subscriber, as `src/leyyo.lazy.gen.ts` does: `recorded` is
- * what `leyyo gen` read from the class, `declared` what the class declares when it is imported
+ * Registers the record of a `@Lazy()` subscriber, as `src/leyyo/gen/lazy.ts` does: `recorded` is
+ * what `leyyo extract` read from the class, `declared` what the class declares when it is imported
  * (they differ for a stale record). Every call gives a new FQN and filters: the catalog and the
  * registry are global.
  */
@@ -183,7 +183,7 @@ describe('a subscriber of @Lazy()', () => {
   test('[mqtt-t216] a stale record warns and fails the messages of a filter its class no longer handles; a class loaded at start is mounted eagerly; a second declaration or a record without a filter stops the start', async () => {
     config.load({ sources: [testTool.source()] });
     const lines = logger.$testCapture();
-    // `leyyo gen` was not run after a status filter of the class was dropped.
+    // `leyyo extract` was not run after a status filter of the class was dropped.
     const stale = recordedSubscriber((recorded) => ({
       ...recorded,
       statuses: recorded.statuses.slice(0, 1),
