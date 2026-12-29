@@ -20,6 +20,8 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+_Providers for MQTT publishing, subscriptions, and IoT connections._
+
 🟩 leyyo
 🟩 monorepo
 
