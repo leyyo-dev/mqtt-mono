@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.91 (2026-12-30)
+
+test: the hub tests run against MemoryHub of @leyyo/common-testing
+
 ## 2.0.90 (2026-12-28)
 
 a broker clustered on Redis answers a Redis that is away with MqttUnavailableError again; texts of CloudEventsMode; leyyo build and leyyo extract in place of the build chain and leyyo gen (cli-1087)

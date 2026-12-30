@@ -10,6 +10,7 @@ import {
   type MessagingHook,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
+import { MemoryHub } from '@leyyo/common-testing';
 import { mqtts, type MqttBase, type MqttHook } from '@leyyo/mqtt';
 import { MqttMemory } from '@leyyo/mqtt/testing';
 
@@ -179,8 +180,8 @@ describe('endpoints read again for a late hook (leyyo/common-mono docs/hooks.md,
       filters: 'alerts/flood',
       handler: () => Promise.resolve(),
     });
-    const central = testTool.transport();
-    hub.use(central);
+    const central = MemoryHub.create();
+    hub.use(central.transport());
     await testTool.settle();
     testMatch.same(
       central.sent
